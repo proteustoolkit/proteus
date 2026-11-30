@@ -36,6 +36,13 @@ class SGE_base(object):
         """Restore what ``state()`` returned; see TimeIntegration.TI_base.state."""
         pass
 
+    def _diagonalDiffusion(self,a):
+        """True if the diffusion tensor ``a`` (q[('a',ci,ci)]) holds only its diagonal, nd entries
+        per quadrature point: the layout the *_sd kernels index. Coefficients that use sparse
+        diffusion without declaring a diagonal layout (Stokes) get Transport's full layout, nd*nd
+        entries per point, which is the dense one."""
+        return self.coefficients.sd and a.shape[-1] == self.nd and a.size == a.shape[0]*a.shape[1]*self.nd
+
     def initializeElementQuadrature(self,mesh,t,cq):
         self.mesh=mesh
         self.tau=[]
@@ -78,6 +85,38 @@ class SGE_base(object):
         \\delta m^{n}/\\delta t^{n+1}
         """
         pass
+class LaggedSGEState(object):
+    """state()/set_state() for the subgrid errors that lag: ``tau_last`` (where the class has it) and every ``*_sge``
+    quadrature array that is its own copy of the live coefficient (initializeElementQuadrature deep-copies them when
+    ``lag`` and updateSubgridErrorHistory refreshes them once per step). A hot start spins up with the history
+    taken from the restart solution, so the first step after it would stabilise with a different tau than the run it
+    continues (C14 note, section 3.2 rows 10-11). None when not lagging: the ``_sge`` arrays are then the live ones.
+    List ``tau_last`` and the arrays are written back in place, other holders keep seeing them."""
+
+    def _lagged_arrays(self):
+        out = {}
+        cq = getattr(self, "cq", None) or {}
+        for key in sorted(cq, key=repr):
+            if isinstance(key, tuple) and isinstance(key[0], str) and key[0].endswith("_sge") \
+               and not numpy.shares_memory(cq[key], cq.get((key[0][:-4],) + key[1:], ())):
+                out["sge_%r" % (key,)] = cq[key]
+        for ci, tau in enumerate(getattr(self, "tau_last", None) or []):
+            out["tau_last_%d" % ci] = tau
+        return out
+
+    def state(self):
+        if not self.lag:
+            return None
+        return {name: numpy.array(a, copy=True) for name, a in self._lagged_arrays().items()}
+
+    def set_state(self, state):
+        if not self.lag or not state:
+            return
+        arrays = self._lagged_arrays()
+        for name, a in arrays.items():
+            a[...] = state[name]
+
+
 class Advection_ASGS(SGE_base):
     def __init__(self,coefficients,nd,stabFlag='1',lag=False):
         SGE_base.__init__(self,coefficients,nd,lag)
@@ -170,7 +209,7 @@ class AdvectionLag_ASGS(SGE_base):
                                                                q[('subgridError',ci)],
                                                                q[('dsubgridError',ci,cj)])
 
-class AdvectionDiffusionReaction_ASGS(SGE_base):
+class AdvectionDiffusionReaction_ASGS(LaggedSGEState, SGE_base):
     def __init__(self,coefficients,nd,stabFlag='1',lag=False):
         SGE_base.__init__(self,coefficients,nd,lag)
         self.stabilizationFlag = _c_char_flag(stabFlag)
@@ -617,7 +656,7 @@ class DarcyFC_ASGS(SGE_base):
 #             print "dpdeResidual",q[('dpdeResidual',ci,ci)]
 #             print "subgrid error",q[('subgridError',ci)]
 #             print "dsubgrid error",q[('dsubgridError',ci,ci)]
-class HamiltonJacobi_ASGS(SGE_base):
+class HamiltonJacobi_ASGS(LaggedSGEState, SGE_base):
     def __init__(self,coefficients,nd,stabFlag='1',lag=False):
         SGE_base.__init__(self,coefficients,nd,lag)
         self.stabilizationFlag = _c_char_flag(stabFlag)
@@ -650,7 +689,7 @@ class HamiltonJacobi_ASGS(SGE_base):
             for ci in range(self.nc):
                 self.cq[('dH_sge',ci,ci)][:]= self.cq[('dH',ci,ci)]
 
-class HamiltonJacobiDiffusionReaction_ASGS(SGE_base):
+class HamiltonJacobiDiffusionReaction_ASGS(LaggedSGEState, SGE_base):
     def __init__(self,coefficients,nd,stabFlag='1',lag=False):
         SGE_base.__init__(self,coefficients,nd,lag)
         self.stabilizationFlag = _c_char_flag(stabFlag)
@@ -812,7 +851,7 @@ class StokesStabilization_1(SGE_base):
     def __init__(self,coefficients,nd,stabFlag='1',lag=False):
         SGE_base.__init__(self,coefficients,nd,lag)
     def calculateSubgridError(self,q):
-        if self.coefficients.sd:
+        if self._diagonalDiffusion(q[('a',1,1)]):
             csubgridError.calculateSubgridErrorStokes2D_1_sd(self.mesh.elementDiametersArray,
                                                              q[('u',1)],
                                                              q[('u',2)],
@@ -884,7 +923,7 @@ class StokesASGS_velocity(SGE_base):
             coefficients.stencil[3].add(2)
     def calculateSubgridError(self,q):
         if self.nd == 2:
-            if self.coefficients.sd:
+            if self._diagonalDiffusion(q[('a',1,1)]):
                 csubgridError.calculateSubgridErrorStokes2D_GLS_velocity_sd(self.mesh.elementDiametersArray,
                                                                             q[('a',1,1)],
                                                                             q[('pdeResidual',1)],
@@ -915,7 +954,7 @@ class StokesASGS_velocity(SGE_base):
                                                                          q[('dsubgridError',2,0)],
                                                                          q[('dsubgridError',2,2)])
         elif self.nd == 3:
-            if self.coefficients.sd:
+            if self._diagonalDiffusion(q[('a',1,1)]):
                 csubgridError.calculateSubgridErrorStokes3D_GLS_velocity_sd(self.mesh.elementDiametersArray,
                                                                             q[('a',1,1)],
                                                                             q[('pdeResidual',1)],
@@ -1007,7 +1046,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
             for cj in cjDict:
                 cq[('dH_sge',ci,cj)]=cq[('dH',ci,cj)]
         if self.lag:
-            if self.coefficients.sd:
+            if self._diagonalDiffusion(cq[('a',1,1)]):
                 csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tau_sd(self.hFactor,
                                                                              self.mesh.elementDiametersArray,
                                                                              cq[('dmt',1,1)],
@@ -1050,7 +1089,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
             else:
                 v = q[('f',0)]
             if oldTau:
-                if self.coefficients.sd:
+                if self._diagonalDiffusion(q[('a',1,1)]):
                     csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tau_sd(self.hFactor,
                                                                                  self.mesh.elementDiametersArray,
                                                                                  q[('dmt',1,1)],
@@ -1071,7 +1110,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
                                                                               self.tau[1],
                                                                               q[('cfl',0)])
             else:
-                if self.coefficients.sd:
+                if self._diagonalDiffusion(q[('a',1,1)]):
                     csubgridError.calculateSubgridErrorNavierStokes2D_generic_tau_sd(q['inverse(J)'],
                                                                                      q[('dmt',1,1)],
                                                                                      q[('dm',1,1)],
@@ -1127,7 +1166,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
             else:
                 v = q[('f',0)]
             if oldTau:
-                if self.coefficients.sd:
+                if self._diagonalDiffusion(q[('a',1,1)]):
                     csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tau_sd(self.hFactor,
                                                                                  self.mesh.elementDiametersArray,
                                                                                  q[('dmt',1,1)],
@@ -1148,7 +1187,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
                                                                               self.tau[1],
                                                                               q[('cfl',0)])
             else:
-                if self.coefficients.sd:
+                if self._diagonalDiffusion(q[('a',1,1)]):
                     csubgridError.calculateSubgridErrorNavierStokes2D_generic_tau_sd(q['inverse(J)'],
                                                                                      q[('dmt',1,1)],
                                                                                      q[('dm',1,1)],
@@ -1244,14 +1283,14 @@ class NavierStokesASGS_velocity_pressure_opt(SGE_base):
     def calculateSubgridError(self,q):
         if self.nSteps < self.delayLagSteps:
             self.v_last = q[('f',0)]
-            cq[('df_sge',1,1)]=q[('f',0)]
-            cq[('df_sge',2,2)]=q[('f',0)]
-            cq[('df_sge',3,3)]=q[('f',0)]
+            q[('df_sge',1,1)]=q[('f',0)]
+            q[('df_sge',2,2)]=q[('f',0)]
+            q[('df_sge',3,3)]=q[('f',0)]
         else:
             self.v_last = q[('velocity',0)]
-            cq[('df_sge',1,1)]=q[('velocity',0)]
-            cq[('df_sge',2,2)]=q[('velocity',0)]
-            cq[('df_sge',3,3)]=q[('velocity',0)]
+            q[('df_sge',1,1)]=q[('velocity',0)]
+            q[('df_sge',2,2)]=q[('velocity',0)]
+            q[('df_sge',3,3)]=q[('velocity',0)]
 
 class NavierStokesASGS_velocity_pressure_optV2(SGE_base):
     def __init__(self,coefficients,nd,stabFlag='1',lag=False,delayLagSteps=0,hFactor=1.0,noPressureStabilization=False):
@@ -1729,6 +1768,9 @@ class AdvectionDiffusionReactionTransientSubscales_ASGS(AdvectionDiffusionReacti
 
       FLCBDF seems less happy with tracking subgrid scales than without tracking
     """
+    # tracks subscales too (tau_t, the subscale history): what LaggedSGEState carries is not all of it
+    state = SGE_base.state
+    set_state = SGE_base.set_state
     def __init__(self,coefficients,nd,stabFlag='1',lag=False,trackSubScales=False,useHarariDirectly=False,
                  limit_tau_t=False,tau_t_limit_min=0.0,tau_t_limit_max=1.0):
         AdvectionDiffusionReaction_ASGS.__init__(self,coefficients,nd,stabFlag=stabFlag,lag=lag)

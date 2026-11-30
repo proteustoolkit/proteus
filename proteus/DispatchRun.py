@@ -17,6 +17,7 @@ dispatched discretization or nothing. What the dispatch does not cover is refuse
 
 This module is the front end's: it reads the model's coefficients through ymf.symbolic (sympy), as ymf_run does.
 """
+import ast
 import contextlib
 import os
 import warnings
@@ -66,9 +67,35 @@ def _entry(doc, name):
     return next(d for d in doc["solution_paths"]["discretizations"] if d["name"] == name)
 
 
+class _ExactSquares(ast.NodeTransformer):
+    """``u**2`` as ``numpy.square(u)``."""
+
+    def visit_BinOp(self, node):
+        self.generic_visit(node)
+        if (isinstance(node.op, ast.Pow) and isinstance(node.right, ast.Constant)
+                and isinstance(node.right.value, (int, float)) and not isinstance(node.right.value, bool)
+                and node.right.value == 2):
+            call = ast.Call(func=ast.Attribute(value=ast.Name(id="numpy", ctx=ast.Load()), attr="square", ctx=ast.Load()),
+                            args=[node.left], keywords=[])
+            return ast.copy_location(call, node)
+        return node
+
+
+def exact_squares(code):
+    """ymf's code string with every ``u**2`` replaced by ``numpy.square(u)``, i.e. ``u*u`` rounded once.
+
+    The decks square arrays (``(d**2).sum()``), and numpy squares an array by multiplying. The same ``**2`` on one
+    point (an initial condition is evaluated a node at a time, so ``x`` is a ``numpy.float64``) is the C library's
+    ``pow(u, 2.0)``, which is not ``u*u`` for about one double in 800 (measured on macOS arm64, macOS x86_64 and
+    Linux glibc alike, 356 to 517 of 400000 draws): the last bit of a signed distance, and a run that is no longer
+    bitwise the deck's. Whether a mesh has such a node is a matter of its coordinates (the damBreakLevelSet3D
+    comparison failed on the one node of a 274-node TetGen mesh that has it, and passed on 278-node ones)."""
+    return ast.unparse(_ExactSquares().visit(ast.parse(code, mode="eval")))
+
+
 def _field(code, dim):
     from proteus.ADRProblem import _Field
-    return _Field(code, dim)
+    return _Field(exact_squares(code), dim)
 
 
 class _Constant(object):
@@ -166,7 +193,7 @@ def _serial_lu(found, entry, ranks):
     rank (useSuperlu), SWFlow on one rank."""
     if found.family == "two_phase_level_set":
         return _linear_solver(entry, ranks)[0] == "direct" and ranks == 1
-    return found.family == "shallow_water" and ranks == 1
+    return found.family in SHALLOW_WATER_FAMILIES and ranks == 1
 
 
 def _unused_petsc_options(found, options, why):
@@ -196,20 +223,44 @@ def _apply_petsc_options(options, prefixes):
             database.setValue(prefixes[name] + key, value)
 
 
+def _names(x, tol, dim):
+    ns = {"x": x[0], "tol": tol}
+    if dim > 1:
+        ns["y"] = x[1]
+    if dim > 2:
+        ns["z"] = x[2]
+    return ns
+
+
 def _where(condition, dim, tol):
     from proteus.ADRProblem import _GLOBALS, _compile
     if condition.get("where") is None:
         return lambda x: True
     code = _compile(condition["where"])
+    return lambda x: bool(eval(code, _GLOBALS, _names(x, tol, dim)))
 
-    def test(x):
-        ns = {"x": x[0], "tol": tol}
-        if dim > 1:
-            ns["y"] = x[1]
-        if dim > 2:
-            ns["z"] = x[2]
-        return bool(eval(code, _GLOBALS, ns))
-    return test
+
+def _holds(condition, dim, tol):
+    """``f(x, flag)``: does a boundary condition hold at the boundary point ``x`` (on the boundary piece of mesh tag
+    ``flag``)? As ymf states it (ymf round 7): where the region is (``where``, or ``flags``, the region's mesh
+    tags) AND on its ``part`` (if it has one) AND NOT on any of the parts it is ``excluding``. Each code is read as
+    ``where`` is, over x, y, z and ``tol``."""
+    from proteus.ADRProblem import _GLOBALS, _compile
+    region = _where(condition, dim, tol)
+    flags = None if condition.get("flags") is None else {int(f) for f in condition["flags"]}
+    part = None if condition.get("part") is None else _compile(condition["part"])
+    excluded = [_compile(code) for code in condition.get("excluding") or []]
+
+    def holds(x, flag=None):
+        if flags is not None and (flag is None or int(flag) not in flags):
+            return False
+        if not region(x):
+            return False
+        ns = _names(x, tol, dim)
+        if part is not None and not eval(part, _GLOBALS, ns):
+            return False
+        return not any(eval(code, _GLOBALS, ns) for code in excluded)
+    return holds
 
 
 def _number(value):
@@ -335,7 +386,7 @@ def _surface_tension(doc, spec, found):
         raise RealizeError("the surface tension %s must be a number (value: ...) for the realizer" % name)
     sigma = float(value)
     if sigma != 0.0:
-        flow = [m for m in found if m.module == "proteus.mprans.RANS2P"] \
+        flow = [m for m in found if m.module == "proteus.kernels.RANS2P"] \
             if found is not None else []
         if flow:
             raise RealizeError("the model states surface tension %s = %r, and %s computes none (only RANS3PF's "
@@ -344,43 +395,131 @@ def _surface_tension(doc, spec, found):
     return sigma
 
 
+#: the families SWFlow's decks solve: the hydrostatic model and the dispersive one by hyperbolic relaxation
+SHALLOW_WATER_FAMILIES = ("shallow_water", "dispersive_shallow_water")
+
+#: SpatialTools.Tank2D's boundary flags: the flags a stored mesh of a tank carries (the sides of a box mesh)
+TANK2D_FLAGS = {"y-": 1, "x+": 2, "y+": 3, "x-": 4}
+#: and Tank3D's
+TANK3D_FLAGS = {"z-": 1, "x-": 2, "y+": 3, "x+": 4, "y-": 5, "z+": 6}
+
+
+def _stored(split):
+    """The prefix of the stored mesh the domain names (``kind: file, format: tetgen``: ``<prefix>.node``, ``.ele``,
+    ``.edge``, as triangle writes them and as the decks read them with ``genMesh=False``), or None for a box
+    that is meshed. Refused for any other region."""
+    region = split["domain"].get("region")
+    if region is None:
+        return None
+    if region.get("kind") != "file" or region.get("format") != "tetgen":
+        raise RealizeError("the realizer builds a box domain, or reads a stored triangle/tetgen mesh (kind: file, "
+                           "format: tetgen); this one is a %s region%s"
+                           % (region.get("kind"), " in format %s" % region["format"] if region.get("format") else ""))
+    prefix = region["path"]
+    if prefix.endswith((".node", ".ele")):
+        prefix = os.path.splitext(prefix)[0]
+    if split["domain"].get("lower") is None:
+        raise RealizeError("a stored mesh is realized as the tank of its box: state the file domain's bounds "
+                           "(bounds: {lower, upper})")
+    return prefix
+
+
+def stored_element_size(prefix):
+    """The element size of a stored triangle mesh: the longest edge of its elements, which is what Proteus's
+    ``mesh.h`` is. (A mesh that is already made has no h to state; the run's tolerances and regularization widths
+    read the size, so it is measured.)"""
+    import numpy
+
+    def rows(suffix):
+        with open(prefix + suffix) as f:
+            lines = [l.split("#")[0].split() for l in f]
+        lines = [l for l in lines if l]
+        return lines[0], lines[1:]
+    head, nodes = rows(".node")
+    dim = int(head[1])
+    x = numpy.array([[float(v) for v in l[1:1 + dim]] for l in nodes[:int(head[0])]])
+    first = int(nodes[0][0])
+    head, elements = rows(".ele")
+    cells = numpy.array([[int(v) - first for v in l[1:1 + int(head[1])]] for l in elements[:int(head[0])]])
+    longest = 0.0
+    for a in range(cells.shape[1]):
+        for b in range(a + 1, cells.shape[1]):
+            longest = max(longest, float(numpy.linalg.norm(x[cells[:, a]] - x[cells[:, b]], axis=1).max()))
+    return longest
+
+
 def _box(split):
-    """(lower, upper) of a 2-D box domain; refused otherwise."""
+    """(lower, upper) of a 2-D box domain, or of the bounds of a stored mesh's file domain; refused otherwise."""
+    _stored(split)
     domain_data = split["domain"]
-    if domain_data.get("region") is not None:
-        raise RealizeError("the realizer builds a box domain; this one is a %s region"
-                           % domain_data["region"].get("kind"))
     lower, upper = [float(v) for v in domain_data["lower"]], [float(v) for v in domain_data["upper"]]
-    if len(lower) != 2:
-        raise RealizeError("the realizer builds 2-D boxes so far; this domain is %d-D" % len(lower))
+    if len(lower) not in (2, 3):
+        raise RealizeError("the realizer builds 2-D and 3-D boxes; this domain is %d-D" % len(lower))
+    if len(lower) == 3 and _stored(split) is not None:
+        raise RealizeError("a stored mesh is read for a 2-D tank so far (the flags of Tank2D); this domain is 3-D")
     return lower, upper
 
 
 def tank_sides(split):
-    """{side: (region, BC_RANS setter, its arguments, a note on what it does not impose)} for the four sides of a
-    SpatialTools Tank2D of the domain's box, from the closed conditions of every sub-problem (one region per side, one setter per region's
-    conditions); refused (:class:`RealizeError`) otherwise. Data only: nothing is built."""
+    """{side: (region, BC_RANS setter, its arguments, a note on what it does not impose)} for the sides of a
+    SpatialTools Tank2D or Tank3D of the domain's box, from the closed conditions of every sub-problem (one region per
+    side, one setter per region's conditions); refused (:class:`RealizeError`) otherwise. Data only: nothing is
+    built."""
+    import itertools
     lower, upper = _box(split)
     size = [u - l for u, l in zip(upper, lower)]
-    dim = 2
+    dim = len(lower)
     tol = 1e-8 * max(size)
     conditions = [c for sub in split["subproblems"] for c in sub.get("boundary_conditions") or []]
+    for c in conditions:
+        for word, why in (("part", "a state on part of a side"), ("excluding", "a condition less a part"),
+                          ("trace", "a boundary value from another sub-problem's trace (the penalty form is the "
+                                    "generator's, C19)")):
+            if c.get(word) is not None:
+                raise RealizeError("%s of %s (%s: %r): the realizer sets one BC_RANS setter per side of the tank, "
+                                   "not %s" % (c["variable"], c["region"], word, c[word], why))
     # each side's points that tell which region it is in: its midpoint and quarter points (the corners belong to
     # two sides, so they are not asked)
-    sides = {"x-": lambda s: (lower[0], lower[1] + s * size[1]), "x+": lambda s: (upper[0], lower[1] + s * size[1]),
-             "y-": lambda s: (lower[0] + s * size[0], lower[1]), "y+": lambda s: (lower[0] + s * size[0], upper[1])}
+    names = "xyz"[:dim]
+
+    def face(axis, end):
+        value = upper[axis] if end == "+" else lower[axis]
+        others = [a for a in range(dim) if a != axis]
+
+        def points():
+            for fractions in itertools.product((0.25, 0.5, 0.75), repeat=dim - 1):
+                point = [0.0] * dim
+                point[axis] = value
+                for a, f in zip(others, fractions):
+                    point[a] = lower[a] + f * size[a]
+                yield tuple(point)
+        return points
+    sides = {"%s%s" % (names[axis], end): face(axis, end) for axis in range(dim) for end in "-+"}
+    sides = {side: sides[side] for side in (("x-", "x+", "y-", "y+") if dim == 2 else
+                                            ("x-", "x+", "y-", "y+", "z-", "z+"))}
+    stored = _stored(split) is not None
+    flag_of = TANK2D_FLAGS if dim == 2 else TANK3D_FLAGS
     regions = {}
     for c in conditions:
-        regions.setdefault(c["region"], {"where": _where(c, dim, tol), "conditions": []})
+        regions.setdefault(c["region"], {"where": _where(c, dim, tol), "flags": c.get("flags"), "conditions": []})
         key = (c["variable"], c["type"], c.get("component"), c.get("only"), repr(c.get("value")))
         if key not in [k for k, _ in regions[c["region"]]["conditions"]]:
             regions[c["region"]]["conditions"].append((key, c))
+    if any(data["flags"] is not None for data in regions.values()) and not stored:
+        raise RealizeError("a region named by mesh tags needs a stored mesh to carry them (domain: kind: file)")
+
+    def claims(data, side, point):
+        """(all of the side, part of it) for a region."""
+        if data["flags"] is not None:
+            hit = flag_of[side] in {int(f) for f in data["flags"]}
+            return hit, False
+        hits = [data["where"](x) for x in point()]
+        return all(hits), any(hits) and not all(hits)
+
     out = {}
     for side, point in sides.items():
-        found = sorted(r for r, data in regions.items()
-                       if all(data["where"](point(s)) for s in (0.25, 0.5, 0.75)))
-        partial = sorted(r for r, data in regions.items() if r not in found
-                         and any(data["where"](point(s)) for s in (0.25, 0.5, 0.75)))
+        found = sorted(r for r, data in regions.items() if claims(data, side, point)[0])
+        partial = sorted(r for r, data in regions.items() if r not in found and claims(data, side, point)[1])
         if partial or len(found) != 1:
             raise RealizeError("side %s of the tank is in %s; the realizer sets one boundary condition per side"
                                % (side, "no boundary region" if not found and not partial else
@@ -404,17 +543,18 @@ def tank_sides(split):
 
 
 def _tank(split, he, name, outdir, comm):
-    """The SpatialTools tank of the domain's box, its sides' BC_RANS set by :func:`tank_sides`, meshed by triangle
-    at element size ``he`` (Proteus's convention, ADRProblem.mesh_constraint)."""
+    """The SpatialTools tank of the domain's box (Tank2D meshed by triangle, Tank3D by TetGen), its sides' BC_RANS set by
+    :func:`tank_sides`, at element size ``he`` (Proteus's convention, ADRProblem.mesh_constraint), or its stored mesh."""
     from proteus import Domain
-    from proteus.mprans import SpatialTools as st
+    from proteus import SpatialTools as st
     from proteus.ADRProblem import mesh_constraint
     sides = tank_sides(split)
     lower, upper = _box(split)
     size = [u - l for u, l in zip(upper, lower)]
-    domain = Domain.PlanarStraightLineGraphDomain()
+    dim = len(lower)
+    domain = Domain.PlanarStraightLineGraphDomain() if dim == 2 else Domain.PiecewiseLinearComplexDomain()
     coords = None if all(v == 0.0 for v in lower) else [(u + l) / 2.0 for u, l in zip(upper, lower)]
-    tank = st.Tank2D(domain, tuple(size), coords)
+    tank = (st.Tank2D if dim == 2 else st.Tank3D)(domain, tuple(size), coords)
     record = {}
     for side, (region, setter, kwargs, note) in sides.items():
         getattr(tank.BC[side], setter)(**kwargs)
@@ -422,8 +562,19 @@ def _tank(split, he, name, outdir, comm):
                         **({"note": note} if note else {})}
     st.assembleDomain(domain)
     domain.MeshOptions.he = he
-    domain.MeshOptions.triangleOptions = mesh_constraint(he, 2)
-    domain.MeshOptions.triangleFlag = 0
+    domain.MeshOptions.triangleOptions = mesh_constraint(he, dim)
+    if dim == 2:
+        domain.MeshOptions.triangleFlag = 0
+    stored = _stored(split)
+    if stored is not None:
+        # a stored mesh, read as the decks read theirs with genMesh=False; its flags are the tank's (tank_sides
+        # chose each side's setter from them), he the element size it was made at
+        for suffix in (".node", ".ele"):
+            if not os.path.exists(stored + suffix):
+                raise RealizeError("the stored mesh %s%s does not exist" % (stored, suffix))
+        domain.MeshOptions.genMesh = False
+        domain.polyfile = os.path.abspath(stored)
+        return domain, record
     domain.MeshOptions.genMesh = True
     domain.polyfile = os.path.join(outdir, name)
     if comm.isMaster():
@@ -444,10 +595,9 @@ def _set(obj, path, value):
     setattr(obj, attribute, value)
 
 
-def _initial_conditions(param, model, sub, split, dim, he, entry):
-    """The model's initial data, per Proteus variable: the model unknowns' (ymf's split ``initial``), a
-    sub-problem's own initial condition, or zero for a correction the sub-problem introduces."""
-    variables = list(param.p.coefficients.variableNames)
+def model_components(model, sub):
+    """The sub-problem's unknown components in the order of the model's Proteus variables (the cell's slots:
+    pressure first, then velocity, for the flow models)."""
     components = []
     unknowns = sub.get("unknowns") or {}
     for slot in model.components:
@@ -459,6 +609,15 @@ def _initial_conditions(param, model, sub, split, dim, he, entry):
             components += unknowns[scalar[0]] if scalar else []
         else:
             components += [c for comps in unknowns.values() for c in comps]
+    return components
+
+
+def _initial_conditions(param, model, sub, split, dim, he, entry):
+    """The model's initial data, per Proteus variable: the model unknowns' (ymf's split ``initial``), a
+    sub-problem's own initial condition, or zero for a correction the sub-problem introduces."""
+    variables = list(param.p.coefficients.variableNames)
+    unknowns = sub.get("unknowns") or {}
+    components = model_components(model, sub)
     if not unknowns and model.role in table.SCHEME_AUXILIARY_ROLES:
         # the projection scheme's pressure increment and its spin-up are the scheme's own variables: the spec has
         # no unknown for them, and the decks start them at zero
@@ -501,15 +660,104 @@ def _regularized_initial(spec_sub, sub, split, dim, he, entry, model):
             "%s(%r h, %s0)" % (by, factor, m.group(1)))
 
 
+def _padded(point):
+    point = [float(v) for v in point]
+    if len(point) > 3:
+        raise RealizeError("a gauge point has at most three coordinates: %s" % (point,))
+    return tuple(point + [0.0] * (3 - len(point)))
+
+
+def gauge_objects(doc, owners):
+    """{sub-problem: [Gauges auxiliary variables]} for the spec's ``model.gauges`` (point, line and line_integral kinds),
+    each built as a deck builds its own (PointGauges, LineGauges, LineIntegralGauges) and attached to the model that
+    solves the fields it samples. ``owners`` is {sub-problem name: (sub-problem plain data, [(component, Proteus
+    variable name), ...])}. A field is an unknown of the sub-problem (a vector's gauge samples every component), or one
+    of its components. Refused: a gauge of the boundary-integral kind (forces and moments are the flow model's kernel
+    sums, which the gauge only reads: not wired), fields of two sub-problems in one gauge (it is one file), a field no
+    sub-problem solves."""
+    from proteus import Gauges
+    out = {}
+    for index, gauge in enumerate(doc["model"].get("gauges") or []):
+        name = gauge.get("name") or "gauge%d" % index
+        kind = gauge["kind"]
+        if kind not in ("point", "line", "line_integral"):
+            raise RealizeError("gauge %s: the %s kind is not run through dispatch yet (the force and moment sums are "
+                               "the flow kernels', read by a boundary-integral gauge); point, line and line_integral "
+                               "gauges are" % (name, kind))
+        chosen = {}
+        for field in gauge["fields"]:
+            hits = [(sub, [v for c, v in pairs if c in (sub_data.get("unknowns") or {}).get(field, [field])])
+                    for sub, (sub_data, pairs) in owners.items()
+                    if field in (sub_data.get("unknowns") or {}) or field in [c for c, _ in pairs]]
+            if not hits:
+                raise RealizeError("gauge %s: no sub-problem solves %s (they solve %s)" % (name, field, ", ".join(
+                    sorted(u for _, (d, _) in owners.items() for u in (d.get("unknowns") or {})))))
+            sub, variables = hits[0]
+            chosen.setdefault(sub, []).extend(variables)
+        if len(chosen) != 1:
+            raise RealizeError("gauge %s samples fields of %s: one gauge is one file on one model; split it by "
+                               "sub-problem" % (name, " and ".join(sorted(chosen))))
+        (sub, variables), = chosen.items()
+        common = {"sampleRate": float(gauge.get("sample_rate") or 0.0),
+                  "fileName": gauge.get("file") or "%s.csv" % name}
+        if kind == "point":
+            if not gauge.get("points"):
+                raise RealizeError("gauge %s: a point gauge needs points" % name)
+            item = Gauges.PointGauges(gauges=((tuple(variables), tuple(_padded(p) for p in gauge["points"])),),
+                                      **common)
+        else:
+            if not gauge.get("lines"):
+                raise RealizeError("gauge %s: a %s gauge needs lines" % (name, kind))
+            lines = tuple(tuple(_padded(p) for p in line) for line in gauge["lines"])
+            make = Gauges.LineGauges if kind == "line" else Gauges.LineIntegralGauges
+            item = make(gauges=((tuple(variables), lines),), **common)
+        _bind_by_position(item, [v for _, v in owners[sub][1]], name)
+        out.setdefault(sub, []).append(item)
+    return out
+
+
+def _bind_by_position(item, declared, name):
+    """The names a gauge samples are the model's variables, which a level model may rename (CLSVOF's coefficients say
+    ``clsvof``, its level model ``phi``, and Gauges reads the level model's). ``declared`` are the names of the
+    coefficients; when the model is attached the gauge's field names are translated, position by position, to the
+    names the level model has."""
+    original = item.attachModel
+
+    def attach(model, ar):
+        actual = list(model.levelModelList[-1].coefficients.variableNames)
+        if actual != declared:
+            if len(actual) != len(declared):
+                raise RealizeError("gauge %s: the model has %d variables %s, the dispatch declared %s"
+                                   % (name, len(actual), actual, declared))
+            mapping = dict(zip(declared, actual))
+            item.fields = [mapping.get(f, f) for f in item.fields]
+            for point in item.points.values():
+                point["fields"] = {mapping.get(f, f) for f in point["fields"]}
+            item.lines = [(mapping.get(f, f), line) for f, line in item.lines]
+        return original(model, ar)
+    item.attachModel = attach
+
+
+def _gauge_owners(model_list, subs, variables_of):
+    """The ``owners`` of :func:`gauge_objects`: each model's sub-problem and its (component, variable) pairs."""
+    owners = {}
+    for model in model_list:
+        sub = subs[model.subproblem]
+        variables = variables_of(model)
+        owners[model.subproblem] = (sub, list(zip(model_components(model, sub), variables)))
+    return owners
+
+
 def two_phase(doc, found, split, realization, name, outdir, ranks=1):
     """A ``TwoPhaseFlowProblem`` built from the dispatch, initialized (its p and n modules built) and checked."""
     from proteus import Comm, LinearSolvers
     import proteus.TwoPhaseFlow.TwoPhaseFlowProblem as TpFlow
     entry = _entry(doc, found.discretization)
-    if "h" not in realization:
+    stored = _stored(split)
+    if stored is None and "h" not in realization:
         raise RealizeError("%s: the two-phase realizer meshes the tank by element size; give mesh: {h: ...}"
                            % found.discretization)
-    he = float(realization["h"])
+    he = stored_element_size(stored) if stored is not None else float(realization["h"])
     if int(realization.get("levels", 1)) != 1:
         raise RealizeError("%s: mesh levels > 1 are not wired up for a split discretization" % found.discretization)
     comm = Comm.get()
@@ -539,6 +787,8 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
 
     subs = {s["name"]: s for s in split["subproblems"]}
     record = {"boundary": sides, "initial": {}, "system": {
+        "mesh": ("stored %s, h = %g" % (_stored(split), he)) if _stored(split) is not None else
+        "triangle, h = %g" % he,
         "final_time": final_time, "outputs": outputs, "linear_solver": "%s (%s)" % (solver, direct),
         **{k: values[k] for k in ("rho_0", "nu_0", "rho_1", "nu_1", "gravity", "surface_tension")}}}
     for model in found:
@@ -555,6 +805,12 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
                 param.timeDiscretization = table.TWO_PHASE_TIME_DISCRETIZATION[value]
         record["initial"][model.subproblem] = _initial_conditions(param, model, subs[model.subproblem], split, dim,
                                                                   he, entry)
+    gauges = gauge_objects(doc, _gauge_owners(
+        found, subs, lambda m: list(physics.modelDict[m.subproblem].p.coefficients.variableNames)))
+    for sub_name, items in gauges.items():
+        physics.modelDict[sub_name].auxiliaryVariables = items
+    if gauges:
+        record["system"]["gauges"] = {s: [g.fileName for g in items] for s, items in gauges.items()}
     problem.initializeAll()
     petsc_options, unused = _check_petsc_options(found, split, entry, ranks)
     prefixes = {}
@@ -589,13 +845,40 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
 # Shallow water: SWFlowProblem
 # ---------------------------------------------------------------------------------------------------------------
 
+class _AuxiliaryInitial(object):
+    """The initial value of a relaxation auxiliary: ymf's expression of the depth's initial value (``h^2``, ``0``),
+    called as SWFlow calls an initial condition, ``uOfXT(X, t)``."""
+
+    def __init__(self, text, depth_name, depth, dim):
+        import sympy
+        from sympy.parsing.sympy_parser import (convert_xor, implicit_multiplication, parse_expr,
+                                                standard_transformations)
+        symbols = {name: sympy.Symbol(name) for name in (depth_name, "x", "y", "z", "t")}
+        try:
+            expression = parse_expr(text, local_dict=symbols, transformations=standard_transformations + (
+                convert_xor, implicit_multiplication))
+        except (sympy.SympifyError, SyntaxError, TypeError, NameError) as exc:
+            raise RealizeError("an auxiliary's initial value %r is not an expression of %s, x, y, t: %s"
+                               % (text, depth_name, exc)) from None
+        extra = sorted(str(s) for s in expression.free_symbols - set(symbols.values()))
+        if extra:
+            raise RealizeError("an auxiliary's initial value %r reads %s: only the depth %s, x, y, t"
+                               % (text, ", ".join(extra), depth_name))
+        self.function = sympy.lambdify([symbols[depth_name], symbols["x"], symbols["y"], symbols["t"]], expression,
+                                       "numpy")
+        self.depth = depth
+
+    def uOfXT(self, X, t):
+        return float(self.function(self.depth.uOfXT(X, t), X[0], X[1], t))
+
+
 class _OfPoint(object):
     """A coefficient of the coordinates as SWFlow calls it, ``f(X)`` with ``X[0]``, ``X[1]`` the coordinates (of
     one point, or arrays of them), as its decks write ``bathymetry_function(X)``."""
 
     def __init__(self, code, dim):
         from proteus.ADRProblem import _compile
-        self.code = _compile(code)
+        self.code = _compile(exact_squares(code))
         self.dim = dim
 
     def __call__(self, X):
@@ -627,19 +910,154 @@ def _shallow_water_value(doc, name, dim):
         return _OfPoint(code, dim)
 
 
+#: SWFlow's boundary data, by the variable of the problem the model's depth and discharge components fill
+SHALLOW_WATER_VARIABLES = ("water_height", "x_mom", "y_mom")
+
+
+def _is_state(condition, unknowns):
+    """A condition that states the unknown on the boundary (a Dirichlet condition on a depth or discharge component,
+    Cartesian or whole), as against a boundary treatment of the whole boundary (a wall, an outflow)."""
+    return (condition["type"] == "dirichlet" and condition["variable"] in unknowns
+            and condition.get("component") not in ("normal", "tangential"))
+
+
+def _state_fields(condition, unknowns):
+    """{SWFlow variable: number} a state gives: the components it acts on (``components``, the names ymf gives them;
+    else the Cartesian ``component``; else all of the variable's), each with its value."""
+    comps = unknowns[condition["variable"]]
+    if condition.get("components"):
+        where = list(condition["components"])
+    elif condition.get("component") in tuple("xyz"):
+        axis = "xyz".index(condition["component"])
+        if axis >= len(comps):
+            raise RealizeError("%s has no %s component (its components are %s)"
+                               % (condition["variable"], condition["component"], ", ".join(comps)))
+        where = [comps[axis]]
+    else:
+        where = list(comps)
+    value = condition.get("value")
+    if isinstance(value, dict):
+        values = {c: value[c] for c in where if c in value}
+    elif value is not None and len(where) == 1:
+        values = {where[0]: value}
+    else:
+        values = {}
+    if set(values) != set(where):
+        raise RealizeError("the state of %s on %s has value %r: the shallow-water realizer reads one number per "
+                           "component it acts on (%s)" % (condition["variable"], condition.get("part") or "its region",
+                                                        condition.get("value"), ", ".join(where)))
+    out = {}
+    for name, v in values.items():
+        try:
+            number = float(v)
+        except (TypeError, ValueError):
+            raise RealizeError("the state of %s on %s is %r, which is not a number (the shallow-water realizer "
+                               "imposes constants)" % (name, condition.get("part") or "its region", v)) from None
+        out[name] = number
+    return out
+
+
+def _state_function(variable, states):
+    """SWFlow's Dirichlet function ``(x, flag) -> None | (x, t) -> value`` of one variable: the number of the first
+    state of ``variable`` that holds at the boundary node, else None (no data there)."""
+    mine = [st for st in states if st["field"] == variable]
+
+    def dirichlet(x, flag):
+        for st in mine:
+            if st["holds"](x, flag):
+                value = st["value"]
+                return lambda x, t: value
+        return None
+    return dirichlet
+
+
+def auxiliary_states(states):
+    """The states of the dispersive family's auxiliary unknowns, from those of the depth and the discharge, by the rule
+    the decks state (obstacle_flow.py, santos_step.py): h eta and h w take the depth's boundary data (h eta = h^2,
+    h w = 0 where the depth is given), h beta the discharge's x component's. The spec states the model's own
+    unknowns; an auxiliary has no state of its own."""
+    out = []
+    for st in states:
+        if st["field"] == "water_height":
+            out.append(dict(st, field="h_times_eta", value=st["value"] ** 2, what="h eta = (%s)^2" % st["what"]))
+            out.append(dict(st, field="h_times_w", value=0.0, what="h w = 0 where %s" % st["what"]))
+        elif st["field"] == "x_mom":
+            out.append(dict(st, field="h_times_beta", what="h beta, as %s" % st["what"]))
+    return out
+
+
 def shallow_water_boundary(split):
-    """SWFlow's boundary treatment (an entry of the table's SHALLOW_WATER_BOUNDARY) for the closed conditions,
-    which must hold on the whole boundary; refused otherwise. Data only."""
+    """SWFlow's boundary data for the closed conditions. Data only: ``{"name", "reflectingBCs", "states"}``.
+
+    * The boundary treatment of the whole boundary (an entry of the table's SHALLOW_WATER_BOUNDARY: the walls, the
+      outflow), from the conditions that are not states; it may be ``excluding`` the parts the states hold on, and
+      holds nowhere else but on the whole boundary (refused otherwise). With states and no treatment the rest of the
+      boundary is free: the outflow's ``reflectingBCs`` off.
+    * Each state (a Dirichlet condition on the depth or on a discharge component) as the SWFlow variable it sets, its
+      number and where it holds (:func:`_holds`: its region, ``part`` and ``excluding``): ymf's round 7 words. Where
+      two states of one variable both hold, the first stated wins."""
     (sub,) = split["subproblems"]
     conditions = sub.get("boundary_conditions") or []
-    if any(c.get("where") is not None for c in conditions):
-        raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary (∂Ω)")
-    signature = _signature(conditions)
-    boundary = next((b for b in table.SHALLOW_WATER_BOUNDARY if _matches(b["signature"], signature)), None)
-    if boundary is None:
-        raise RealizeError("the boundary conditions %s are none SWFlow imposes; the table knows %s"
-                           % (sorted(map(str, signature)),
-                              ", ".join(b["name"] for b in table.SHALLOW_WATER_BOUNDARY)))
+    unknowns = sub["unknowns"]
+    region = split["domain"].get("region")
+    lower, upper = _box(split)
+    tol = 1e-8 * max(u - l for u, l in zip(upper, lower))
+    for c in conditions:
+        if c.get("trace") is not None:
+            raise RealizeError("the shallow-water realizer cannot take the boundary value of %s from the trace of "
+                               "another sub-problem (trace: %r): a shallow-water discretization has one sub-problem"
+                               % (c["variable"], c["trace"]))
+    states, treatment = [], []
+    for c in conditions:
+        (states if _is_state(c, unknowns) else treatment).append(c)
+    for c in states:
+        if c.get("kind", "strong") != "strong":
+            raise RealizeError("SWFlow imposes a state strongly (at the boundary nodes); the state of %s is %s"
+                               % (c["variable"], c["kind"]))
+    for c in treatment:
+        if c.get("where") is not None or c.get("part") is not None:
+            raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary (∂Ω): "
+                               "a wall or an outflow holds on the boundary less the parts a state is stated on "
+                               "(excluding), not on a part")
+    if any(c.get("flags") is not None for c in treatment):
+        tags = {int(v) for v in (region or {}).get("boundary_tags", {}).values()}
+        if any(not tags <= {int(f) for f in c["flags"]} for c in treatment if c.get("flags") is not None):
+            raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary: "
+                               "name every boundary tag of the mesh (%s) in each condition's region"
+                               % ", ".join(sorted(map(str, tags))))
+    stated = {c["part"] for c in states if c.get("part") is not None}
+    for c in treatment:
+        loose = [code for code in c.get("excluding") or [] if code not in stated]
+        if loose:
+            raise RealizeError("a boundary treatment excludes %s, where no state is stated" % ", ".join(loose))
+    if treatment:
+        signature = _signature(treatment)
+        boundary = next((b for b in table.SHALLOW_WATER_BOUNDARY if _matches(b["signature"], signature)), None)
+        if boundary is None:
+            raise RealizeError("the boundary conditions %s are none SWFlow imposes; the table knows %s"
+                               % (sorted(map(str, signature)),
+                                  ", ".join(b["name"] for b in table.SHALLOW_WATER_BOUNDARY)))
+        boundary = dict(boundary)
+    elif states:
+        boundary = {"name": "free (the states only)", "reflectingBCs": False}
+    else:
+        raise RealizeError("the boundary conditions are none SWFlow imposes; the table knows %s"
+                           % ", ".join(b["name"] for b in table.SHALLOW_WATER_BOUNDARY))
+    depth = [u for u, comps in unknowns.items() if len(comps) == 1]
+    discharge = [u for u, comps in unknowns.items() if len(comps) > 1]
+    if depth and discharge:
+        variable_of = dict(zip(unknowns[depth[0]] + unknowns[discharge[0]], SHALLOW_WATER_VARIABLES))
+    else:
+        variable_of = {}
+    boundary["states"] = []
+    for c in states:
+        for name, number in _state_fields(c, unknowns).items():
+            if name not in variable_of:
+                raise RealizeError("%s: SWFlow solves a depth and a discharge; the sub-problem's unknowns are %s"
+                                   % (sub.get("name", "?"), sorted(unknowns)))
+            boundary["states"].append({"field": variable_of[name], "value": number, "holds": _holds(c, 2, tol),
+                                       "what": "%s = %r%s" % (name, number, "" if c.get("part") is None else
+                                                              " on %s" % c["part"])})
     return boundary
 
 
@@ -657,7 +1075,7 @@ def precheck(doc, found, split, ranks=None):
         tank_sides(split)
         _two_phase_values(doc, split["dim"], found)
         _linear_solver(_entry(doc, found.discretization), ranks)
-    elif found.family == "shallow_water":
+    elif found.family in SHALLOW_WATER_FAMILIES:
         _box(split)
         shallow_water_boundary(split)
         for role in list(table.SHALLOW_WATER_COEFFICIENT_ROLES) + [table.SHALLOW_WATER_BED_ROLE]:
@@ -678,29 +1096,46 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
         raise RealizeError("%s: SWFlow has no p and n modules for %s" % (model.subproblem, model.module))
     models = table.SHALLOW_WATER_MODELS[model.module]
     entry = _entry(doc, found.discretization)
-    if ("h" in realization) == ("cells" in realization) or int(realization.get("levels", 1)) != 1:
+    stored = _stored(split)
+    if stored is not None:
+        if "h" in realization or "cells" in realization or int(realization.get("levels", 1)) != 1:
+            raise RealizeError("%s: a stored mesh is read as it is, one level (mesh: {levels: 1})"
+                               % found.discretization)
+    elif ("h" in realization) == ("cells" in realization) or int(realization.get("levels", 1)) != 1:
         raise RealizeError("%s: the shallow-water realizer meshes the box by cells per side (SWFlow's structured "
                            "mesh) or by element size (triangle), one level; give mesh: {cells: ...} or "
                            "mesh: {h: ...}" % found.discretization)
     structured = "cells" in realization
     dim = split["dim"]
-    if split["domain"].get("region") is not None or dim != 2:
-        raise RealizeError("the shallow-water realizer builds a 2-D box (RectangularDomain)")
+    if dim != 2 or (split["domain"].get("region") is not None and stored is None):
+        raise RealizeError("the shallow-water realizer builds a 2-D box (RectangularDomain) or reads a stored mesh")
     comm = Comm.get()
     final_time, outputs = _time(split, entry)
     solves, how = _shallow_water_linear_solver(entry, ranks)
 
     (sub,) = split["subproblems"]
     boundary = shallow_water_boundary(split)
+    states = boundary["states"]
+    if found.family == "dispersive_shallow_water":
+        states = states + auxiliary_states(states)
 
     # the domain: SWFlow's unstructured path, a RectangularDomain's PSLG meshed by triangle at h
     lower, upper = [float(v) for v in split["domain"]["lower"]], [float(v) for v in split["domain"]["upper"]]
     rectangle = Domain.RectangularDomain(L=[u - l for u, l in zip(upper, lower)], x=lower)
-    if structured:
+    if stored is not None:
+        for suffix in (".node", ".ele"):
+            if not os.path.exists(stored + suffix):
+                raise RealizeError("the stored mesh %s%s does not exist" % (stored, suffix))
+        he = stored_element_size(stored)
+        nnx = nny = None
+        domain = Domain.PlanarStraightLineGraphDomain(fileprefix=os.path.abspath(stored))
+        domain.MeshOptions.genMesh = False
+        domain.polyfile = os.path.abspath(stored)
+    elif structured:
         # SWFlow's structured path (the decks' structured=True): the rectangle itself, cells per side as the decks'
         # nnx - 1 = nny - 1, he the deck's L[0]/(nnx - 1)
-        cells = int(realization["cells"])
-        nnx = nny = cells + 1
+        from ymf.discretizations import cells_per_axis
+        nnx, nny = [c + 1 for c in cells_per_axis(realization["cells"], dim)]
         he = (upper[0] - lower[0]) / float(nnx - 1)
         domain = rectangle
     else:
@@ -723,6 +1158,19 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
     components = unknowns[depth[0]] + unknowns[discharge[0]]
     variables = ["water_height", "x_mom", "y_mom"]
     initial = {v: _field(split["initial"][c], dim) for v, c in zip(variables, components)}
+    auxiliary_record = {}
+    if found.family == "dispersive_shallow_water":
+        # the relaxation's auxiliaries (h eta, h w, h beta) start from the spec's initial values: their defaults are
+        # the roles' (h^2, 0, 0), a function of the depth's initial value
+        dispersion = sub.get("dispersion") or {}
+        by_role = {a["role"]: a for a in dispersion.get("auxiliaries") or []}
+        for role, variable in table.SHALLOW_WATER_AUXILIARIES:
+            if role not in by_role:
+                raise RealizeError("%s: the dispersive family needs an auxiliary unknown with role %s"
+                                   % (model.subproblem, role))
+            variables.append(variable)
+            auxiliary_record[variable] = "%s = %s" % (by_role[role]["name"], by_role[role]["initial"])
+            initial[variable] = _AuxiliaryInitial(by_role[role]["initial"], depth[0], initial["water_height"], dim)
     physical = dict(SWF.default_physical_parameters)
     for role, key in table.SHALLOW_WATER_COEFFICIENT_ROLES.items():
         physical[key] = _shallow_water_value(doc, _by_role(doc, role), dim)
@@ -732,8 +1180,8 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
         sw_model=models["sw_model"], cfl=found.system["runCFL"],
         outputStepping=SWF.OutputStepping(final_time, dt_output=final_time / outputs),
         structured=structured, he=he, nnx=nnx, nny=nny, domain=domain, initialConditions=initial,
-        boundaryConditions={v: (lambda x, flag: None) for v in variables},
-        reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry)
+        boundaryConditions={v: _state_function(v, states) for v in variables},
+        reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry, genMesh=stored is None)
     # copies: SWFlowProblem hands out its module's default dicts, which a deck then edits in place
     problem.physical_parameters = physical
     problem.swe_parameters = dict(SWF.default_swe_parameters)
@@ -752,6 +1200,10 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
     n = defaults.load_numerics(models["n"], path=path)
     p.name = models["p"]
     check_built(found, [(model, p, n)], dim)
+    gauges = gauge_objects(doc, _gauge_owners(found, {model.subproblem: sub},
+                                              lambda m: list(p.coefficients.variableNames)))
+    if gauges:
+        n.auxiliaryVariables = gauges[model.subproblem]
     petsc_options, unused = _check_petsc_options(found, split, entry, ranks)
     _apply_petsc_options(petsc_options, {model.subproblem: n.linear_solver_options_prefix or ""})
     so = defaults.System_base()
@@ -764,13 +1216,17 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
     if not issubclass(so.systemStepControllerType, resolve(found.system["systemStepControllerType"])):
         raise RealizeError("the system step controller is %s, the dispatch says %s"
                            % (so.systemStepControllerType.__name__, found.system["systemStepControllerType"]))
-    record = {"boundary": {"whole boundary": boundary["name"], "reflectingBCs": boundary["reflectingBCs"]},
-              "initial": dict(zip(variables, components)),
-              "system": {"final_time": final_time, "outputs": outputs, "mesh": ("structured, %d x %d nodes" % (nnx, nny) if structured else "triangle, %s" % (
+    record = {"boundary": {"whole boundary": boundary["name"], "reflectingBCs": boundary["reflectingBCs"],
+                           **({"states": [st["what"] for st in states]} if states else {})},
+              "initial": {**dict(zip(variables, components)), **auxiliary_record},
+              "system": {"final_time": final_time, "outputs": outputs, "mesh": ("stored %s, h = %g" % (stored, he) if stored is not None else
+                       "structured, %d x %d nodes" % (nnx, nny) if structured else "triangle, %s" % (
                   domain.MeshOptions.triangleOptions,)),
                   "linear_solver": "%s (%s)" % (solves, how),
                   **{k: (v if isinstance(v, float) else "f(x, y)") for k, v in physical.items()
                      if k in ("gravity", "mannings", "porosity", "drag_alpha", "drag_beta")}}}
+    if gauges:
+        record["system"]["gauges"] = {s: [g.fileName for g in items] for s, items in gauges.items()}
     if petsc_options:
         record["system"]["petsc_options"] = {m: dict(o) for m, o in petsc_options.items()}
     if unused:

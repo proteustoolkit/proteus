@@ -113,7 +113,8 @@ def add_parser(subparsers):
                         "it, so those settings may change")
     g.add_argument("--state-every", type=int, default=0, metavar="N",
                    help="write the solver state a continue hot start needs with every N-th "
-                        "archived frame; 0 (the default): at the final step and at a checkpoint "
+                        "archived frame after the initial one (frames N, 2N, ...); 0 (the "
+                        "default): at the final step and at a checkpoint "
                         "only, the other frames carry the solution alone")
     g.add_argument("--wall-limit", default=None, metavar="HH:MM:SS",
                    help="stop at a step boundary with room for a checkpoint before this much wall "
@@ -134,15 +135,34 @@ def add_parser(subparsers):
     return p
 
 
+def _module_level_statements(body):
+    """Every statement that runs when the module is imported: the module's own, and those inside its ``if``,
+    ``try``, ``with`` and loop blocks, but not inside a function or class."""
+    for node in body:
+        yield node
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        for field in ("body", "orelse", "finalbody"):
+            inner = getattr(node, field, None)
+            if isinstance(inner, list):
+                yield from _module_level_statements(inner)
+        for handler in getattr(node, "handlers", ()):
+            yield from _module_level_statements(handler.body)
+
+
 def model_kind(path):
-    """'so' if the file assigns ``pnList`` at module level, else 'case'.
+    """'so' if the file assigns ``pnList`` when it is imported, else 'case'.
+
+    ``pnList`` may be assigned in an ``if``/``else`` or ``try`` at module level, as the air-water-vv so
+    files do (``if tank3D.useOnlyVF: pnList = ... else: pnList = ...``); an assignment inside a function
+    or class does not count.
 
     Read from the source, so nothing is imported (an import would run the
     model before the context options are set).
     """
     with open(path) as f:
         tree = ast.parse(f.read(), path)
-    for node in tree.body:
+    for node in _module_level_statements(tree.body):
         targets = []
         if isinstance(node, ast.Assign):
             targets = node.targets
@@ -316,6 +336,9 @@ def _bring_mesh_up_to_date(args, comm, pList, nList, log):
     domain, meshOptions, plan = plan_for(pList, nList)
     if plan is None or not meshOptions.genMesh:
         return None
+    # Every rank has loaded the model, so none is still writing the generator's input: a model that rewrites its .poly on
+    # every rank at import (air-water-vv 45DEG_R1, 3072 ranks) had it hashed mid-rewrite, and a current mesh read as stale.
+    comm.barrier()
     error = None
     if comm.isMaster():
         state, reason = mesh.state(plan)

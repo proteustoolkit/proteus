@@ -29,7 +29,7 @@ Profiling.logEvent("Testing Bodydynamics")
 
 class TestAuxFunctions(unittest.TestCase):
     def testForwardEler(self):
-        from proteus.mprans.BodyDynamics import forward_euler
+        from proteus.mbd.BodyDynamics import forward_euler
         p0 = 5.0
         v0 = 2.0
         a  = 0.5
@@ -41,7 +41,7 @@ class TestAuxFunctions(unittest.TestCase):
         self.assertTrue(v==v1)
 
     def testRungeKutta(self):
-        from proteus.mprans.BodyDynamics import runge_kutta
+        from proteus.mbd.BodyDynamics import runge_kutta
         u0 = 5.0
         v0 = 2.0
         dt = 0.01
@@ -84,7 +84,7 @@ class TestAuxFunctions(unittest.TestCase):
         self.assertTrue(a==ac)
 
     def testEulerAngles(self):
-        from proteus.mprans.BodyDynamics import getEulerAngles
+        from proteus.mbd.BodyDynamics import getEulerAngles
         coords = np.array([ [1.,0.,0.],
                             [0.,1.,0.],
                             [0.,0.,1.] ])     
@@ -117,8 +117,8 @@ class TestRigidBody(unittest.TestCase):
 
     def testCalculateInit(self):
         from proteus import Domain  
-        from proteus.mprans import SpatialTools as st
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as st
+        from proteus.mbd import BodyDynamics as bd   
         domain = Domain.PlanarStraightLineGraphDomain()
         pos = np.array([1.0, 1.0, 0.0])
         rot = np.array([ [1.,0.,0.], [0.,1.,0.], [0.,0.,1.] ])  
@@ -141,8 +141,8 @@ class TestRigidBody(unittest.TestCase):
 
     def testStoreLastValues(self):
         from proteus import Domain  
-        from proteus.mprans import SpatialTools as st
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as st
+        from proteus.mbd import BodyDynamics as bd   
         domain = Domain.PlanarStraightLineGraphDomain()
         pos = np.array([1.0, 1.0, 0.0])
         rot = np.array([ [1.,0.,0.], [0.,1.,0.], [0.,0.,1.] ])  
@@ -195,8 +195,8 @@ class TestRigidBody(unittest.TestCase):
     def testGetInertia(self):
         from proteus import Domain  
         from proteus import SpatialTools as st    
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd   
 
         # 2d case
         domain2D = Domain.PlanarStraightLineGraphDomain()
@@ -252,15 +252,15 @@ class TestRigidBody(unittest.TestCase):
         c3d.nd = 3
         c3d.mass = mass
         c3d.It = It
-        c3d.coords_system = coords_system
+        # the body reads the coordinate system from its shape
         I = c3d.getInertia(vec=axis)
         npt.assert_almost_equal(I, inertia, decimal=10)
 
 
     def testGetAcceleration(self):
         from proteus import Domain  
-        from proteus.mprans import SpatialTools as st
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as st
+        from proteus.mbd import BodyDynamics as bd   
         domain = Domain.PlanarStraightLineGraphDomain()
         pos = np.array([1.0, 1.0, 0.0])
         rot = np.array([ [1.,0.,0.], [0.,1.,0.], [0.,0.,1.] ])  
@@ -281,8 +281,8 @@ class TestRigidBody(unittest.TestCase):
 
     def testGetAngularAcceleration(self):
         from proteus import Domain  
-        from proteus.mprans import SpatialTools as st
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as st
+        from proteus.mbd import BodyDynamics as bd   
         domain = Domain.PlanarStraightLineGraphDomain()
         pos = np.array([1.0, 1.0, 0.0])
         rot = np.array([ [1.,0.,0.], [0.,1.,0.], [0.,0.,1.] ])    
@@ -304,8 +304,8 @@ class TestRigidBody(unittest.TestCase):
     def testGetDisplacement(self):
         from proteus import Domain  
         from proteus import SpatialTools as st    
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd   
 
         # parameters
         domain2D = Domain.PlanarStraightLineGraphDomain()
@@ -348,8 +348,8 @@ class TestRigidBody(unittest.TestCase):
     def testStep(self):
         from proteus import Domain  
         from proteus import SpatialTools as st    
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd   
 
         # parameters
         domain2D = Domain.PlanarStraightLineGraphDomain()
@@ -388,11 +388,73 @@ class TestRigidBody(unittest.TestCase):
         npt.assert_allclose(posTra1, posTra2, atol=1e-10)
         npt.assert_allclose(rot1, rot2, atol=1e-10)
 
+    def _body3D(self, rotate=False):
+        from proteus import Domain
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd
+        domain3D = Domain.PiecewiseLinearComplexDomain()
+        dim = (0.3, 0.385, 0.4)
+        caisson = mst.Cuboid(domain=domain3D, dim=dim, coords=[0., 0., 0.])
+        if rotate:
+            caisson.rotate(rot=radians(10.), axis=np.array([1., 1., 1.]))
+        body = bd.RigidBody(shape=caisson)
+        mst.assembleDomain(domain3D)
+        Ix, Iy, Iz = [(d**2)/12. for d in dim]
+        # inertia tensor per unit mass
+        body.It = np.array([[Iz + Iy, 0., 0.], [0., Ix + Iz, 0.], [0., 0., Ix + Iy]])
+        body.mass = 50.
+        body.F = np.zeros(3)
+        body.calculate_init()
+        return body
+
+    def testDefaultSchemeSpringsConstraints(self):
+        """A body that never calls setNumericalScheme, setSprings or
+        setConstraints steps in 3D: forward Euler, no springs, all free, and
+        its inertia reads the coordinate system of its shape."""
+        body = self._body3D(rotate=True)
+        self.assertEqual(body.scheme, 'Forward_Euler')
+        self.assertFalse(body.springs)
+        for k in ('Kx', 'Ky', 'Kz', 'Krot', 'Cx', 'Cy', 'Cz', 'Crot'):
+            self.assertEqual(getattr(body, k), 0.)
+        npt.assert_equal(body.free_x, np.ones(3))
+        npt.assert_equal(body.free_r, np.ones(3))
+        # a roll moment moves the body about x (it did not exist before)
+        body.M = np.array([10., 0., 0.])
+        body.step(0.01)
+        self.assertGreater(body.ang_disp[0], 0.)
+        self.assertEqual(body.ang_disp[1], 0.)
+        self.assertEqual(body.ang_disp[2], 0.)
+        npt.assert_equal(body.h, np.zeros(3))
+
+    def testRungeKuttaRefusesFreeRollIn3D(self):
+        """Runge_Kutta integrates the rotation about z only: with a roll or
+        pitch free in 3D it must refuse rather than not move."""
+        body = self._body3D()
+        body.setNumericalScheme('Runge_Kutta')
+        body.setSprings(False, 0., 0., 0., 0., 0., 0.)
+        body.M = np.array([10., 0., 0.])
+        with self.assertRaises(NotImplementedError):
+            body.step(0.01)
+        # with only the rotation about z free it runs, and rotates about z
+        body.setConstraints(free_x=[1, 1, 1], free_r=[0, 0, 1])
+        body.free_r = np.array([0., 0., 1.])
+        body.M = np.array([0., 0., 10.])
+        body.last_ang_vel = np.zeros(3)
+        body.step(0.01)
+        self.assertNotEqual(body.ang_disp[2], 0.)
+        self.assertEqual(body.ang_disp[0], 0.)
+
+    def testRecordFilenameFromShape(self):
+        """setRecordValues without a filename names the file after the shape."""
+        body = self._body3D()
+        body.setRecordValues(pos=True)
+        self.assertEqual(body.record_filename, 'record_' + body.Shape.name + '.csv')
+
 #    def testSetRecordValues(self):
 #        from proteus import Domain  
 #        from proteus import SpatialTools as st    
-#        from proteus.mprans import SpatialTools as mst
-#        from proteus.mprans import BodyDynamics as bd   
+#        from proteus import SpatialTools as mst
+#        from proteus.mbd import BodyDynamics as bd   
         
 #        filename='test', all_values=True
 
@@ -402,8 +464,8 @@ class CaissonBody(unittest.TestCase):
     def testGetInertia(self):
         from proteus import Domain  
         from proteus import SpatialTools as st    
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd   
         # parameters
         domain2D = Domain.PlanarStraightLineGraphDomain()
         pos = np.array([1.0, 1.0, 0.0])
@@ -429,8 +491,8 @@ class CaissonBody(unittest.TestCase):
     def testFrictionModule(self):
         from proteus import Domain  
         from proteus import SpatialTools as st    
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd   
 
         #########################
         # 1st case              #
@@ -622,8 +684,8 @@ class CaissonBody(unittest.TestCase):
     def testOverturningModule(self):
         from proteus import Domain  
         from proteus import SpatialTools as st    
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans import BodyDynamics as bd   
+        from proteus import SpatialTools as mst
+        from proteus.mbd import BodyDynamics as bd   
 
         # parameters
         domain2D = Domain.PlanarStraightLineGraphDomain()
@@ -679,8 +741,8 @@ class CaissonBody(unittest.TestCase):
 class Paddle(unittest.TestCase):
     def testCalculate_init(self):
         from proteus import Domain
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans.BodyDynamics import PaddleBody
+        from proteus import SpatialTools as mst
+        from proteus.mbd.BodyDynamics import PaddleBody
         domain2D = Domain.PlanarStraightLineGraphDomain()        
         pos = np.array([2.0, 0.1 , 0.0])
         dim = (0.3, 1.)
@@ -692,7 +754,7 @@ class Paddle(unittest.TestCase):
         npt.assert_equal(PB.last_position,[pos[0],0.,0.])
         npt.assert_equal(PB.rotation,np.eye(3))
         npt.assert_equal(PB.last_rotation,np.eye(3))
-        from proteus.mprans.BodyDynamics import getEulerAngles
+        from proteus.mbd.BodyDynamics import getEulerAngles
         npt.assert_equal(PB.rotation_euler,getEulerAngles(PB.rotation))
         npt.assert_equal(PB.last_rotation_euler,getEulerAngles(PB.last_rotation))
         npt.assert_equal(PB.cV_init,np.array([(1.85,-0.4),
@@ -710,8 +772,8 @@ class Paddle(unittest.TestCase):
 
     def testPaddleMotion(self):
         from proteus import Domain
-        from proteus.mprans import SpatialTools as mst
-        from proteus.mprans.BodyDynamics import PaddleBody
+        from proteus import SpatialTools as mst
+        from proteus.mbd.BodyDynamics import PaddleBody
         domain2D = Domain.PlanarStraightLineGraphDomain()        
         pos = np.array([2.0, 0.1 , 0.0])
         dim = (0.3, 1.)

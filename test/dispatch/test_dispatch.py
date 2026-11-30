@@ -120,7 +120,7 @@ def test_level_set_five_is_damBreakLevelSet(dambreak):
     found = dispatch(dambreak, "level_set_five")
     assert found.family == "two_phase_level_set"
     assert found.formulation == "nonconservative_inertia"
-    assert [m.module for m in found] == ["proteus.mprans.%s" % m for m in ("RANS2P", "VOF", "NCLS", "RDLS", "MCorr")]
+    assert [m.module for m in found] == ["proteus.kernels.%s" % m for m in ("RANS2P", "VOF", "NCLS", "RDLS", "MCorr")]
     assert [m.role for m in found] == ["velocity_pressure", "volume_fraction", "level_set", "redistancing",
                                        "mass_correction"]
     flow = found["flow"]
@@ -165,7 +165,7 @@ def test_shallow_water_is_SWFlow(lake):
     found = dispatch(lake, "convex_limited")
     assert found.family == "shallow_water"
     (model,) = found.models
-    assert model.module == "proteus.mprans.SW2DCV"
+    assert model.module == "proteus.kernels.SW2DCV"
     assert {k: model.sources[k] for k in ("cE", "LUMPED_MASS_MATRIX", "BOUNDS_RELAXATION")} == \
         dict.fromkeys(("cE", "LUMPED_MASS_MATRIX", "BOUNDS_RELAXATION"), "spec")
     p, n = _swflow("dam3Bumps", "sw_p", "sw_n")
@@ -191,7 +191,7 @@ def test_dispersive_shallow_water_is_SWFlow_GN(lake):
     found = dispatch(_dispersive(lake), "convex_limited")
     assert found.family == "dispersive_shallow_water"
     (model,) = found.models
-    assert model.module == "proteus.mprans.GN_SW2DCV"
+    assert model.module == "proteus.kernels.GN_SW2DCV"
     p, n = _swflow("dSWEs_steady_state", "GN_sw_p", "GN_sw_n")
     _compare_model(model, p, n, 2)
 
@@ -211,6 +211,59 @@ def test_ymf_words_dispatch_as_their_older_aliases_did(dambreak):
     assert flow.numerics["timeIntegration"] == "proteus.TimeIntegration.VBDF" and flow.numerics["timeOrder"] == 2
     assert [m.role for m in found] == ["level_set_redistanced", "velocity", "pressure_increment", "pressure",
                                        "pressure_spin_up"]
+
+
+def test_stabilization_is_read_through_ymf_and_its_older_spellings_fold(dambreak):
+    """``lagged``, ``beta``, ``reference``, ``tau`` reach the numerics and coefficients; ``lag``, ``sc_beta``,
+    ``sc_uref`` (what the dispatcher read before) dispatch to the same cells."""
+    spec, older = copy.deepcopy(dambreak), copy.deepcopy(dambreak)
+    for doc, block in ((spec, {"method": "SUPG", "tau": "element_size", "lagged": "true",
+                               "shock_capturing": {"factor": "0.25", "beta": "1.25", "reference": "2.0",
+                                                   "lagged": "false"}}),
+                       (older, {"method": "SUPG", "tau": "element_size", "lag": "true",
+                                "shock_capturing": {"factor": "0.25", "sc_beta": "1.25", "sc_uref": "2.0",
+                                                    "lag": "false"}})):
+        _sub(doc, "level_set_five", "vof")["stabilization"] = block
+    found, again = dispatch(spec, "level_set_five"), dispatch(older, "level_set_five")
+    assert found.as_dict() == again.as_dict()
+    (vof,) = [m for m in found if m.subproblem == "vof"]
+    assert vof.numerics["subgridError.lag"] is True
+    assert vof.numerics["shockCapturing.shockCapturingFactor"] == 0.25 and vof.numerics["shockCapturing.lag"] is False
+    assert vof.coefficients["sc_beta"] == 1.25 and vof.coefficients["sc_uref"] == 2.0
+    assert vof.coefficients["useMetrics"] == 0.0
+
+
+def test_the_reference_is_optional_when_beta_is_stated_as_one(dambreak):
+    """ymf 0.3.2: the shock capturing's ``reference`` is not asked for when ``beta`` is stated as 1 (the classical form
+    never reads it), so the RDLS line of C5's convention (SUPG, tau metric, not lagged, shock capturing at beta 1) is
+    complete without it. Dispatch reads what is stated and sets nothing for what is not; an
+    other or unstated beta still needs it, which ymf's ``missing`` says (the dispatch is no generator, it does not ask)."""
+    from ymf.stabilization import missing
+    block = {"method": "SUPG", "tau": "metric", "lagged": "false",
+             "shock_capturing": {"factor": "0.9", "beta": "1.0", "lagged": "false"}}
+    assert missing(block) == []
+    spec = copy.deepcopy(dambreak)
+    _sub(spec, "level_set_five", "rdls")["stabilization"] = block
+    (rdls,) = [m for m in dispatch(spec, "level_set_five") if m.subproblem == "rdls"]
+    assert "sc_uref" not in rdls.coefficients                # RDLS's shock capturing is the classical form, no reference
+    assert rdls.numerics["shockCapturing.shockCapturingFactor"] == 0.9 and rdls.numerics["shockCapturing.lag"] is False
+    for beta in ("1.25", None):
+        other = {**block, "shock_capturing": {"factor": "0.9", "lagged": "false", **({"beta": beta} if beta else {})}}
+        assert any(need.endswith("reference") for need in missing(other))
+
+
+def test_stabilization_without_a_method_or_with_a_key_the_method_does_not_read_is_refused(dambreak):
+    """A block without a method: ymf 0.3.0 refuses it (say the method); ymf 0.3.1 reads it as ``method: none``, which no
+    VOF cell offers (the cell has SUPG). Either way the dispatch is refused, naming the sub-problem."""
+    spec = copy.deepcopy(dambreak)
+    _sub(spec, "level_set_five", "vof")["stabilization"] = {"shock_capturing": {"factor": "0.5"}}
+    with pytest.raises(DispatchError, match=r"method|vof: stabilization none, the cell has SUPG"):
+        dispatch(spec, "level_set_five")
+    # a key the method does not read is refused by ymf in both
+    spec = copy.deepcopy(dambreak)
+    _sub(spec, "level_set_five", "vof")["stabilization"] = {"method": "SUPG", "no_such_key": "1"}
+    with pytest.raises(DispatchError, match="does not read no_such_key"):
+        dispatch(spec, "level_set_five")
 
 
 def test_the_scheme_block_in_ymf_words_and_in_the_older_ones_dispatch_alike(lake):
@@ -818,9 +871,19 @@ def test_SWFlow_open_boundaries_are_reflectingBCs_off_and_a_mixed_boundary_is_re
     boundary = shallow_water_boundary(split)
     assert (boundary["name"], boundary["reflectingBCs"]) == ("outflow", False)
     precheck(doc, dispatch(doc, "convex_limited"), split, ranks=1)
-    # a state imposed on part of the boundary has no SWFlow realization yet
+    # a state imposed on a region of part of the boundary (a region's ``where``, as a ``part`` is) is realized: the
+    # depth at the nodes of x = 25, the outflow elsewhere
     strong["boundary_regions"] = [{"name": "all", "where": "∂Ω"}, {"name": "right", "where": "x = 25"}]
     strong["boundary_conditions"] = [{"region": "right", "variable": "h", "type": "dirichlet", "value": 0.5}]
+    split = split_problem(doc, "convex_limited")
+    boundary = shallow_water_boundary(split)
+    assert (boundary["name"], [(s["field"], s["value"]) for s in boundary["states"]]) == \
+        ("outflow", [("water_height", 0.5)])
+    assert boundary["states"][0]["holds"]((25.0, 3.0), None) and not boundary["states"][0]["holds"]((0.0, 3.0), None)
+    precheck(doc, dispatch(doc, "convex_limited"), split, ranks=1)
+    # a boundary treatment on part of the boundary (a wall or an outflow on a region that is not all of it) is not
+    strong["boundary_sets"] = [{"region": "right", "set": "outflow"}]
+    strong["boundary_conditions"] = []
     split = split_problem(doc, "convex_limited")
     with pytest.raises(RealizeError, match="none SWFlow imposes|one boundary treatment"):
         precheck(doc, dispatch(doc, "convex_limited"), split, ranks=1)

@@ -90,6 +90,38 @@ CASES = {
                             "final_time=0.03 dt_output=0.01 he=0.08 genMesh=True", "dambreak_short_projection.ymf",
                             "clsvof_projection -- split, dispatched to clsvof CLSVOF, flow RANS3PF, pressureInc "
                             "PresInc, pressure Pres, pressureInit PresInit", "velocity_t4"),
+    # the same dam break on the stored mesh of test/TwoPhaseFlow (meshDambreak: the mesh of he=0.08) read as the deck reads it
+    # with genMesh=False; a mesh that is already made has no h, the run measures its longest edge (STORED_HE) and
+    # the deck is given the same he
+    "damBreakLevelSet_stored": ("TwoPhaseFlow", "damBreakLevelSet.py", "--TwoPhaseFlow",
+                                "final_time=0.03 dt_output=0.01 he={he} genMesh=False", "dambreak_short_stored.ymf",
+                                "level_set_five -- split, dispatched to flow RANS2P, vof VOF, ncls NCLS, rdls RDLS, "
+                                "mcorr MCorr", "velocity_t4"),
+    # the gauges damBreak.py attaches (level-set height along lines on CLSVOF, pressure at points on Pres), as `gauges:`
+    "damBreak_projection_gauges": ("TwoPhaseFlow", "damBreak.py", "--TwoPhaseFlow",
+                                   "final_time=0.03 dt_output=0.01 he=0.08 genMesh=True",
+                                   "dambreak_short_projection_gauges.ymf",
+                                   "clsvof_projection -- split, dispatched to clsvof CLSVOF, flow RANS3PF, pressureInc "
+                                   "PresInc, pressure Pres, pressureInit PresInit", "velocity_t4"),
+    # the 3-D tank: Tank3D, TetGen at h = 0.4 (volume h^3/6), gravity along -z, the top open; the deck's iterative defaults
+    "damBreakLevelSet3D": ("TwoPhaseFlow", "damBreakLevelSet3D.py", "--TwoPhaseFlow",
+                           "final_time=0.03 dt_output=0.01 he=0.4", "dambreak3d_short.ymf",
+                           "level_set_five -- split, dispatched to flow RANS2P, vof VOF, ncls NCLS, rdls RDLS, "
+                           "mcorr MCorr", "velocity_t4"),
+    # the dispersive model (sw_model 1, GN_SW2DCV: h, hu, hv and the auxiliaries h eta, h w, h beta) on the same basin
+    "circular_dam_dispersive": ("SWFlow", "circular_damBreak.py", "--SWEs",
+                                "sw_model=1 final_time=2.0 dt_output=0.4", "circular_dam_dispersive_short.ymf",
+                                "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
+    # structured meshes with a cell count per axis: the deck's refinement 4 is nnx = 81, nny = 41 nodes (80 x 40 cells)
+    "dam3Bumps_structured": ("SWFlow", "dam3Bumps.py", "--SWEs",
+                             "final_time=0.5 dt_output=0.1 structured=True dam_x_location=16.05",
+                             "dam3bumps_structured.ymf", "convex_limited -- split, dispatched to swe SW2DCV",
+                             "h_u_t6"),
+    # the dam3Bumps spec on the mesh of the deck's own run (dam3bumps.node, .ele ... in the deck's directory): read with
+    # genMesh off, it must give the run of the mesh it was made by
+    "dam3Bumps_stored": ("SWFlow", "dam3Bumps.py", "--SWEs",
+                         "final_time=0.5 dt_output=0.1 structured=False he=2.0 dam_x_location=16.05",
+                         "dam3bumps_stored.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
     "dam3Bumps": ("SWFlow", "dam3Bumps.py", "--SWEs", "final_time=0.5 dt_output=0.1 structured=False he=2.0 dam_x_location=16.05",
                   "dam3bumps.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
     # the same dam break with open (outflow) boundaries: SWFlow's reflectingBCs off, no Dirichlet data; the
@@ -98,11 +130,35 @@ CASES = {
                        "final_time=5.0 dt_output=1.0 structured=False he=2.0 dam_x_location=16.05 "
                        "reflecting_BCs=False", "dam3bumps_open.ymf", "convex_limited -- split, dispatched to swe SW2DCV",
                        "h_u_t6"),
+    # a state on part of the boundary (ymf round 7). `part`: the discharge's x component on x = 0 and the depth on
+    # x = 25, `component`: its y component on the whole boundary (ymf's split then gives each entry `components` too) (y = 0 with nothing else imposed), the deck's
+    # transcritical bump on its structured mesh
+    "transcritical_bump_part": ("dispatch", "transcritical_bump.py", "--SWEs", "final_time=0.5 dt_output=0.1",
+                                "transcritical_bump.ymf", "convex_limited -- split, dispatched to swe SW2DCV",
+                                "h_u_t6"),
+    # the solitary wave over a step: `atan` in the bed, the normal discharge stated on the parts x = +-15 and
+    # y = 0, 2 (the deck's Dirichlet nodes), nothing else
+    "santos_step": ("SWFlow", "santos_step.py", "--SWEs", "sw_model=0 final_time=0.5 dt_output=0.1",
+                    "santos_step.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
+    # `excluding`: the outflow set holds on the boundary less the part x = 0 where the state is (a box_inflow.py deck:
+    # obstacle_flow's boundary without the cylinder); the rest of the boundary is SWFlow's outflow
+    "box_inflow_excluding": ("dispatch", "box_inflow.py", "--SWEs", "final_time=1.0 dt_output=0.2 he=4.0",
+                             "box_inflow.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
     # SWFlow's structured mesh (mesh: {cells: 49} is the deck's nnx = nny = 50) on a flat bed with walls
     "circular_dam_structured": ("SWFlow", "circular_damBreak.py", "--SWEs",
                                 "sw_model=0 final_time=2.0 dt_output=0.4", "circular_dam.ymf",
                                 "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
 }
+
+
+#: how far the moving field must move, where the case's is a small wave (the solitary wave's discharge)
+MOVED = {"santos_step": 0.01}
+
+
+#: the cases whose spec and deck agree to rounding, not bitwise, and how closely (rtol, atol): ymf folds the spec's
+#: constants and simplifies it (a bed 0.1 (0.5 + atan(x/0.075)/pi) is evaluated as 0.1 atan(13.33 x)/pi + 0.05), so its
+#: values differ from the deck's expression in the last digit or two, which the solution carries
+TOLERANCE = {"santos_step": (1e-9, 1e-13)}
 
 
 def _params():
@@ -119,16 +175,391 @@ def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
     spec.mkdir()
     # the deck meshes in (or beside) its own directory: a copy, so the stored mesh files stay as they are
     shutil.copy(os.path.join(os.path.dirname(HERE), folder, script), str(deck))
+    spec_path = os.path.join(HERE, spec_file)
+    if "{he}" in options:
+        # a stored mesh: the deck reads meshDambreak beside itself, the spec names it by path (MESH_PREFIX), and the
+        # deck's he is the element size the run measures on the mesh (its longest edge)
+        from proteus.DispatchRun import stored_element_size
+        stored = os.path.join(DECKS, "meshDambreak")
+        for suffix in (".node", ".ele", ".edge", ".poly"):
+            shutil.copy(stored + suffix, str(deck / ("meshDambreak" + suffix)))
+        measured = stored_element_size(stored)
+        he = measured / 3.22
+        while 3.22 * he != measured and 3.22 * he < measured * (1 + 1e-9):      # the deck's he is 3.22 * opts.he
+            he = numpy.nextafter(he, 1.0)
+        options = options.replace("{he}", repr(float(he)))
+        for name in os.listdir(HERE):
+            if name.endswith(".ymf"):
+                shutil.copy(os.path.join(HERE, name), str(spec / name))
+        text = (spec / spec_file).read_text().replace("MESH_PREFIX", stored)
+        (spec / spec_file).write_text(text)
+        spec_path = str(spec / spec_file)
     ran = _run(_parun() + [flag, script, "-l1", "-C", options], deck, ranks)
     assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
-    ran = _run([sys.executable, "-m", "proteus.cli", "run", os.path.join(HERE, spec_file), "--outdir", str(spec)],
+    if "{he}" not in CASES[case][3] and case.endswith("_stored"):
+        # the mesh the deck just made, read by the spec
+        for name in os.listdir(HERE):
+            if name.endswith(".ymf"):
+                shutil.copy(os.path.join(HERE, name), str(spec / name))
+        text = (spec / spec_file).read_text().replace("MESH_PREFIX", str(deck / "dam3bumps"))
+        (spec / spec_file).write_text(text)
+        spec_path = str(spec / spec_file)
+    ran = _run([sys.executable, "-m", "proteus.cli", "run", spec_path, "--outdir", str(spec)],
                spec, ranks)
     assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
     assert banner in ran.stdout
+    if case.endswith("_stored"):
+        # the run's record says the mesh was read, not made (bitwise equal arrays cannot tell: it is the same mesh)
+        (record,) = [f for f in os.listdir(str(spec)) if f.endswith(".archive.ymf")]
+        assert "mesh: stored " in (spec / record).read_text()
     (archive,) = [f for f in os.listdir(str(spec)) if f.endswith(".h5")]
     expected = _arrays(deck / (script[:-3] + ".h5"), script[:-3])
     found = _arrays(spec / archive, archive[:-3])
     assert sorted(found) == sorted(expected)
-    assert float(numpy.abs(found[moving]).max()) > 0.1          # the water moved
+    assert float(numpy.abs(found[moving]).max()) > MOVED.get(case, 0.1)          # the water moved
+    if case.endswith("_gauges"):
+        # the gauge files, written by the same Gauges objects: equal as text, and not empty
+        for gauge_file in ("height1.csv", "height2.csv", "pressure.csv"):
+            theirs, ours = (deck / gauge_file).read_text(), (spec / gauge_file).read_text()
+            assert theirs.count("\n") > 3, gauge_file
+            assert ours == theirs, gauge_file
+    if case in TOLERANCE:
+        rtol, atol = TOLERANCE[case]
+        # (the solver state is a pickled record of the same floats: bytes, which a tolerance cannot compare)
+        different = [key for key in expected if not key.startswith("solver_state/") and not (
+                numpy.array_equal(found[key], expected[key]) or (
+            found[key].dtype.kind == "f" and numpy.allclose(found[key], expected[key], rtol=rtol, atol=atol)))]
+        assert not different, "%d of %d datasets differ by more than %s: %s" % (len(different), len(expected),
+                                                                                TOLERANCE[case], different[:10])
+        # and the bed itself, the one the atan reaches, to rounding
+        assert numpy.abs(found["bathymetry_t0"] - expected["bathymetry_t0"]).max() <= 4e-17
+        return
     different = [key for key in expected if not numpy.array_equal(found[key], expected[key])]
     assert not different, "%d of %d datasets differ: %s" % (len(different), len(expected), different[:10])
+
+
+def _stored_split(tmp_path, mutate=None):
+    """ymf's split of the stored-mesh dam break (MESH_PREFIX replaced), for the realizer's data-only parts."""
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    for name in os.listdir(HERE):
+        if name.endswith(".ymf"):
+            shutil.copy(os.path.join(HERE, name), str(tmp_path / name))
+    spec = tmp_path / "dambreak_short_stored.ymf"
+    spec.write_text(spec.read_text().replace("MESH_PREFIX", os.path.join(DECKS, "meshDambreak")))
+    doc, _, _ = load(str(spec))
+    doc = plain(doc)
+    if mutate:
+        mutate(doc)
+    return doc, split_problem(doc, "level_set_five")
+
+
+def test_a_stored_mesh_is_read_not_made(tmp_path):
+    """The file domain's tank: genMesh off, the polyfile the stored prefix, the element size measured on the mesh,
+    each side's setter chosen from the flags the mesh stores (walls = bottom, right, left; top = atmosphere)."""
+    from proteus.DispatchRun import _tank, stored_element_size, tank_sides
+
+    class Comm(object):
+        def isMaster(self):
+            raise AssertionError("a stored mesh writes no PSLG")
+
+        def barrier(self):
+            pass
+    _, split = _stored_split(tmp_path)
+    sides = tank_sides(split)
+    assert {s: v[1] for s, v in sides.items()} == {"y+": "setAtmosphere", "x+": "setFreeSlip", "x-": "setFreeSlip",
+                                                    "y-": "setFreeSlip"}
+    assert {s: v[0] for s, v in sides.items()} == {"y+": "top", "x+": "walls", "x-": "walls", "y-": "walls"}
+    domain, _ = _tank(split, stored_element_size(os.path.join(DECKS, "meshDambreak")), "x", str(tmp_path), Comm())
+    assert domain.MeshOptions.genMesh is False
+    assert domain.polyfile == os.path.join(DECKS, "meshDambreak")
+    assert abs(stored_element_size(os.path.join(DECKS, "meshDambreak")) - 0.45) < 1e-12
+
+
+def test_a_stored_mesh_whose_file_is_missing_is_refused(tmp_path):
+    from proteus.DispatchRun import RealizeError, _tank
+
+    def move(doc):
+        doc["model"]["strong_form"]["domain"]["path"] = str(tmp_path / "nowhere")
+    _, split = _stored_split(tmp_path, move)
+    with pytest.raises(RealizeError, match="does not exist"):
+        _tank(split, 0.1, "x", str(tmp_path), None)
+
+
+def test_a_stored_mesh_in_another_format_is_refused(tmp_path):
+    from proteus.DispatchRun import RealizeError, tank_sides
+
+    def other(doc):
+        doc["model"]["strong_form"]["domain"]["format"] = "hex"
+    _, split = _stored_split(tmp_path, other)
+    with pytest.raises(RealizeError, match="stored triangle/tetgen mesh"):
+        tank_sides(split)
+
+
+def test_a_relaxation_auxiliary_starts_from_the_depth_it_is_an_expression_of():
+    from proteus.DispatchRun import RealizeError, _AuxiliaryInitial
+
+    class Depth(object):
+        def uOfXT(self, X, t):
+            return 1.5 + X[0]
+    assert _AuxiliaryInitial("h^2", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 4.0
+    assert _AuxiliaryInitial("0", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 0.0
+    assert _AuxiliaryInitial("h x", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 1.0
+    with pytest.raises(RealizeError, match="reads u"):
+        _AuxiliaryInitial("u^2", "h", Depth(), 2)
+
+
+def test_cells_per_axis_reach_the_solver_that_takes_them_and_are_refused_by_the_one_that_does_not():
+    from proteus.cli.ymfrun import cells_along_x, one_count
+    assert cells_along_x({"x": 80, "y": 40}) == 80 and cells_along_x(49) == 49
+    assert one_count(49, "d") == 49 and one_count({"x": 8, "y": 8}, "d") == 8
+    with pytest.raises(ValueError, match="unequal per axis"):
+        one_count({"x": 80, "y": 40}, "adr_box")
+
+
+def _split_of(name, entry, mutate=None):
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    doc, _, _ = load(os.path.join(HERE, name))
+    doc = plain(doc)
+    if mutate:
+        mutate(doc)
+    return split_problem(doc, entry)
+
+
+def test_a_squared_initial_value_is_the_product_the_deck_computes():
+    """ymf's ``**2`` on one point is the C library's pow(u, 2.0), not u*u, for about one double in 800; the deck squares
+    arrays, which multiplies. The initial level set of the 3-D dam break must equal the deck's at every point, including
+    the ones where the two differ (the chewbacca nightly's TetGen mesh has such a node: 38 of 95 datasets differed)."""
+    from proteus.DispatchRun import _field, exact_squares
+    split = _split_of("dambreak3d_short.ymf", "level_set_five")
+    code = split["initial"]["φ"]
+    assert "**2" in code
+    column = (1.2, 0.5, 0.6)
+
+    def deck(x):
+        d = numpy.array([x[0] - column[0], x[1] - column[1], x[2] - column[2]])
+        if (d <= 0.0).all():
+            return float(d.max())
+        return float(numpy.sqrt((numpy.maximum(d, 0.0)**2).sum()))
+
+    field = _field(code, 3)
+    # points whose scalar pow(u, 2.0) is not u*u, found rather than listed: the C library decides
+    hits = [i for i in range(1, 4000) if (numpy.float64(1.2 + i * 1e-3) - 1.2)**2 != numpy.square(numpy.float64(1.2 + i * 1e-3) - 1.2)]
+    if not hits:
+        pytest.skip("this C library's pow(u, 2.0) equals u*u on every probe point: nothing to tell the two apart")
+    for i in hits[:200]:
+        point = numpy.array([1.2 + i * 1e-3, 0.77, 0.9])
+        assert float(field.uOfXT(point, 0.0)) == deck(point), point
+    assert exact_squares("(x - 1)**2 + y**3 + (z)**2.0 + t**(2) + w**p") == \
+        "numpy.square(x - 1) + y ** 3 + numpy.square(z) + numpy.square(t) + w ** p"
+
+
+def test_a_3d_tank_sets_one_setter_per_face():
+    from proteus.DispatchRun import _tank, tank_sides
+
+    class Comm(object):
+        def isMaster(self):
+            return False
+
+        def barrier(self):
+            pass
+    split = _split_of("dambreak3d_short.ymf", "level_set_five")
+    sides = tank_sides(split)
+    assert {s: v[1] for s, v in sides.items()} == {"x-": "setFreeSlip", "x+": "setFreeSlip", "y-": "setFreeSlip",
+                                                    "y+": "setFreeSlip", "z-": "setFreeSlip", "z+": "setAtmosphere"}
+    assert {s: v[0] for s, v in sides.items()} == {"x-": "walls", "x+": "walls", "y-": "walls", "y+": "walls",
+                                                    "z-": "walls", "z+": "top"}
+    domain, _ = _tank(split, 0.4, "x", "/tmp", Comm())
+    assert domain.nd == 3 and domain.MeshOptions.triangleOptions == "VApq1.35q12feena1.066667e-02"
+
+
+def test_a_3d_face_in_two_regions_or_none_is_refused():
+    from proteus.DispatchRun import RealizeError, tank_sides
+
+    def split_the_wall(doc):
+        # y = 1 now belongs to a region of its own that is not a whole face of the sets: z = 0 loses its region
+        doc["model"]["strong_form"]["boundary_regions"][0]["where"] = "x = 0 or x = 3.22 or y = 0 or y = 1"
+    split = _split_of("dambreak3d_short.ymf", "level_set_five", split_the_wall)
+    with pytest.raises(RealizeError, match="side z- of the tank is in no boundary region"):
+        tank_sides(split)
+
+
+def test_gauges_are_built_for_the_model_that_solves_their_fields_and_refused_otherwise():
+    from proteus.DispatchRun import RealizeError, gauge_objects
+    owners = {"clsvof": ({"unknowns": {"φ": ["φ"]}}, [("φ", "clsvof")]),
+              "flow": ({"unknowns": {"v": ["v_0", "v_1"]}}, [("v_0", "u"), ("v_1", "v")])}
+
+    def doc(*gauges):
+        return {"model": {"gauges": list(gauges)}}
+    point = {"name": "p", "kind": "point", "fields": ["v"], "points": [[1.0, 2.0]], "file": "p.csv"}
+    built = gauge_objects(doc(point), owners)
+    (gauge,) = built["flow"]
+    assert gauge.fileName == "p.csv" and sorted(gauge.fields) == ["u", "v"]
+    assert list(gauge.points) == [(1.0, 2.0, 0.0)]            # padded to three coordinates
+    with pytest.raises(RealizeError, match="boundary_integral kind is not run through dispatch"):
+        gauge_objects(doc({"name": "f", "kind": "boundary_integral", "tags": ["a"], "quantities": ["force"]}), owners)
+    with pytest.raises(RealizeError, match="no sub-problem solves T"):
+        gauge_objects(doc(dict(point, fields=["T"])), owners)
+    with pytest.raises(RealizeError, match="one gauge is one file on one model"):
+        gauge_objects(doc(dict(point, fields=["v", "φ"])), owners)
+
+
+def test_a_shallow_water_gauge_samples_the_depth(tmp_path):
+    """A point gauge on h goes on SWFlow's n module and writes its file: the dam's depth (1.8 m) at its centre at
+    t = 0, with a row per step."""
+    ran = _run([sys.executable, "-m", "proteus.cli", "run", os.path.join(HERE, "circular_dam_gauges.ymf"),
+                "--outdir", str(tmp_path), "--cells", "9"], tmp_path, 1)
+    assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
+    rows = (tmp_path / "depth.csv").read_text().splitlines()
+    assert "h [       10        10         0]" in rows[0] and len(rows) > 10
+    assert abs(float(rows[1].split(",")[1]) - 1.8) < 1e-12
+
+
+# a state on part of the boundary (ymf round 7): what the realizer reads of ymf's split, node by node
+
+def _boundary_of(conditions, split=None):
+    """shallow_water_boundary of the transcritical bump's split with its boundary conditions replaced."""
+    import copy
+    from proteus.DispatchRun import shallow_water_boundary
+    split = copy.deepcopy(split or _split_of("transcritical_bump.ymf", "convex_limited"))
+    split["subproblems"][0]["boundary_conditions"] = conditions
+    return shallow_water_boundary(split)
+
+
+def _imposed(boundary, node, flag=1):
+    """{SWFlow variable: value} the boundary data give at the boundary node ``node``."""
+    from proteus.DispatchRun import SHALLOW_WATER_VARIABLES, _state_function
+    out = {}
+    for variable in SHALLOW_WATER_VARIABLES + ("h_times_eta", "h_times_w", "h_times_beta"):
+        given = _state_function(variable, boundary["states"])(node, flag)
+        if given is not None:
+            out[variable] = given(node, 0.0)
+    return out
+
+
+def test_parts_and_components_give_the_nodes_their_states():
+    split = _split_of("transcritical_bump.ymf", "convex_limited")
+    boundary = _boundary_of(split["subproblems"][0]["boundary_conditions"], split)
+    assert (boundary["name"], boundary["reflectingBCs"]) == ("free (the states only)", False)
+    # the discharge's y component on the whole boundary, its x component on x = 0, the depth on x = 25
+    assert _imposed(boundary, (0.0, 0.5, 0.0)) == {"x_mom": 0.18, "y_mom": 0.0}
+    assert _imposed(boundary, (12.5, 0.0, 0.0)) == {"y_mom": 0.0}
+    assert _imposed(boundary, (25.0, 1.0, 0.0)) == {"water_height": 0.28205279813802181, "y_mom": 0.0}
+    assert _imposed(boundary, (1e-12, 0.5, 0.0)) == {"x_mom": 0.18, "y_mom": 0.0}       # within tol of x = 0
+    assert _imposed(boundary, (1e-3, 0.5, 0.0)) == {"y_mom": 0.0}                      # not
+
+
+def test_components_name_what_a_state_acts_on_without_a_cartesian_component():
+    split = _split_of("transcritical_bump.ymf", "convex_limited")
+    conditions = split["subproblems"][0]["boundary_conditions"]
+    assert [c.get("component") for c in conditions] == ["y", "x", None]
+    assert [c["components"] for c in conditions] == [["q_1"], ["q_0"], ["h"]]
+    for c in conditions:
+        c.pop("component", None)
+    assert _imposed(_boundary_of(conditions, split), (0.0, 0.5, 0.0)) == {"x_mom": 0.18, "y_mom": 0.0}
+    # a whole vector (a value for each component) with a part: both of its components
+    both = [{"region": "all", "part": "(abs(x) <= tol)", "variable": "q", "type": "dirichlet", "kind": "strong",
+             "components": ["q_0", "q_1"], "value": {"q_0": "1.5", "q_1": "0"}, "where": None}]
+    assert _imposed(_boundary_of(both, split), (0.0, 0.5, 0.0)) == {"x_mom": 1.5, "y_mom": 0.0}
+
+
+def test_a_treatment_excluding_the_part_of_a_state_is_the_rest_of_the_boundary():
+    split = _split_of("box_inflow.ymf", "convex_limited")
+    conditions = split["subproblems"][0]["boundary_conditions"]
+    treatment = [c for c in conditions if c.get("excluding")]
+    assert [c["excluding"] for c in treatment] == [["(abs(x) <= tol)"]]       # what the outflow set expands to
+    boundary = _boundary_of(conditions, split)
+    assert (boundary["name"], boundary["reflectingBCs"]) == ("outflow", False)
+    assert _imposed(boundary, (0.0, 3.0, 0.0)) == {"water_height": 1.0, "x_mom": 1.5, "y_mom": 0.0}
+    assert _imposed(boundary, (40.0, 3.0, 0.0)) == {}
+    # an exclusion no state is stated on is refused, rather than dropped
+    stray = [dict(c, excluding=["(abs(x - 40) <= tol)"]) if c.get("excluding") else c for c in conditions]
+    with pytest.raises(Exception, match="excludes .*abs\\(x - 40\\).*no state is stated"):
+        _boundary_of(stray, split)
+
+
+def test_a_condition_holds_where_its_region_and_part_do_and_its_excluded_parts_do_not():
+    from proteus.DispatchRun import _holds
+    entry = {"where": "x >= 1 - tol", "flags": [2, 4], "part": "y <= 0.5 + tol", "excluding": ["abs(y) <= tol"]}
+    holds = _holds(entry, 2, 1e-8)
+    assert holds((2.0, 0.25), 2) and holds((1.0, 0.5), 4)
+    assert not holds((0.5, 0.25), 2)                       # outside the region
+    assert not holds((2.0, 0.25), 3)                       # another mesh tag
+    assert not holds((2.0, 0.75), 2)                       # off the part
+    assert not holds((2.0, 0.0), 2)                        # in an excluded part
+    assert _holds({}, 2, 1e-8)((3.0, 4.0))                 # nothing stated: the whole boundary
+
+
+def test_what_the_realizer_cannot_impose_on_a_shallow_water_boundary_is_refused():
+    import copy
+    from proteus.DispatchRun import RealizeError
+    split = _split_of("transcritical_bump.ymf", "convex_limited")
+    state = split["subproblems"][0]["boundary_conditions"][1]
+
+    def refused(entries, text):
+        with pytest.raises(RealizeError, match=text):
+            _boundary_of(entries, split)
+    refused([dict(state, value="sin(t)")], "not a number")
+    refused([dict(state, kind="weak")], "strongly")
+    refused([dict(state, value=None)], "one number per component")
+    refused([dict(state, trace={"of": "q", "via": "other", "at": "previous_step"})], "trace of another sub-problem")
+    refused([], "none SWFlow imposes")
+    wall = {"region": "all", "variable": "q", "type": "neumann", "components": ["q_0", "q_1"], "where": None,
+            "value": {"q_0": "0.0", "q_1": "0.0"}}
+    refused([state, dict(wall, part="(abs(x) <= tol)")], "one boundary treatment on the whole boundary")
+    refused([state, dict(wall, where="x > 1")], "one boundary treatment on the whole boundary")
+    refused([dict(state, component="z", components=None)], "no z component")
+
+
+def test_the_dispersive_familys_auxiliaries_take_the_states_of_the_depth_and_the_discharge():
+    from proteus.DispatchRun import auxiliary_states
+    split = _split_of("transcritical_bump.ymf", "convex_limited")
+    boundary = _boundary_of(split["subproblems"][0]["boundary_conditions"], split)
+    derived = auxiliary_states(boundary["states"])
+    both = dict(boundary, states=boundary["states"] + derived)
+    # h eta = h^2 and h w = 0 where the depth is given (x = 25), h beta the discharge's x component where it is (x = 0)
+    assert _imposed(both, (25.0, 0.5, 0.0)) == {"water_height": 0.28205279813802181, "y_mom": 0.0,
+                                                 "h_times_eta": 0.28205279813802181 ** 2, "h_times_w": 0.0}
+    assert _imposed(both, (0.0, 0.5, 0.0)) == {"x_mom": 0.18, "y_mom": 0.0, "h_times_beta": 0.18}
+
+
+def test_a_two_phase_side_takes_no_part_exclusion_or_trace():
+    import copy
+    from proteus.DispatchRun import RealizeError, tank_sides
+    split = _split_of("dambreak_short.ymf", "level_set_five")
+    tank_sides(split)
+    for word, entry in (("part", "x <= 0.1"), ("excluding", ["x <= 0.1"]),
+                        ("trace", {"of": "φ", "via": "rdls", "at": "previous_step"})):
+        changed = copy.deepcopy(split)
+        changed["subproblems"][0]["boundary_conditions"][0][word] = entry
+        with pytest.raises(RealizeError, match=word):
+            tank_sides(changed)
+
+
+def test_a_level_sets_boundary_value_from_a_traces_is_dispatched_and_refused_by_the_tank():
+    """ymf round 7's `trace`: the level set's weak boundary value at the top is the redistancing's trace at the previous
+    step. Dispatch maps the discretization as it does without (the trace names a sub-problem, it is no model option);
+    the tank sets one BC_RANS setter per side and has nothing to take it, so the realizer refuses it by name: the
+    penalty form is the generator's (C19)."""
+    from proteus.Dispatch import dispatch
+    from proteus.DispatchRun import RealizeError, tank_sides
+    from ymf.closure import load, plain
+
+    def traced(doc):
+        strong = doc["model"]["strong_form"]
+        strong["boundary_sets"] = [b for b in strong["boundary_sets"] if b["region"] != "top"]
+        strong["boundary_conditions"] = [
+            {"region": "top", "variable": "p", "type": "dirichlet", "value": 0.0},
+            {"region": "top", "variable": "φ", "type": "dirichlet", "imposed": "weak",
+             "trace": {"of": "φ", "via": "rdls", "at": "previous_step"}}]
+    doc, _, _ = load(os.path.join(HERE, "dambreak_short.ymf"))
+    doc = plain(doc)
+    plain_found = dispatch(doc, "level_set_five")
+    traced(doc)
+    assert [m.module for m in dispatch(doc, "level_set_five").models] == [m.module for m in plain_found.models]
+    split = _split_of("dambreak_short.ymf", "level_set_five", traced)
+    assert [c["trace"] for c in split["subproblems"][2]["boundary_conditions"]] == \
+        [{"of": "φ", "via": "rdls", "at": "previous_step"}]            # on ncls, none on rdls itself
+    with pytest.raises(RealizeError, match="trace.*another sub-problem's trace"):
+        tank_sides(split)
