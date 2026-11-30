@@ -25,7 +25,7 @@ BAREOPEN = BARE + ",right=none,top=none"
 WEAK = "left=weak,bottom=weak,right=none,top=none"
 MIXED = "left=strong,bottom=weak,right=none,top=none"
 STRONG = "left=strong,bottom=strong,right=none,top=none"
-MODELS = ["dissipation"]
+MODELS = ["dissipation", "kappa"]
 
 
 @pytest.mark.parametrize("model", MODELS)
