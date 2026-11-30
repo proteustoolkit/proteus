@@ -250,6 +250,33 @@ def test_abort_job_drains_then_aborts_with_a_failing_code_by_default(monkeypatch
     assert order == ["drain", ("abort", 1), "drain", ("abort", 2)]
 
 
+def test_no_source_aborts_without_the_drain():
+    """A new ``Abort`` or ``MPI_Abort`` goes through runtime.abort_job (Python) or abortAfterDrain (C++): the
+    launcher can exit on an abort before it has forwarded what the ranks wrote."""
+    import re
+    root = os.path.join(HERE, os.pardir)
+    if not os.path.isfile(PARUN):
+        pytest.skip("not a source tree")
+    allowed = {"proteus/runtime.py", "proteus/partitioning.cpp"}
+    pattern = re.compile(r"\bMPI_Abort\s*\(|\.Abort\s*\(")
+    found = []
+    for base in ("proteus", "scripts"):
+        for dirpath, _, names in os.walk(os.path.join(root, base)):
+            for name in names:
+                if not name.endswith((".py", ".pyx", ".cpp", ".h", ".c")) and name != "parun":
+                    continue
+                path = os.path.join(dirpath, name)
+                rel = os.path.relpath(path, root).replace(os.sep, "/")
+                if rel in allowed:
+                    continue
+                with open(path, errors="replace") as f:
+                    for n, line in enumerate(f, 1):
+                        code = line.split("//")[0].lstrip()
+                        if pattern.search(code) and not code.startswith(("#", "*", "/*")):
+                            found.append("%s:%d: %s" % (rel, n, line.strip()))
+    assert not found, "Abort without the drain:\n" + "\n".join(found)
+
+
 @pytest.mark.skipif(_mpiexec() is None, reason="needs mpiexec")
 @pytest.mark.parametrize("driver", sorted(DRIVERS))
 def test_an_unusable_data_dir_says_why_and_ends_every_rank_with_a_failure(tmp_path, driver):
