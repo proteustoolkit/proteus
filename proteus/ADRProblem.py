@@ -683,11 +683,95 @@ def keeps_dirichlet_dofs(n, spaces):
     """Whether strong Dirichlet DOFs stay in the system, rows replaced by u = g.
 
     The layout :class:`LinearSolvers.KSP_petsc4py` expects, so it follows
-    the linear solver. DG spaces impose Dirichlet data weakly, through their
-    numerical flux, and have no such DOFs.
+    the linear solver. DG spaces and a spec's weak Dirichlet conditions
+    (:func:`weak_dirichlet`) impose the data weakly, through the numerical
+    flux, and have no such DOFs.
     """
     return (n.levelLinearSolver is LinearSolvers.KSP_petsc4py
-            and not any(f == "DG" for f, _ in spaces.values()))
+            and not any(f == "DG" for f, _ in spaces.values())
+            and getattr(n, "weakDirichlet", None) is None)
+
+
+#: the sign of the boundary adjoint term of each form of a weak Dirichlet condition (Nitsche):
+#: SIPG symmetric, NIPG nonsymmetric, IIPG none
+WEAK_FORMS = {"symmetric": 1.0, "nonsymmetric": -1.0, "incomplete": 0.0}
+
+
+def weak_dirichlet(problem, spaces=None):
+    """How the problem's Dirichlet conditions are imposed weakly, or None when they are strong.
+
+    ``{"form": symmetric | nonsymmetric | incomplete, "penalty": float or None}``: the spec's ``form`` and
+    ``penalty`` (the constant in ``penalty / h``) of a condition imposed weakly. A numerical flux applies
+    one form and one penalty to every Dirichlet face of the system, so the conditions must agree: strong and
+    weak ones together, or two penalties, are refused here, by name. An unstated form is ``symmetric`` (the
+    exterior SIPG flux 1.x uses) and an unstated penalty the flux's own (2.0, scaled by the polynomial degree
+    above 2: ``NF_base.penaltyOrderFactor``); :func:`describe` records both as solved. With ``spaces``, a DG
+    space is refused: its numerical flux imposes Dirichlet data weakly already, with its own penalty and form,
+    and a spec's are not carried to it.
+    """
+    entries = problem.get("dirichlet") or []
+    weak = [e for e in entries if e.get("imposed") == "weak"]
+    if not weak:
+        return None
+    if spaces is not None and any(f == "DG" for f, _ in spaces.values()):
+        raise ValueError("Dirichlet conditions imposed weakly with a DG space: the DG numerical flux imposes "
+                         "Dirichlet data weakly already, and a spec's form and penalty are not carried to it")
+    if len(weak) != len(entries):
+        raise ValueError(
+            "Dirichlet conditions imposed weakly (on %s) and strongly (on %s) in one system: the numerical flux "
+            "applies one kind to every Dirichlet face, so give them all one imposed:"
+            % (", ".join(sorted({e["region"] for e in weak})),
+               ", ".join(sorted({e["region"] for e in entries if e.get("imposed") != "weak"}))))
+    if problem.get("robin") or problem.get("periodic"):
+        raise ValueError("a weakly imposed Dirichlet condition with Robin or periodic conditions in one system is "
+                         "not built (their numerical flux rests on the strong one)")
+    kinds = {(e.get("form"), e.get("penalty")) for e in weak}
+    if len(kinds) > 1:
+        raise ValueError(
+            "weakly imposed Dirichlet conditions with different forms or penalties (%s) in one system: the "
+            "numerical flux applies one to every Dirichlet face" % (
+                "; ".join("form %s penalty %s on %s" % (f, pen, ", ".join(sorted(
+                    {e["region"] for e in weak if (e.get("form"), e.get("penalty")) == (f, pen)})))
+                          for f, pen in sorted(kinds, key=str))))
+    ((form, penalty),) = kinds
+    return {"form": form or "symmetric", "penalty": None if penalty is None else float(penalty)}
+
+
+def weak_flux(problem, weak):
+    """The numerical flux class that imposes the problem's Dirichlet conditions weakly (see :func:`weak_dirichlet`).
+
+    Without advection, the diffusive exterior flux of the form: ``Diffusion_SIPG_exterior`` (symmetric, what the 1.x
+    notebooks use) or ``Diffusion_IIPG_exterior`` (incomplete). NumericalFlux has no ``Diffusion_NIPG_exterior``, so
+    the nonsymmetric form is the IIPG flux with the sign of its boundary adjoint set here, the way the SIPG class
+    sets it (a request to C0 to add it). With advection, the ``Advection_DiagonalUpwind_Diffusion_*IPG_exterior``
+    classes. A stated penalty replaces the class's own ``penalty_constant``. The class records how it was made
+    (``recipe``: base class name, boundary adjoint sign if set here, penalty if stated), which :func:`emit_pn` writes.
+    """
+    advective = any("advection" in eq for eq in problem["adr"]["equations"])
+    prefix = "Advection_DiagonalUpwind_Diffusion_" if advective else "Diffusion_"
+    form, penalty = weak["form"], weak["penalty"]
+    adjoint = None
+    if form == "nonsymmetric" and not advective:
+        base_name, adjoint = "Diffusion_IIPG_exterior", WEAK_FORMS["nonsymmetric"]
+    else:
+        base_name = prefix + {"symmetric": "SIPG", "nonsymmetric": "NIPG", "incomplete": "IIPG"}[form] + "_exterior"
+    base = getattr(NumericalFlux, base_name)
+    if adjoint is None and penalty is None:
+        return base
+
+    class WeakDirichlet(base):
+        recipe = (base_name, adjoint, penalty)
+
+        def __init__(self, *args, **kwargs):
+            base.__init__(self, *args, **kwargs)
+            if adjoint is not None:
+                self.includeBoundaryAdjoint = True
+                self.boundaryAdjoint_sigma = adjoint
+            if penalty is not None:
+                self.penalty_constant = penalty
+
+    WeakDirichlet.__name__ = base_name if adjoint is None else "Diffusion_NIPG_exterior"
+    return WeakDirichlet
 
 
 def mesh_constraint(h, dim, boundary_points=True):
@@ -857,6 +941,7 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
             raise ValueError("no Proteus space for %s%d on simplices" % (family, order))
         n.femSpaces[i] = ELEMENTS[(family, order)]
         orders.append(order)
+    # a degree the spec states is used as stated; otherwise 2k + 2, capped
     q = quadrature_order or min(2 * max(orders) + 2, 5 if dim == 3 else 8)
     n.elementQuadrature = Quadrature.SimplexGaussQuadrature(dim, q)
     n.elementBoundaryQuadrature = Quadrature.SimplexGaussQuadrature(dim - 1, q)
@@ -898,6 +983,10 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
     # nLevels > 1: the box mesh above is the coarsest, refined uniformly
     # levels-1 times; the solution of record is on the finest.
     n.nLevels = int(levels)
+    n.weakDirichlet = weak_dirichlet(problem, spaces)
+    if n.weakDirichlet is not None:
+        # every Dirichlet face is weak: no DOFs are set or eliminated (see keeps_dirichlet_dofs)
+        n.numericalFluxType = weak_flux(problem, n.weakDirichlet)
     if any(f == "DG" for f, _ in spaces.values()):
         n.numericalFluxType = NumericalFlux.Advection_DiagonalUpwind_Diffusion_IIPG_exterior \
             if all(f == "CG" for f, _ in spaces.values()) else \
@@ -973,11 +1062,13 @@ def _name(obj):
     return obj.__name__ if isinstance(obj, type) else type(obj).__name__
 
 
-def describe(problem, n):
+def describe(problem, n, model=None):
     """The discrete problem ``n`` (from :func:`numerics`), as plain data.
 
     Names the Proteus classes each choice resolved to, so that a record of
     the run says exactly what was solved, not only what was asked for.
+    ``model`` is the level model that was solved: it knows the penalty a weak
+    Dirichlet flux used when the spec did not state one.
     """
     names = problem["adr"]["components"]
     out = {
@@ -1003,6 +1094,16 @@ def describe(problem, n):
         out["subgrid_error"] = _name(n.subgridError)
     if getattr(n, "numericalFluxType", None) is not None:
         out["numerical_flux"] = _name(n.numericalFluxType)
+    weak = getattr(n, "weakDirichlet", None)
+    if weak is not None:
+        # as solved: an unstated penalty is the flux's own, which only the built flux knows (``model``)
+        flux = getattr(model, "numericalFlux", None)
+        out["weak_dirichlet"] = {"form": weak["form"]}
+        if flux is not None:
+            out["weak_dirichlet"].update(penalty=float(flux.penalty_constant),
+                                         boundary_adjoint_sign=float(flux.boundaryAdjoint_sigma))
+        elif weak["penalty"] is not None:
+            out["weak_dirichlet"]["penalty"] = weak["penalty"]
     if n.timeIntegration is not TimeIntegration.NoIntegration:
         out["time_step"] = float(n.DT)
     return out
@@ -1113,20 +1214,22 @@ def _refuse_positions_on_untagged_walls(problem):
 
 def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
           levels=1, tolerance=None, max_iterations=None, h=None,
-          linear_solver=None, petsc_options=None, mesh=None):
+          linear_solver=None, petsc_options=None, mesh=None, quadrature=None):
     """The problem as solved, its physics and numerics, and the system settings.
 
     Returns ``(problem, p, n, system)``: the problem (reordered pressure
     first for SUPG/PSPG), the Physics_base and Numerics_base, and a dict of
     the System_base settings (``tnList``, and for a time-dependent solve
     ``dt_system_fixed``). :func:`run` solves this; :func:`emit_pn` writes it
-    out as p, n and so files.
+    out as p, n and so files. ``quadrature`` is the degree the spec states
+    for the element and facet rules (default: 2k + 2, see :func:`numerics`).
     """
     if (stabilization or "none").lower() == "supg/pspg":
         velocity, pressure = velocity_pressure(problem)
         problem = reorder(problem, [pressure] + velocity)
     solver, _ = linear_solver_choice(problem, spaces, linear_solver, petsc_options)
-    if solver != "superlu" and not any(f == "DG" for f, _ in spaces.values()):
+    if (solver != "superlu" and not any(f == "DG" for f, _ in spaces.values())
+            and weak_dirichlet(problem) is None):
         # Dirichlet DOFs will be kept (see keeps_dirichlet_dofs)
         problem = with_kept_dof_diagonals(problem)
     region = problem["domain"].get("region")
@@ -1146,7 +1249,7 @@ def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
         problem = dict(problem, domain=dict(
             problem["domain"], region=periodic_region(problem["domain"]["region"], h)))
     p = physics(problem, name)
-    n = numerics(problem, spaces, cells, time, stabilization=stabilization,
+    n = numerics(problem, spaces, cells, time, quadrature_order=quadrature, stabilization=stabilization,
                  coefficients=p.coefficients, levels=levels,
                  tolerance=tolerance, max_iterations=max_iterations, h=h,
                  linear_solver=linear_solver, petsc_options=petsc_options)
@@ -1204,7 +1307,7 @@ def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
 
 def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
         opts=None, levels=1, tolerance=None, max_iterations=None, h=None,
-        linear_solver=None, petsc_options=None, mesh=None):
+        linear_solver=None, petsc_options=None, mesh=None, quadrature=None):
     """Solve; return (NS_base, the finest level model, L2 errors at the end).
 
     ``time`` is None for a steady solve, or ``{"dt": ...}`` to step through
@@ -1224,7 +1327,7 @@ def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
     runtime.start(log=None)
     problem, p, n, system = setup(problem, spaces, cells, time, name, stabilization,
                                   levels, tolerance, max_iterations, h,
-                                  linear_solver, petsc_options, mesh)
+                                  linear_solver, petsc_options, mesh, quadrature)
     if mesh is None:
         write_poly(p)
     so = defaults.System_base(name=name, pnList=[(p, n)], sList=[default_s])
@@ -1300,7 +1403,7 @@ def _function(dim, code):
 
 def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
             levels=1, tolerance=None, max_iterations=None, directory=".", header=None,
-            h=None, linear_solver=None, petsc_options=None):
+            h=None, linear_solver=None, petsc_options=None, quadrature=None):
     """Write the problem as a classic Proteus ``<name>_p.py``, ``_n.py`` and ``_so.py``.
 
     The files say in Python exactly what :func:`run` builds in memory: the
@@ -1319,7 +1422,7 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
     from proteus import SubgridError
     problem, p, n, system = setup(problem, spaces, cells, time, name, stabilization,
                                   levels, tolerance, max_iterations, h,
-                                  linear_solver, petsc_options)
+                                  linear_solver, petsc_options, quadrature=quadrature)
     keep = keeps_dirichlet_dofs(n, spaces)
     c = p.coefficients
     adr = problem["adr"]
@@ -1578,6 +1681,19 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
               "# replaced by u = g), the layout KSP_petsc4py expects",
               "numericalFluxType = NumericalFlux.StrongDirichletFactory(fluxBoundaryConditions,",
               "                                                         keepDOFs=True)"]
+    elif hasattr(n.numericalFluxType, "recipe"):
+        # a weak Dirichlet flux with a penalty or a boundary adjoint of the spec's (see weak_flux)
+        base_name, adjoint, penalty = n.numericalFluxType.recipe
+        N += ["# Dirichlet conditions imposed weakly: %s with the spec's %s" % (
+                  base_name, " and ".join(w for w, v in (("penalty", penalty), ("form", adjoint)) if v is not None)),
+              "class numericalFluxType(NumericalFlux.%s):" % base_name,
+              "    def __init__(self, *args, **kwargs):",
+              "        NumericalFlux.%s.__init__(self, *args, **kwargs)" % base_name]
+        if adjoint is not None:
+            N += ["        self.includeBoundaryAdjoint = True",
+                  "        self.boundaryAdjoint_sigma = %r" % adjoint]
+        if penalty is not None:
+            N.append("        self.penalty_constant = %r" % penalty)
     elif n.numericalFluxType is not default_n.numericalFluxType:
         N.append("numericalFluxType = %s" % _spelled(NumericalFlux, n.numericalFluxType))
     if n.subgridError is not None:

@@ -190,7 +190,9 @@ def run_arguments(doc, problem, name, realization):
             "tolerance": solver.get("tolerance"),
             "max_iterations": solver.get("max_iterations"),
             "linear_solver": solver.get("linear_solver"),
-            "petsc_options": solver.get("petsc_options")}
+            "petsc_options": solver.get("petsc_options"),
+            # the degree the spec states for the element and facet rules; absent, 2k + 2
+            "quadrature": (entry.get("quadrature") or {}).get("degree")}
 
 
 def emit(doc, problem, name, realization, outdir, files, key, archive, base=None):
@@ -244,7 +246,8 @@ def solve(doc, problem, name, realization, outdir, files, inline, env, mesh=None
     if stabilization == "supg/pspg":          # run() solved it pressure first
         velocity, pressure = ADRProblem.velocity_pressure(problem)
         solved = ADRProblem.reorder(problem, [pressure] + velocity)
-    discrete = dict(ADRProblem.describe(solved, ns.nList[0]), stabilization=stabilization)
+    discrete = dict(ADRProblem.describe(solved, ns.nList[0], ns.modelList[0].levelModelList[-1]),
+                    stabilization=stabilization)
 
     # The record Proteus wrote beside its .h5, on rank 0 once every rank
     # has finished writing: rank 0 reads it, and every rank gets the output.
@@ -483,7 +486,8 @@ def blockers(doc, problem, entry):
     lacks (with ymf's hints), then what Proteus cannot run. Empty if it can.
     """
     from ymf.discretizations import missing
-    from proteus.ADRProblem import STABILIZATIONS, linear_solver_choice, parallel_periodic
+    from proteus.ADRProblem import (STABILIZATIONS, linear_solver_choice, parallel_periodic,
+                                    weak_dirichlet)
     name = entry["name"]
     domain = doc["model"]["strong_form"].get("domain")
     try:
@@ -514,6 +518,7 @@ def blockers(doc, problem, entry):
         linear_solver_choice(problem, spaces, solver.get("linear_solver"),
                              solver.get("petsc_options"))
         parallel_periodic(problem, spaces)
+        weak_dirichlet(problem, spaces)
     except ValueError as e:
         # running it with another solver would not be what it asks for
         return ["%s: %s" % (name, e)]
