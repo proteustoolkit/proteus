@@ -63,7 +63,7 @@ class NumericalFlux(proteus.NumericalFlux.ShallowWater_2D):
         self.hasInterior = False
 
 
-class ShockCapturing(proteus.ShockCapturing.ShockCapturing_base):
+class ShockCapturing(proteus.ShockCapturing.DelayedLagState, proteus.ShockCapturing.ShockCapturing_base):
     def __init__(self, coefficients, nd, shockCapturingFactor=0.25, lag=False, nStepsToDelay=3):
         proteus.ShockCapturing.ShockCapturing_base.__init__(self, coefficients, nd, shockCapturingFactor, lag)
         self.nStepsToDelay = nStepsToDelay
@@ -164,7 +164,22 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             self.vectorComponents = [1, 2]
 
     def attachModels(self, modelList):
-        pass
+        self.model = next((m for m in modelList if getattr(m, "coefficients", None) is self), None)
+
+    #: the dofs of the last step the SUPG residual stabilizes with (LevelModel.calculateAuxiliaryQuantitiesAfterStep copies
+    #: them after every step; a hot start rebuilt them as the construction-time copy)
+    _state_dofs = ("h_dof_sge", "u_dof_sge", "v_dof_sge")
+
+    def state(self):
+        m = getattr(self, "model", None)
+        if m is None or not hasattr(m, "h_dof_sge"):
+            return None
+        return {name: getattr(m, name).copy() for name in self._state_dofs}
+
+    def set_state(self, state):
+        for name in self._state_dofs:
+            if name in state:
+                getattr(self.model, name)[:] = state[name]
 
     def initializeMesh(self, mesh):
         pass
