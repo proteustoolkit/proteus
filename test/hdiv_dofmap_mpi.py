@@ -36,7 +36,7 @@ out = os.environ.get("OUT", ".")
 rank = comm.rank()
 nd = {"edge": 1, "tri": 2, "tet": 3, "quad": 2, "hex": 3}[shape]
 cube = shape in ("quad", "hex")
-ALL_FAMILIES = ("rt0",) if cube else ("rt0", "bdm1") if nd == 1 else ("rt0", "bdm1", "rt1", "bdm2")
+ALL_FAMILIES = ("rt0",) if cube else ("rt0", "bdm1") if nd == 1 else ("rt0", "bdm1", "rt1", "bdm2", "rt1m")
 # the cube meshes are sheared (an affine image of the grid), so every element is a parallelogram / parallelepiped
 SHEAR = np.array([[1.0, 0.3, 0.1], [0.2, 0.9, 0.15], [0.05, 0.1, 1.1]])[:nd, :nd]
 LocalSpace = FemTools.HdivOnCube if cube else FemTools.HdivOnSimplex
@@ -92,7 +92,7 @@ def in_space(family):
         return (lambda x: A0 + 0.6 * x[..., :nd]), (lambda x: 0.6 * nd + 0 * x[..., 0])
     if family == "bdm1":
         return (lambda x: A0 + x[..., :nd] @ B0.T), (lambda x: float(np.trace(B0)) + 0 * x[..., 0])
-    if family == "rt1":      # a + B x + (c.x) x
+    if family in ("rt1", "rt1m"):      # a + B x + (c.x) x
         return ((lambda x: A0 + x[..., :nd] @ B0.T + (x[..., :nd] @ C0)[..., None] * x[..., :nd]),
                 (lambda x: float(np.trace(B0)) + (nd + 1) * (x[..., :nd] @ C0)))
     # bdm2: a + B x + the quadratic (x^T S_i x)_i
@@ -164,13 +164,26 @@ def field_dofs(dm, field):
     nf = space.n_face_dofs
     normals = dm.elementOutwardNormals[:, space.dof_face[:nf], :]
     local = np.zeros(dm.l2g.shape)
-    local[:, :nf] = dm.sign[:, :nf] * np.einsum("eid,eid->ei", normals, field(dm.elementDofPoints[:, :nf, :])[..., :nd])
+    if space.moment:     # moments against the P1 functions of the face, with the face rule of the space
+        X3, en3 = np.asarray(sub.nodeArray), en
+        for f in range(nd + 1):
+            _, mu, w = space.face_rule(f)
+            xf = np.einsum("qv,evc->eqc", mu, X3[en3[:, list(space.faces[f])]])
+            vals = field(xf)[..., :nd]                                          # (nE, nq, nd)
+            for i in space.face_dofs[f]:
+                r = int(np.argmax(space.dof_alpha[i]))
+                local[:, i] = dm.sign[:, i] * np.einsum("q,eqd,ed->e", w * mu[:, r], vals, dm.elementOutwardNormals[:, f, :])
+    else:
+        local[:, :nf] = dm.sign[:, :nf] * np.einsum("eid,eid->ei", normals, field(dm.elementDofPoints[:, :nf, :])[..., :nd])
     if space.n_interior_dofs:
         xi, w = space.interior_points
         xq = origin[:, None, :] + np.einsum("eIi,qi->eqI", J, xi)
         xq3 = np.concatenate([xq, np.zeros(xq.shape[:2] + (3 - nd,))], axis=-1)
         fhat = np.abs(np.linalg.det(J))[:, None, None] * np.linalg.solve(J[:, None], field(xq3)[..., None])[..., 0]
-        local[:, nf:] = space.dofs_from_values(np.zeros((en.shape[0], space.dim, nd)), interior=fhat)[:, nf:]
+        inner = space.dofs_from_values(np.zeros((en.shape[0], space.dim, nd)), interior=fhat) if not space.moment else None
+        if inner is None:    # the interior part of dofs_from_face_values does not look at the face values
+            inner = space.dofs_from_face_values(np.zeros((en.shape[0], nd + 1, len(space.face_rule(0)[2]), nd)), interior=fhat)
+        local[:, nf:] = inner[:, nf:]
     dof = np.zeros(dm.nDOF)
     dof[dm.l2g] = local
     return dof, float(np.abs(dof[dm.l2g] - local).max())
@@ -244,6 +257,25 @@ def run_case(family, scrambled):
         xiq, wq = ref_rule()
         integral = np.abs(np.linalg.det(space.elementJacobians())) * np.einsum("q,eq->e", wq, space.divergence(d2, xiq))
         res["flux_balance"] = float(np.abs(space.elementFluxes(d2).sum(axis=1) - integral).max())
+        if family == "rt1m":   # commutes with the divergence: int_K (div I f - div f) q = 0 for q in P1, f a cubic field
+            cub = lambda x: np.stack([x[..., i % nd] ** 3 + 0.7 * x[..., (i + 1) % nd] * x[..., (i + 2) % nd] ** 2 - 0.4 * x[..., i % nd] * x[..., (i + 1) % nd] for i in range(nd)], axis=-1)
+            # the divergence of the cubic by the complex-step derivative (exact to round-off)
+            def divcub(x, h=1.0e-20):
+                t = 0.0
+                for i in range(nd):
+                    e = np.zeros(nd, dtype=complex)
+                    e[i] = 1j * h
+                    xc = x.astype(complex).copy()
+                    xc[..., :nd] = xc[..., :nd] + e
+                    t = t + cub(xc)[..., i].imag / h
+                return t
+            dofc = space.interpolate(cub)
+            xiq2, wq2 = ref_rule()
+            lam = np.column_stack([1.0 - xiq2.sum(axis=1), xiq2])
+            detJ2 = np.abs(np.linalg.det(space.elementJacobians()))
+            errc = space.divergence(dofc, xiq2) - divcub(phys_points(xiq2))
+            res["commute_cubic"] = float(np.abs(np.einsum("q,e,eq,qa->ea", wq2, detJ2, errc, lam)).max())
+            res["div_cubic_error_nonzero"] = float(np.abs(errc).max())
         res["all_known"] = bool(known.all())
         res["same_as_bare_map"] = bool(np.array_equal(space.dofMap.l2g, dm.l2g) and np.abs(d2 - dof).max() < 1.0e-13)
         u = FemTools.FiniteElementFunction(space, name="v")
@@ -277,6 +309,27 @@ def interpolation_errors(family, m):
     e2 = np.einsum("q,e,eqd->", w, detJ, (space.evaluate(dof, xi) - f(xq)) ** 2)
     d2 = np.einsum("q,e,eq->", w, detJ, (space.divergence(dof, xi) - divf(xq)) ** 2)
     return float(e2 ** 0.5), float(d2 ** 0.5)
+
+
+def commuting_defect(family, m):
+    """max over elements and the P1 basis q of |int_K (div(I f) - div f) q| / ||div f||_{L2(K)} ||q||_{L2(K)} for the
+    smooth field of ``interpolation_errors``: round-off for a commuting interpolant (rt1m), O(h^2)-ish otherwise."""
+    s = m.subdomainMesh
+    space = Space(s, nd, family)
+    k = 2.0
+    f = lambda x: np.stack([np.sin(k * x[..., i] + 0.3 * i) * np.cos(k * x[..., (i + 1) % nd] - 0.2) for i in range(nd)], axis=-1)
+    divf = lambda x: sum(k * np.cos(k * x[..., i] + 0.3 * i) * np.cos(k * x[..., (i + 1) % nd] - 0.2)
+                         - (k * np.sin(k * x[..., i] + 0.3 * i) * np.sin(k * x[..., (i + 1) % nd] - 0.2) if nd == 1 else 0.0)
+                         for i in range(nd))
+    dof = space.interpolate(f)
+    xi, w = ref_rule()
+    xq = phys_points(xi, s)
+    detJ = np.abs(np.linalg.det(space.elementJacobians()))
+    err = space.divergence(dof, xi) - divf(xq)                      # (nE, nq)
+    lam = np.column_stack([1.0 - xi.sum(axis=1), xi])               # P1 basis on the reference simplex
+    moments = np.einsum("q,e,eq,qa->ea", w, detJ, err, lam)
+    scale = np.sqrt(np.einsum("q,e,eq->e", w, detJ, divf(xq) ** 2) * np.einsum("q,e,qa->ea", w, detJ, lam ** 2).max(axis=1))
+    return float((np.abs(moments).max(axis=1) / scale).max())
 
 
 def projection_errors(family, m):
@@ -317,7 +370,8 @@ if os.environ.get("RATES") == "1" and comm.size() == 1:
         print("RATES " + json.dumps(dict(shape=shape, family=family, L2=[c[0], f[0]], div=[c[1], f[1]],
                                          L2_rate=float(np.log2(c[0] / f[0])), div_rate=float(np.log2(c[1] / f[1])),
                                          proj_L2=[pc[0], pf[0]], proj_div=[pc[1], pf[1]],
-                                         proj_L2_rate=float(np.log2(pc[0] / pf[0])), proj_div_rate=float(np.log2(pc[1] / pf[1])))), flush=True)
+                                         proj_L2_rate=float(np.log2(pc[0] / pf[0])), proj_div_rate=float(np.log2(pc[1] / pf[1])),
+                                         commute=[commuting_defect(family, mesh), commuting_defect(family, fine)] if not cube and nd > 1 else None)), flush=True)
 # scramble the local vertex order of every element (each rank its own way, so a ghost element is listed
 # differently on the two ranks that hold it); the dof map looks faces up by their vertices
 rs = np.random.RandomState(100 + rank)

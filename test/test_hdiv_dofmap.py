@@ -40,11 +40,12 @@ _spec = importlib.util.spec_from_file_location("launch_output", os.path.join(HER
 launch_output = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(launch_output)
 HELPER = os.path.join(HERE, "hdiv_dofmap_mpi.py")
-FAMILIES = ("rt0", "bdm1", "rt1", "bdm2")
+FAMILIES = ("rt0", "bdm1", "rt1", "bdm2", "rt1m")
 # L2 and divergence rates of the interpolant and of the L2 projection (the face dofs are point values, so the
 # divergence of the RT1 interpolant converges at the rate of the trace interpolation, 1, not at the best-approximation
-# rate 2; BDM2 and RT0/BDM1 reach theirs)
-RATES = {"rt0": (1, 1, 1, 0), "bdm1": (2, 1, 2, 0), "rt1": (2, 1, 2, 1), "bdm2": (3, 2, 3, 2)}   # L2, div, proj L2, proj div (0 = not checked)
+# rate 2; BDM2 and RT0/BDM1 reach theirs; ``rt1m`` (C8 round 8) has moment face dofs and commutes with the divergence:
+# its interpolant's divergence converges at 2, while the L2 projection's divergence still converges at 1)
+RATES = {"rt0": (1, 1, 1, 0), "bdm1": (2, 1, 2, 0), "rt1": (2, 1, 2, 1), "bdm2": (3, 2, 3, 2), "rt1m": (2, 2, 2, 1)}   # L2, div, proj L2, proj div (0 = not checked)
 
 
 def _mpiexec():
@@ -104,6 +105,8 @@ def _check_rank_results(results, shape):
             assert r["all_known"] and r["same_as_bare_map"], tag
             assert r["interpolation_defect"] < 1.0e-13 and r["interpolation_error"] < 1.0e-12, tag
             assert r["divergence_error"] < 1.0e-12 and r["flux_balance"] < 1.0e-13, tag
+            if r["family"] == "rt1m":     # div(I f) is the P1 projection of div f: exactly, for a cubic field
+                assert r["commute_cubic"] < 1.0e-13 and r["div_cubic_error_nonzero"] > 1.0e-3, tag
 
 
 def _global_table(cwd, shape, case, ranks):
@@ -149,6 +152,11 @@ def test_serial_and_interpolation_orders(tmp_path, shape):
         assert abs(r["proj_L2_rate"] - pl2) < 0.15, r
         if pdv:
             assert abs(r["proj_div_rate"] - pdv) < 0.15, r
+        if r.get("commute") is not None:    # int_K (div I f - div f) q, q in P1, relative: round-off only for rt1m
+            if r["family"] == "rt1m":
+                assert r["commute"][0] < 1.0e-6 and r["commute"][1] < r["commute"][0], r
+            elif r["family"] in ("rt1", "rt0", "bdm1"):
+                assert r["commute"][0] > 1.0e-2, r
 
 
 @pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")

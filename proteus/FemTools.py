@@ -9678,7 +9678,7 @@ if __name__ == '__main__':
 class HdivOnSimplex(LocalFunctionSpace):
     """
     The Raviart-Thomas spaces RT0 (``family='rt0'``) and RT1 (``'rt1'``) or the Brezzi-Douglas-Marini spaces
-    of degree 1 (``'bdm1'``) and 2 (``'bdm2'``) on the unit nd-simplex: vector-valued basis functions whose normal component on
+    of degree 1 (``'bdm1'``) and 2 (``'bdm2'``) on the unit nd-simplex (``'rt1m'`` is RT1 with moment face dofs, whose interpolant commutes with the divergence): vector-valued basis functions whose normal component on
     each face is single valued across elements. See :mod:`proteus.HdivSpaces` for the bases, the degrees of
     freedom (normal flux densities at points of the faces) and the Piola map.
 
@@ -10002,7 +10002,8 @@ class Hdiv_AffineOnSimplex(ParametricFiniteElementSpace):
     def interpolate(self,f,elements=None,returnDefect=False):
         """
         The dofs of the interpolant of the vector field f(x), x (..,3) -> (..,nd): the normal flux densities
-        at the face nodes, and for RT1 and BDM2 the interior moments (against the reference test fields, of the
+        at the face nodes (for ``rt1m``: the face moments against the P1 functions of the face, f being called with
+        the face quadrature points (nE,nd+1,nq,3) of every element, so that div(I f) is the L2 projection of div f), and for RT1 and BDM2 the interior moments (against the reference test fields, of the
         field pulled back by the inverse Piola map, evaluated by a degree-8 rule). The interpolant is exact on the
         space and, with a single-valued normal component of f, every element gives the same value for a shared dof.
         """
@@ -10012,8 +10013,19 @@ class Hdiv_AffineOnSimplex(ParametricFiniteElementSpace):
         normals = dm.elementOutwardNormals
         local = numpy.zeros(dm.l2g.shape,'d')
         nf = space.n_face_dofs
-        values = numpy.asarray(f(dm.elementDofPoints),dtype='d')
-        local[:,:nf] = dm.sign[:,:nf]*numpy.einsum('eid,eid->ei',normals[:,space.dof_face[:nf],:],values[:,:nf,:nd])
+        if space.moment:
+            #face moments against the P1 functions of the face: f at the face quadrature points of every element
+            X = numpy.asarray(self.mesh.nodeArray)
+            en = numpy.asarray(self.mesh.elementNodesArray)
+            pts = []
+            for fc in range(nd+1):
+                _,mu,_ = space.face_rule(fc)
+                pts.append(numpy.einsum('qv,evc->eqc',mu,X[en[:,list(space.faces[fc])]]))
+            fv = numpy.asarray(f(numpy.stack(pts,axis=1)),dtype='d')[...,:nd]      #(nE,nd+1,nq,nd)
+            local[:,:nf] = dm.sign[:,:nf]*space.dofs_from_face_values(fv,area_normal=normals)[:,:nf]
+        else:
+            values = numpy.asarray(f(dm.elementDofPoints),dtype='d')
+            local[:,:nf] = dm.sign[:,:nf]*numpy.einsum('eid,eid->ei',normals[:,space.dof_face[:nf],:],values[:,:nf,:nd])
         if space.n_interior_dofs > 0:
             xiq,_ = space.interior_points
             J = self.elementJacobians()
@@ -10023,7 +10035,10 @@ class Hdiv_AffineOnSimplex(ParametricFiniteElementSpace):
             xq = xq + numpy.einsum('eIi,qi->eqI',numpy.concatenate([J,numpy.zeros((J.shape[0],3-nd,nd))],axis=1),xiq)
             fq = numpy.asarray(f(xq),dtype='d')[...,:nd]
             fhat = numpy.abs(numpy.linalg.det(J))[:,None,None]*numpy.linalg.solve(J[:,None,:,:],fq[...,None])[...,0]
-            local[:,nf:] = space.dofs_from_values(numpy.zeros((local.shape[0],space.dim,nd)),interior=fhat)[:,nf:]
+            if space.moment:
+                local[:,nf:] = space.dofs_from_face_values(fv,area_normal=normals,interior=fhat)[:,nf:]
+            else:
+                local[:,nf:] = space.dofs_from_values(numpy.zeros((local.shape[0],space.dim,nd)),interior=fhat)[:,nf:]
         dof,defect,known = self._gatherDOFs(local,elements)
         return (dof,defect,known) if returnDefect else dof
 

@@ -35,6 +35,15 @@ With them the bases above are the dual bases, ``sigma_i(phi_j) = delta_ij``. The
 through F_f is the mean of its d dofs on that face. Two elements that share a face see the same normal trace,
 so the dofs are single valued up to the sign of the normal: that sign is the dof map's business.
 
+* ``rt1m`` (round 8): the space of ``rt1`` with *moment* face dofs, ``sigma_{f,a}(v) = N_f . mean_F(v lambda_a)`` (a is a
+  vertex of F, lambda_a its P1 function on F, N_f the area-weighted outward normal), and the interior dofs of ``rt1``.
+  Their sum over a is the flux through F, and with the interior means of v against constants it gives
+  ``int_K (div I v) q = int_K (div v) q`` for q in P1 (``int_K div w q = -int_K w . grad q + int_dK w.n q``): the interpolant commutes
+  with the divergence, whose error is then the best P1 approximation (rate 2). ``rt1`` (point values) has
+  divergence rate 1. Face dofs of ``rt1m`` need v along the face (:meth:`HdivSpace.face_rule`,
+  :meth:`HdivSpace.dofs_from_face_values`); a dof is labelled by its vertex, so the face-lattice permutation of the dof map
+  orients it on every rank exactly as for ``rt1``. Mixed methods should use ``rt1m``.
+
 Local order: face-major, f = 0..d; inside a face of BDM1 the vertices of the face in increasing local order.
 
 Piola map
@@ -74,7 +83,8 @@ def area_normals(J):
 # generating sets of polynomial vector fields (monomial coefficients), used by the families without a closed
 # form here and, as a cross check, by rt0 and bdm1
 # --------------------------------------------------------------------------------------------------------------
-FAMILIES = {"rt0": ("rt", 0), "bdm1": ("bdm", 1), "rt1": ("rt", 1), "bdm2": ("bdm", 2)}
+FAMILIES = {"rt0": ("rt", 0), "bdm1": ("bdm", 1), "rt1": ("rt", 1), "bdm2": ("bdm", 2), "rt1m": ("rt", 1)}
+MOMENT_FAMILIES = ("rt1m",)      # face dofs are moments against P1 of the face, not point values
 CLOSED_FORM = ("rt0", "bdm1")
 MAX_INTERIOR_DEGREE = 8      # exactness of the rule that evaluates the interior moments of a function
 
@@ -199,7 +209,9 @@ class HdivSpace(object):
             raise ValueError("d must be 1, 2 or 3 (2 or 3 for %s)" % (family,))
         self.d, self.family, self.kind = d, family, kind
         self.degree = k
-        self.order = {"rt0": 0, "bdm1": 1, "rt1": 1, "bdm2": 2}[family]
+        self.order = {"rt0": 0, "bdm1": 1, "rt1": 1, "bdm2": 2, "rt1m": 1}[family]
+        self.moment = family in MOMENT_FAMILIES
+        self._face_rule = None
         self.vertices = np.vstack([np.zeros((1, d)), np.eye(d)])
         self.faces = faces(d)
         m = d
@@ -235,7 +247,9 @@ class HdivSpace(object):
         self.dof_points = np.array(dof_points).reshape(self.dim, d)
         self.face_centroids = np.array([self.vertices[list(self.faces[f])].mean(axis=0) for f in range(d + 1)])
         assert all(len(x) == nodes_per_face for x in self.face_dofs)
-        self.face_flux_weights = _face_flux_weights(m, self.order, self.face_lattice, self.face_lattice_den)
+        # the flux through a face is the sum of its moments against the P1 basis of the face (partition of unity)
+        self.face_flux_weights = (np.ones(nodes_per_face) if self.moment
+                                  else _face_flux_weights(m, self.order, self.face_lattice, self.face_lattice_den))
         # closed forms: phi = scale * lambda_a (p_a - p_f) (bdm1) or scale * (x - p_f) (rt0); 1/(d |K|) = (d-1)!
         self._scale = float(factorial(d - 1))
         self.constant_divergence = family in CLOSED_FORM
@@ -258,6 +272,12 @@ class HdivSpace(object):
         N = reference_area_normals(d)
         A = np.zeros((self.dim, ngen))
         for i in range(self.n_face_dofs):
+            if self.moment:
+                xq, mu, wq = self.face_rule(self.dof_face[i])
+                r = int(np.argmax(self.dof_alpha[i]))            # the vertex of the face whose P1 function tests
+                vals = np.einsum("gdm,qm->qgd", gens, _eval_monomials(mono, xq))
+                A[i] = np.einsum("q,qgd,d->g", wq * mu[:, r], vals, N[self.dof_face[i]])
+                continue
             vals = np.einsum("gdm,m->gd", gens, _eval_monomials(mono, self.dof_points[i:i + 1])[0])
             A[i] = vals @ N[self.dof_face[i]]
         volume = 1.0 / factorial(d)
@@ -326,11 +346,51 @@ class HdivSpace(object):
             self._interior_rule = (pts, w, W)
         return self._interior_rule[0], self._interior_rule[1]
 
+    def face_rule(self, f):
+        """Quadrature on face f (exact to degree 8): reference points (nq, d) on the face, barycentric coordinates
+        (nq, d) over the face's vertices ``faces[f]`` (the P1 functions of the face at the points) and weights
+        (nq,) summing to 1 (the face mean)."""
+        if self._face_rule is None:
+            from .Quadrature import SimplexGaussQuadrature
+            e = self.d - 1
+            q = SimplexGaussQuadrature(e, 8)
+            pts = np.array([p[:e] for p in q.points], dtype=float).reshape(-1, e)
+            w = np.array(q.weights, dtype=float)
+            w = w / w.sum()
+            mu = np.column_stack([1.0 - pts.sum(axis=1), pts])
+            self._face_rule = (mu, w)
+        mu, w = self._face_rule
+        return mu @ self.vertices[list(self.faces[f])], mu, w
+
+    def dofs_from_face_values(self, face_values, area_normal=None, interior=None):
+        """sigma_i(v) of a moment space (``rt1m``): ``face_values`` (.., d+1, nq, d) are the values of v at the
+        points of :meth:`face_rule` of every face; the face dof (f, a) is ``N_f . mean_F(v lambda_a)``, an interior
+        dof as in :meth:`dofs_from_values` (given ``interior``; without it the result holds the face dofs only)."""
+        if not self.moment:
+            raise ValueError("%s has point-value face dofs: use dofs_from_values" % (self.family,))
+        N = reference_area_normals(self.d) if area_normal is None else np.asarray(area_normal)
+        fv = np.asarray(face_values, dtype=float)
+        out = []
+        for i in range(self.n_face_dofs):
+            f = self.dof_face[i]
+            _, mu, w = self.face_rule(f)
+            r = int(np.argmax(self.dof_alpha[i]))
+            out.append(np.einsum("q,...qd,...d->...", w * mu[:, r], fv[..., f, :, :], N[..., f, :]))
+        face = np.stack(out, axis=-1)
+        if self.n_interior_dofs == 0 or interior is None:       # without ``interior`` only the face dofs are returned
+            return face
+        self.interior_points
+        _, w, W = self._interior_rule
+        inner = np.einsum("q,...qd,qjd->...j", w, np.asarray(interior, dtype=float), W)
+        return np.concatenate([face, inner], axis=-1)
+
     def dofs_from_values(self, values, area_normal=None, interior=None):
         """sigma_i(v) from the values (.., dim, d) of v at the dof points and the area-weighted outward normals
         (.., d+1, d) (the reference ones by default): the face dofs are N_f . v(point). An interior dof is the
         mean over the reference element of v . w_j and needs ``interior`` = the values (.., nq, d) of the
         (reference-frame) field at ``interior_points``; the entries of ``values`` at interior dofs are ignored."""
+        if self.moment:
+            raise ValueError("%s has moment face dofs: use dofs_from_face_values" % (self.family,))
         N = reference_area_normals(self.d) if area_normal is None else np.asarray(area_normal)
         values = np.asarray(values, dtype=float)
         nf = self.n_face_dofs
@@ -393,6 +453,7 @@ class HdivCubeSpace(object):
         if d not in (2, 3) or family != "rt0":
             raise ValueError("RT0 on cubes is implemented for d = 2 or 3 and family 'rt0'")
         self.d = d
+        self.moment = False
         self.dim = 2 * d
         self.n_face_dofs = self.dim
         self.vertices = 2.0 * np.array(CORNERS[d], dtype=float) - 1.0
