@@ -2925,3 +2925,114 @@ class XdmfWriter(object):
             tmp[:,:Xdmf_NumberOfComponents]=numpy.reshape(u.flat,(Xdmf_NodesGlobal,Xdmf_NumberOfComponents))
             ar.write_field(self.arGrid, name, tmp, tCount, rank="Vector",
                            dimensions=[Xdmf_NodesGlobal,Xdmf_StorageDim])
+
+    #: what a reader needs to rebuild an H(div) field from the archive (writeFunctionXdmf_Hdiv, readHdivField)
+    def writeFunctionXdmf_Hdiv(self,ar,f,tCount=0,init=False,meshChanged=False,name=None):
+        """
+        Write the dofs of a field of an H(div) space (``FemTools.Hdiv_AffineOnSimplex``: RT0, BDM1, ...), in a form
+        :func:`readHdivField` rebuilds it from, as datasets (the dof vector of an H(div) space belongs to no
+        node or cell, so no grid carries it):
+
+        * ``<name>_t<step>`` (global_sync; ``<name>_p<rank>_t<step>`` per rank): the dof vector. Global: the
+          dofs of every rank's faces, in the global numbering of ``FaceDOFMap`` (the owned dofs of rank 0, then
+          of rank 1, ...). Per rank: this rank's dofs, local numbering, ghosts last. A dof is the flux
+          density of the field along the *global normal* of its face (the one fixed by the face's vertices
+          sorted by global vertex number: ``FaceDOFMap``).
+        * ``hdivl2g_<family>_s<step>``: ``(elements, dim)`` the dof of each local basis function of each element
+          (face-major, the vertices of a BDM1 face in increasing order), in the numbering of the dof vector, one
+          row per element in the order of the mesh's ``elements`` dataset (global: the global element order).
+        * ``hdivsign_<family>_s<step>``: ``(elements, dim)`` int8, +1 where the global normal of the face is the
+          element's outward normal, -1 where it is the inward one: the local basis function (outward flux
+          density, contravariant Piola image of the reference one with ``|det J|``) is multiplied by it.
+
+        The mesh arrays (``l2g``, ``sign``) are written when the mesh's topology changed, else the earlier step's
+        are named (``Archiver.mesh_step`` and a soft link of the per-step name). The space is named by the
+        ``family`` in those names and by the length of a row (``dim``). The element vertices and nodes are those
+        of the mesh dataset ``Spatial_Domain`` (``elementsSpatial_Domain<step>``, ``nodesSpatial_Domain<step>``).
+        """
+        if not ar.writesDatasets:
+            #a text archive has no datasets to name: the vertex values of the velocity are what it holds
+            return
+        space = f.femSpace
+        dm = space.dofMap
+        mesh = space.mesh
+        family = space.family
+        name = name or f.name
+        nOwned = mesh.nElements_owned
+        l2gKey = 'hdivl2g_'+family
+        signKey = 'hdivsign_'+family
+        step, writeMesh = ar.mesh_step(l2gKey, tCount, mesh, init or meshChanged, ar.MESH_TOPOLOGY)
+        onRank = '' if ar.global_sync else str(ar.rank)
+        l2gDataset = 'hdivl2g'+onRank+'_'+family+'_s'+str(step)
+        signDataset = 'hdivsign'+onRank+'_'+family+'_s'+str(step)
+        if step < tCount:
+            for dataset in (l2gDataset,signDataset):
+                ar._aliasEarlierStep(dataset,tCount)
+        elif writeMesh:
+            #sign is +-1: int8
+            sign = numpy.asarray(dm.sign[:nOwned]).astype('int8')
+            if ar.global_sync:
+                ar.create_dataset_sync(l2gDataset,mesh.globalMesh.elementOffsets_subdomain_owned,
+                                       numpy.asarray(dm.subdomain2global)[dm.l2g[:nOwned]])
+                ar.create_dataset_sync(signDataset,mesh.globalMesh.elementOffsets_subdomain_owned,sign)
+            else:
+                ar.create_dataset_async(l2gDataset,numpy.asarray(dm.l2g[:nOwned]))
+                ar.create_dataset_async(signDataset,sign)
+        if ar.global_sync:
+            owned = dm.dof_offsets_subdomain_owned
+            ar.create_dataset_sync("{0:s}_t{1:d}".format(name,tCount),owned,
+                                   numpy.asarray(f.dof[:owned[ar.rank+1]-owned[ar.rank]]))
+        else:
+            ar.create_dataset_async("{0:s}_p{1:d}_t{2:d}".format(name,ar.rank,tCount),numpy.asarray(f.dof))
+
+
+class ArchivedHdivField(object):
+    """
+    An H(div) field read from the archive (:func:`readHdivField`), without a mesh or a space object: the
+    dof vector, the element-to-dof maps and signs, and the element vertices and node coordinates of the
+    archived mesh. ``evaluate(xi)`` is ``Hdiv_AffineOnSimplex.evaluate`` on those arrays (same operations, so the
+    same values to the last bit as the field that was written, element by element).
+    """
+    def __init__(self,family,nd,dof,l2g,sign,elementNodes,nodes):
+        self.family, self.nd = family, nd
+        self.dof, self.l2g, self.sign = dof, l2g, sign
+        self.elementNodes, self.nodes = elementNodes, nodes
+    def elementJacobians(self):
+        """J (nE,nd,nd), J[eN,I,i] = d x_I / d xi_i, from the element vertices."""
+        nd = self.nd
+        X = numpy.asarray(self.nodes)
+        en = numpy.asarray(self.elementNodes)
+        return (X[en[:,1:]] - X[en[:,:1]])[:,:,:nd].transpose(0,2,1)
+    def evaluate(self,xiArray):
+        """The vector field (nE,nQ,nd) at reference points xiArray (nQ,>=nd) of every element."""
+        from . import HdivSpaces
+        space = HdivSpaces.HdivSpace(self.nd,self.family)
+        xi = numpy.asarray(xiArray,dtype='d').reshape(len(xiArray),-1)[:,:self.nd]
+        values = space.piola(self.elementJacobians(),space.tabulate(xi).values)
+        values = values*self.sign[:,None,:,None]
+        return numpy.einsum('eqid,ei->eqd',values,numpy.asarray(self.dof)[self.l2g])
+    def divergence(self):
+        """The divergence (nE,) of a field whose divergence is constant on an element (RT0, BDM1)."""
+        from . import HdivSpaces
+        space = HdivSpaces.HdivSpace(self.nd,self.family)
+        detJ = numpy.abs(numpy.linalg.det(self.elementJacobians()))
+        return numpy.einsum('ei,ei->e',self.sign*space.divergence[None,:]/detJ[:,None],numpy.asarray(self.dof)[self.l2g])
+
+
+def readHdivField(hdfFile,name,tCount,family,rank=None,meshName="Spatial_Domain"):
+    """
+    Rebuild an H(div) field from the datasets of :meth:`XdmfWriter.writeFunctionXdmf_Hdiv`.
+
+    ``hdfFile`` is an open ``h5py.File`` (or an archive); ``rank`` None reads a global archive (any task count wrote
+    it: one set of global arrays), a number reads that rank's datasets of a per-rank archive. Returns an
+    :class:`ArchivedHdivField`.
+    """
+    hdfFile = getattr(hdfFile,"hdfFile",hdfFile)
+    onRank = '' if rank is None else str(rank)
+    dof = hdfFile[("{0:s}_t{1:d}".format(name,tCount) if rank is None else
+                   "{0:s}_p{1:d}_t{2:d}".format(name,rank,tCount))][...]
+    l2g = hdfFile['hdivl2g'+onRank+'_'+family+'_s'+str(tCount)][...]
+    sign = hdfFile['hdivsign'+onRank+'_'+family+'_s'+str(tCount)][...].astype('d')
+    elementNodes = hdfFile['elements'+onRank+meshName+str(tCount)][...]
+    nodes = hdfFile['nodes'+onRank+meshName+str(tCount)][...]
+    return ArchivedHdivField(family,elementNodes.shape[1]-1,dof,l2g,sign,elementNodes,nodes)
