@@ -140,6 +140,10 @@ CASES = {
     # y = 0, 2 (the deck's Dirichlet nodes), nothing else
     "santos_step": ("SWFlow", "santos_step.py", "--SWEs", "sw_model=0 final_time=0.5 dt_output=0.1",
                     "santos_step.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
+    # the same wave with the dispersive model (sw_model 1): h w starts from an expression in the model's coefficients
+    "santos_step_dispersive": ("SWFlow", "santos_step.py", "--SWEs", "sw_model=1 final_time=0.5 dt_output=0.1",
+                               "santos_step_dispersive.ymf",
+                               "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
     # `excluding`: the outflow set holds on the boundary less the part x = 0 where the state is (a box_inflow.py deck:
     # obstacle_flow's boundary without the cylinder); the rest of the boundary is SWFlow's outflow
     "box_inflow_excluding": ("dispatch", "box_inflow.py", "--SWEs", "final_time=1.0 dt_output=0.2 he=4.0",
@@ -152,13 +156,13 @@ CASES = {
 
 
 #: how far the moving field must move, where the case's is a small wave (the solitary wave's discharge)
-MOVED = {"santos_step": 0.01}
+MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01}
 
 
 #: the cases whose spec and deck agree to rounding, not bitwise, and how closely (rtol, atol): ymf folds the spec's
 #: constants and simplifies it (a bed 0.1 (0.5 + atan(x/0.075)/pi) is evaluated as 0.1 atan(13.33 x)/pi + 0.05), so its
 #: values differ from the deck's expression in the last digit or two, which the solution carries
-TOLERANCE = {"santos_step": (1e-9, 1e-13)}
+TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13)}
 
 
 def _params():
@@ -305,8 +309,13 @@ def test_a_relaxation_auxiliary_starts_from_the_depth_it_is_an_expression_of():
     assert _AuxiliaryInitial("h^2", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 4.0
     assert _AuxiliaryInitial("0", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 0.0
     assert _AuxiliaryInitial("h x", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 1.0
-    with pytest.raises(RealizeError, match="reads u"):
+    with pytest.raises(RealizeError, match="unknown name 'u'"):
         _AuxiliaryInitial("u^2", "h", Depth(), 2)
+    # the model's coefficients are names too, as ymf resolves them (here a number and a function of x)
+    import sympy
+    x = sympy.Symbol("x", real=True)
+    coefficients = {"c": sympy.Float(2.0), "H": 1 + x}
+    assert _AuxiliaryInitial("c h H", "h", Depth(), 2, coefficients).uOfXT((0.5, 0.0), 0.0) == 2.0 * 2.0 * 1.5
 
 
 def test_cells_per_axis_reach_the_solver_that_takes_them_and_are_refused_by_the_one_that_does_not():
