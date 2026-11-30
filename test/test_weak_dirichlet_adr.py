@@ -268,3 +268,31 @@ def test_the_spec_solves_to_the_1x_errors(tmp_path):
     assert record["quadrature"] == {"element": 3, "boundary": 3}
     assert record["numerical_flux"] == "Diffusion_SIPG_exterior"
     assert record["weak_dirichlet"] == {"form": "symmetric", "penalty": 2.0, "boundary_adjoint_sign": 1.0}
+
+
+def test_pro_weak_says_a_weak_value_is_carried_by_boundary_terms(tmp_path):
+    """The weak form `pro weak` writes: test space H1 (not H1_0) and the boundary terms, for a weak condition; the strong
+    spec's is unchanged."""
+    pytest.importorskip("sympy")
+    pytest.importorskip("strictyaml")
+    import yaml
+    from ymf import closure
+    from proteus.cli import main as pro
+    weak = tmp_path / "weak.ymf"
+    weak.write_text(SPEC, encoding="utf-8")
+    strong = tmp_path / "strong.ymf"
+    strong.write_text(SPEC.replace(", imposed: weak, form: symmetric", "").replace(
+        "      quadrature: {degree: 3}\n", ""), encoding="utf-8")
+    try:
+        __import__("ymf.symbolic", fromlist=["adr_problem"]).adr_problem(closure.load(str(weak))[0])
+    except Exception as e:
+        pytest.skip("this ymf does not carry a weak Dirichlet condition: %s" % e)
+    forms = {}
+    for path in (weak, strong):
+        pro(["weak", str(path)])
+        text = (tmp_path / (path.stem + ".weak.ymf")).read_text(encoding="utf-8")
+        forms[path.stem] = yaml.safe_load(text)["model"]["weak_forms"][0]
+    assert forms["weak"]["solution_spaces"]["test"] == "H1(Ω)"
+    assert "imposed weakly (Nitsche, symmetric form)" in forms["weak"]["boundary_conditions"]
+    assert forms["strong"]["solution_spaces"]["test"] == "H1_0(Ω)"
+    assert forms["strong"]["boundary_conditions"].startswith("Dirichlet values are imposed strongly")
