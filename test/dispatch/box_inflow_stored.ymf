@@ -1,0 +1,43 @@
+# box_inflow.ymf on a mesh that is already made, with the state stated on a REGION OF MESH TAGS: the unstructured mesh of the
+# box_inflow.py deck's own run (box_inflow.node, .ele, .poly written by triangle at he = 4), read with genMesh off.
+# The inflow is the region `inflow`, the mesh's boundary tag `left`; SWFlow's outflow holds on the other three tags.
+# test_dispatch_run.py replaces MESH_PREFIX with the deck's run directory and the mesh's prefix.
+extends: proteus_numerics.ymf
+
+model:
+  name: "Inflow on a boundary tag of a stored mesh, 40 m x 10 m (box_inflow.py)"
+  physical_model: {provenance: human_specified}
+  strong_form:
+    domain:
+      kind: file
+      format: tetgen
+      path: MESH_PREFIX
+      bounds: {lower: [0, 0], upper: [40, 10]}
+      boundary_tags: {bottom: 1, right: 2, top: 3, left: 4}
+      time: [0, 1]
+    boundary_regions:
+      - {name: inflow, tags: [left]}
+      - {name: rest, tags: [bottom, right, top]}
+    boundary_sets:
+      - {region: rest, set: outflow}
+    boundary_conditions:
+      - {region: inflow, variable: h, type: dirichlet, value: 1.0, units: m}
+      - {region: inflow, variable: q, type: dirichlet, formula: "(1.5, 0)"}
+    initial_conditions:
+      - {field: h, type: constant, value: 1.0, units: m}
+      - {field: q, type: constant, value: 0.0}
+    coefficients:
+      g: {value: 9.81}
+      n: {value: 0.02}
+      θ: {value: 1.0}
+      Z: {value: 0.0}
+      α: {value: 0.0}
+      β: {value: 0.0}
+
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: convex_limited
+      mesh: {levels: 1}
+      step_control: {type: min_cfl, cfl: 0.25}
+      discretization: {outputs: 5}

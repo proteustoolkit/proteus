@@ -1028,11 +1028,15 @@ def shallow_water_boundary(split):
                                "a wall or an outflow holds on the boundary less the parts a state is stated on "
                                "(excluding), not on a part")
     if any(c.get("flags") is not None for c in treatment):
+        # SWFlow's treatment is one switch for the whole boundary (reflectingBCs): the treatment's tags and the tags a
+        # state is stated on (a region of tags, with no `part` of its own) between them cover every tag of the mesh
         tags = {int(v) for v in (region or {}).get("boundary_tags", {}).values()}
-        if any(not tags <= {int(f) for f in c["flags"]} for c in treatment if c.get("flags") is not None):
+        stated = {int(f) for c in states if c.get("flags") is not None and c.get("part") is None
+                  and c.get("where") is None for f in c["flags"]}
+        if any(not tags <= ({int(f) for f in c["flags"]} | stated) for c in treatment if c.get("flags") is not None):
             raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary: "
-                               "name every boundary tag of the mesh (%s) in each condition's region"
-                               % ", ".join(sorted(map(str, tags))))
+                               "name every boundary tag of the mesh (%s) in each condition's region, or state "
+                               "the rest" % ", ".join(sorted(map(str, tags))))
     stated = {c["part"] for c in states if c.get("part") is not None}
     for c in treatment:
         loose = [code for code in c.get("excluding") or [] if code not in stated]
