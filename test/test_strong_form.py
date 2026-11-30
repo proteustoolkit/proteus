@@ -192,6 +192,30 @@ def test_a_problem_runs_through_pro_run_and_reproduces(tmp_path, monkeypatch):
     assert os.path.exists(archive)
 
 
+def test_pro_run_prints_paths_in_the_working_directory_relative_to_it(tmp_path, monkeypatch, capsys):
+    """A notebook that works in a temporary directory sees ``out/poisson.ymf``, not the directory's full name."""
+    _symbolic()
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path / "work")
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        monkeypatch.setenv(var, "1")
+    u = Unknown("u")
+    problem = Problem("Poisson", Box((0, 1), (0, 1)), unknowns=[u])
+    problem.equation(-lap(u) == 2*pi**2*sin(pi*x)*sin(pi*y))
+    problem.dirichlet(u, 0.0, on=problem.boundary)
+    problem.exact(u, sin(pi*x)*sin(pi*y))
+    problem.discretization("P1", order=1, cells=[8])
+    problem.run("out", stem="poisson")
+    printed = capsys.readouterr().out
+    assert "%s: Poisson" % os.path.join("out", "poisson.ymf") in printed
+    assert "wrote %s:" % os.path.join("out", "poisson.archive.ymf") in printed
+    assert str(tmp_path) not in printed
+    from proteus.cli.ymfrun import shown
+    assert shown(os.path.join(os.getcwd(), "out", "poisson.ymf")) == os.path.join("out", "poisson.ymf")
+    outside = os.path.join(os.path.dirname(os.getcwd()), "elsewhere.ymf")
+    assert shown(outside) == outside                  # a path outside the working directory stays absolute
+
+
 # --- the nonlinear potential in ADRProblem, from plain data (no sympy) ----------------------------------------------
 
 
