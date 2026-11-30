@@ -15,7 +15,8 @@ role `porosity`, here a function of x inlined by the spec, so the hand-written k
    largest value and the share of entries that are bitwise equal; the faces, same comparison.
 4. Partition independence: each rank assembles its share of the elements with the generated functor; the sum over ranks agrees
    with the serial hand-written assembly.
-5. What the generator refuses: stabilizations and boundary kinds the template cannot take, and the spec's flow (three equations).
+5. What the generator refuses: stabilizations and boundary kinds the template cannot take, and what the ASGS template cannot take of a system
+   (the flow sub-problem itself is generated: vms_test.py).
 6. One run-time comparison: the element kernels on the fixture tiled to ~73 000 elements, minimum of 7 repeats.
 """
 import copy
@@ -44,6 +45,9 @@ ALPHA, SC_C, SC_UREF, SC_BETA, DROP = 2.5, 0.5, 1.0, 1.5, 0.0     # what dambrea
 GENERATED = ['vof_2d', 'ncls_2d', 'porous_vof_2d', 'porous_vof_3d', 'porous_ncls_2d', 'porous_ncls_3d', 'transport_2d',
              'transport_lagged_2d', 'transport_step_2d', 'reacdiff_2d', 'rdls_nosc_2d']
 GENERATED = ['vof_2d', 'ncls_2d', 'rdls_2d', 'mcorr_2d'] + GENERATED[2:6] + ['porous_mcorr_2d', 'porous_mcorr_3d', 'porous_rdls_3d'] + GENERATED[6:]
+# the flow sub-problem (ASGS, vms.h; vms_test.py checks it): as written, non-conservative inertia, proteus's viscosity law, unlagged
+GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'flow_alias_2d', 'flow_sc_alias_2d',
+              'flow_nc_3d', 'flow_proteus_3d', 'flow_unlagged_3d', 'flow_alias_3d', 'flow_sc_alias_3d']
 
 
 def say(*a):
@@ -517,11 +521,30 @@ def refusals():
         {'variable': 'χ', 'kind': 'weak', 'type': 'dirichlet'}), ['weak Dirichlet'])
     refused('strong Dirichlet on the whole boundary', lambda s: s['boundary_conditions'][0].pop('only'), ['whole boundary'])
     refused('an unknown field', lambda s: s.update(reads={}), ['the name v_0 is not'])
-    # the other sub-problems of the same spec, as they are
-    for n, words in {'flow': ['one equation, not 3']}.items():
-        p = subprocess.run([sys.executable, os.path.join(HERE, 'generator', 'generate.py'), os.devnull,
-                            os.path.join(INPUTS, '%s_2d.json' % n)], capture_output=True, text=True)
-        check('%s (the spec\'s own sub-problem) is refused, naming: %s' % (n, ', '.join(words)), p.returncode == 1 and all(w in p.stderr for w in words))
+    # the flow sub-problem of the same spec: generated (vms_test.py checks it); the system template's refusals edit a copy of it
+    flow = json.load(open(os.path.join(INPUTS, 'flow_nc_2d.json'), encoding='utf-8'))
+
+    def refused_flow(label, edit, words):
+        spec = copy.deepcopy(flow)
+        edit(spec)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'in.json')
+            json.dump(spec, open(path, 'w', encoding='utf-8'), ensure_ascii=False)
+            p = subprocess.run([sys.executable, os.path.join(HERE, 'generator', 'generate.py'), os.devnull, path],
+                               capture_output=True, text=True)
+        check('flow: %s is refused, naming: %s' % (label, ', '.join(words)), p.returncode == 1 and all(w in p.stderr for w in words))
+
+    refused_flow('SUPG on a system', lambda s: s['stabilization'].update(method='SUPG'), ['stabilization SUPG on a system'])
+    refused_flow('tau: element_size', lambda s: s['stabilization'].update(tau='element_size'), ['tau: element_size'])
+    refused_flow('shock capturing with beta', lambda s: s['stabilization']['shock_capturing'].update(beta=1.5), ['shock_capturing beta'])
+    refused_flow('shock capturing without a factor', lambda s: s['stabilization']['shock_capturing'].pop('factor'), ['without a factor'])
+    refused_flow('an inertia form it does not know', lambda s: s.update(inertia_form='skew_symmetric'), ['inertia form'])
+    refused_flow('a continuity row that is not div v', lambda s: s['adr']['equations'][2]['advection']['f'].reverse(),
+                 ['continuity row'])
+    refused_flow('a Hamiltonian in a momentum equation', lambda s: s['adr']['equations'][0].update(
+        hamiltonian={'H': 'v_0', 'dH': {'v_0': ['1', '0']}, 'depends_on': {'v_0': 'linear'}}), ['Hamiltonian in the equation of v_0'])
+    refused_flow('a time term that depends on another unknown', lambda s: s['adr']['equations'][0]['mass']['dm'].update(
+        {'v_1': '1'}), ['depends on v_1'])
 
 
 def main(argv):
