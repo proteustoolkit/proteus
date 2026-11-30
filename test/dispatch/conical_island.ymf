@@ -1,0 +1,50 @@
+# test/SWFlow/conical_island.py (case C, sw_model 1: the dispersive model) as a spec: Briggs's 1995 solitary wave of
+# height 0.181 d0 over a conical island in a 25 m x 30 m basin, on the deck's structured mesh (refinement 4: nnx = nny = 81,
+# 80 x 80 cells), for a second. The island is the deck's piecewise cone, min(htop, hcone - radius/scone) inside
+# radius <= rcone and 0 outside, written as max(0, min(htop, hcone - radius/scone)): the two are one function
+# (hcone - rcone/scone = 0, so the cone meets the floor at its foot). The boundary is the deck's: the normal discharge
+# on each pair of sides (x_mom = 0 on x = 0 and 25, y_mom = 0 on y = 0 and 30), nothing else (reflecting_BCs False);
+# the auxiliaries take the depth's and the discharge's states, and h w the wave's, as santos_step_dispersive.ymf.
+extends: dispersive_numerics.ymf
+
+model:
+  name: "Solitary wave on a conical island, 25 m × 30 m (conical_island case C, sw_model 1), structured 80 × 80"
+  physical_model: {provenance: human_specified}
+  strong_form:
+    domain: "Ω = [0, 25] × [0, 30],  t ∈ (0, 1]"
+    boundary_regions:
+      - {name: all, where: "∂Ω"}
+    boundary_conditions:
+      - {region: all, part: "x = 0 or x = 25", variable: q, type: dirichlet, component: x, value: 0.0}
+      - {region: all, part: "y = 0 or y = 30", variable: q, type: dirichlet, component: y, value: 0.0}
+    initial_conditions:
+      - {field: h, type: function, formula: "max(H − Z, 0)", units: m}
+      - {field: q, type: function, formula: "(max(H − Z, 0) c (H − d0)/H, 0)"}
+    coefficients:
+      g: {value: 9.81}
+      n: {value: 0.0}
+      θ: {value: 1.0}
+      Z: {formula: "max(0, min(0.625, 0.9 − sqrt((x − 12.96)² + (y − 13.8)²)/4))"}
+      α: {value: 0.0}
+      β: {value: 0.0}
+      d0: {value: 0.32}
+      A: {formula: "0.181 d0"}
+      xs: {value: 7.56023}
+      r: {formula: "sqrt(3 A/(4 d0² (d0 + A)))"}
+      c: {formula: "sqrt(g (d0 + A))"}
+      H: {formula: "d0 + A/cosh(r (x − xs))²"}
+
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: relaxed_convex_limited
+      mesh: {cells: {x: 80, y: 80}}
+      step_control: {type: min_cfl, cfl: 0.25}
+      discretization: {outputs: 5}
+      subproblems:
+        - name: gn
+          dispersion:
+            auxiliaries:
+              - {name: hη, role: relaxed_depth, units: m2}
+              - {name: hw, role: relaxed_divergence, units: m2/s, initial: "2 h² c d0 A r tanh(r (x − xs))/(H² cosh(r (x − xs))²)"}
+              - {name: hβ, role: relaxed_bed_flux, units: m2/s}

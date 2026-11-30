@@ -144,6 +144,13 @@ CASES = {
     "santos_step_dispersive": ("SWFlow", "santos_step.py", "--SWEs", "sw_model=1 final_time=0.5 dt_output=0.1",
                                "santos_step_dispersive.ymf",
                                "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
+    # the conical island (Briggs's case C) with the dispersive model: a bed that is a function of the radius, the discharge
+    # stated on both pairs of sides; and a well-balancing run, the depth and the discharge stated on x = 0, 30
+    "conical_island": ("SWFlow", "conical_island.py", "--SWEs", "sw_model=1 final_time=1.0 dt_output=0.2 refinement=4",
+                       "conical_island.ymf", "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
+    "wet_well_balancing": ("SWFlow", "wet_well_balancing.py", "--SWEs", "sw_model=1 final_time=1.0 dt_output=0.2 cfl=0.33",
+                           "wet_well_balancing.ymf", "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV",
+                           "h_t6"),                     # still water: the depth is what there is to compare
     # `excluding`: the outflow set holds on the boundary less the part x = 0 where the state is (a box_inflow.py deck:
     # obstacle_flow's boundary without the cylinder); the rest of the boundary is SWFlow's outflow
     "box_inflow_excluding": ("dispatch", "box_inflow.py", "--SWEs", "final_time=1.0 dt_output=0.2 he=4.0",
@@ -162,7 +169,13 @@ MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01}
 #: the cases whose spec and deck agree to rounding, not bitwise, and how closely (rtol, atol): ymf folds the spec's
 #: constants and simplifies it (a bed 0.1 (0.5 + atan(x/0.075)/pi) is evaluated as 0.1 atan(13.33 x)/pi + 0.05), so its
 #: values differ from the deck's expression in the last digit or two, which the solution carries
-TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13)}
+TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13), "conical_island": (1e-9, 1e-13)}
+
+
+#: datasets only the deck writes, by case: wet_well_balancing passes SWFlowProblem its exact solution (still water, six
+#: fields) and the archive holds it beside the numerical one at each output time (`*_analytical_t*`); no spec word
+#: carries an exact solution into a run yet (ymf's `solution_paths.analytical` is read by nothing in proteus)
+DECK_ONLY = {"wet_well_balancing": "_analytical_t"}
 
 
 def _params():
@@ -219,6 +232,16 @@ def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
     (archive,) = [f for f in os.listdir(str(spec)) if f.endswith(".h5")]
     expected = _arrays(deck / (script[:-3] + ".h5"), script[:-3])
     found = _arrays(spec / archive, archive[:-3])
+    if case in DECK_ONLY:
+        extra = [key for key in expected if DECK_ONLY[case] in key]
+        assert extra and not [key for key in found if DECK_ONLY[case] in key]
+        expected = {key: value for key, value in expected.items() if key not in extra}
+        # and the mesh records, which list each output's attributes: less the deck-only ones (a block `- name: h_analytical`
+        # and its indented lines)
+        import re
+        for key, value in expected.items():
+            if key.startswith("Mesh_Spatial_Domain_"):
+                expected[key] = numpy.array([re.sub(rb"- name: \w+_analytical\n(?:  .*\n)+", b"", v) for v in value])
     assert sorted(found) == sorted(expected)
     assert float(numpy.abs(found[moving]).max()) > MOVED.get(case, 0.1)          # the water moved
     if case.endswith("_gauges"):
