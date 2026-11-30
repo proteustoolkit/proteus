@@ -134,6 +134,33 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         cebqe['plasticStrain_last'][:]=0.0
     def initializeMesh(self,mesh):
         self.mesh = mesh
+    #: the constitutive history at the quadrature points of the elements and of the exterior faces: the strain and plastic strain
+    #: of the last step (what the next load step starts from) and the plastic strain the kernel last wrote, which is the
+    #: history itself and which a rebuilt state starts at zero; strain0 is the elastic gravity step's strain
+    _state_quadrature = ("strain0", "strain_last", "plasticStrain", "plasticStrain_last")
+
+    def state(self):
+        """The load-stepping history (measured, test/solid_mechanics/test_hotstart_solid.py) and, read from the code and
+        not measured (no strength-reduction deck is small enough to run), the strength reduction's: the factor SRF, the
+        gravity-step counter and the strength parameters it scaled in place."""
+        if not hasattr(self, "cq") or not hasattr(self, "cebqe"):
+            return None
+        st = {"SRF": float(self.SRF), "gravityStep": int(self.gravityStep),
+              "lastStepWasGravityStep": bool(self.lastStepWasGravityStep),
+              "materialProperties": self.materialProperties.copy()}
+        for name in self._state_quadrature:
+            st["q_" + name] = self.cq[name].copy()
+            st["ebqe_" + name] = self.cebqe[name].copy()
+        return st
+
+    def set_state(self, state):
+        self.SRF = state["SRF"]
+        self.gravityStep = state["gravityStep"]
+        self.lastStepWasGravityStep = state["lastStepWasGravityStep"]
+        self.materialProperties[...] = state["materialProperties"]
+        for name in self._state_quadrature:
+            self.cq[name][:] = state["q_" + name]
+            self.cebqe[name][:] = state["ebqe_" + name]
     def postStep(self,t,firstStep=False):
         if self.loadStepping:
             self.cq['strain_last'][:] = self.cq['strain']
