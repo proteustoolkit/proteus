@@ -26,7 +26,7 @@ BAREOPEN = BARE + ",right=none,top=none"
 MIXED = "left=strong,bottom=weak,right=none,top=none"
 SWAPPED = "left=weak,bottom=strong,right=none,top=none"
 STRONG = "left=strong,bottom=strong,right=none,top=none"
-MODELS = ["vof"]
+MODELS = ["vof", "ncls"]
 
 
 def _rate(a, b):
