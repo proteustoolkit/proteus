@@ -51,6 +51,9 @@ DECKS = {
     # 2D bed (C14 note 3.5 row k): the sediment model reads the fluid's star velocity as the last preStep left it
     "bed_sediment": ('DIR=RANS3PSed/bed_sediment SO="tank_so.py" OPTS="duration=0.06 dtout=0.01 refinement=10" STEPEXACT=1',
                      "0.021,0.051"),
+    # the monitor-function mesh motion (C14 note 3.5 row p): five fixed steps of test/MoveMeshMonitor, each displacing the mesh
+    "movemesh_monitor": ('DIR=MoveMeshMonitor SO="movemesh_monitor_steps_so.py -O petsc.options.asm" OPTS="" STEPEXACT=1',
+                         "0.002,0.004"),
     "cylinder_sbm": ('DIR=cylinder2D/sbm_method SO="cylinder_so.py" OPTS="T=0.03 onlySaveFinalSolution=False" STEPEXACT=1',
                      "0.015,0.02", "cylinder2D/ibm_method"),
 }
