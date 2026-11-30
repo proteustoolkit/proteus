@@ -10089,14 +10089,40 @@ class HdivOnCube(LocalFunctionSpace):
         nd = self.referenceElement.dim
         return self.space.tabulate(numpy.asarray(points,dtype='d').reshape(len(points),-1)[:,:nd])
 
+def cubeFaceCentreGeometry(X,elementNodes,nd,space):
+    """
+    For the general (multilinear) quadrilaterals and hexahedra x(xi) = sum_v N_v(xi) P_v: the area-weighted outward
+    normal N_f = |det J| J^{-T} Nhat_f (nE,2nd,nd) and the point x(xi_f) (nE,2nd,3) at the centre xi_f of every
+    face. Raises ValueError for an element whose Jacobian determinant is not of one sign at its corners (an
+    inverted or non-convex element: the Piola map with |det J| would not preserve the flux).
+    """
+    from . import CubeSpaces,HdivSpaces
+    en = numpy.asarray(elementNodes)
+    X = numpy.asarray(X)
+    nE = en.shape[0]
+    if nE == 0:
+        return numpy.zeros((0,2*nd,nd)),numpy.zeros((0,2*nd,3))
+    P = X[en]
+    corners = 2.0*numpy.array(CubeSpaces.CORNERS[nd],dtype='d')-1.0
+    _,Jc = HdivSpaces.cube_map(P,corners)
+    det = numpy.linalg.det(Jc)
+    if not ((det > 0).all(axis=1) | (det < 0).all(axis=1)).all():
+        raise ValueError("H(div) on cubes: an element has a Jacobian determinant of both signs (inverted or non-convex)")
+    x,J = HdivSpaces.cube_map(P,space.dof_points)
+    N = HdivSpaces.cube_area_normals(J)                         #(nE,2nd faces (the point),2nd,nd): face f of the point of face f
+    idx = numpy.arange(2*nd)
+    return N[:,idx,idx,:],x
+
 class CubeFaceDOFMap(FaceDOFMap):
     """
     DOF map of RT0 on quadrilateral and hexahedral meshes (:class:`HdivOnCube`): one dof per face, the flux
     through it along the face's *global* normal. Same rules and numbering as :class:`FaceDOFMap`; the sign
     of a face for an element compares the global normal (the face's vertices sorted by global number: the edge
     turned clockwise in 2D, the cross product of the two edges from the smallest vertex in 3D) with the
-    element's outward normal. The elements must be parallelograms / parallelepipeds.
+    element's outward normal. The elements must be parallelograms / parallelepipeds (``multilinear = True``, see
+    :class:`MultilinearCubeFaceDOFMap`: general multilinear elements, the normal taken at the face centre).
     """
+    multilinear = False
     def updateAfterParallelPartitioning(self,globalMesh):
         from . import HdivSpaces
         I = cmeshTools.INDEX_DTYPE
@@ -10111,8 +10137,12 @@ class CubeFaceDOFMap(FaceDOFMap):
         nFaceVertices = 2 if nd == 2 else 4
         faceDOF,cellDOF = self._layout(globalMesh,1,0)
         faceNodes = numpy.asarray(mesh.elementBoundaryNodesArray).reshape(nF,-1)[:,:nFaceVertices]
-        J,centre = cubeElementJacobians(X,elementNodes,nd) if nE > 0 else (numpy.zeros((0,nd,nd)),numpy.zeros((0,3)))
-        outwardNormals = HdivSpaces.cube_area_normals(J) if nE > 0 else numpy.zeros((0,2*nd,nd))
+        if self.multilinear:
+            #general quadrilaterals / hexahedra: the area normal and the point of a face at the face centre (xi_c)
+            outwardNormals,centrePoints = cubeFaceCentreGeometry(X,elementNodes,nd,space)
+        else:
+            J,centre = cubeElementJacobians(X,elementNodes,nd) if nE > 0 else (numpy.zeros((0,nd,nd)),numpy.zeros((0,3)))
+            outwardNormals = HdivSpaces.cube_area_normals(J) if nE > 0 else numpy.zeros((0,2*nd,nd))
         nFacesPerElement = 2*nd
         self.l2g = numpy.zeros((nE,space.dim),I)
         self.sign = numpy.ones((nE,space.dim),'d')
@@ -10148,7 +10178,10 @@ class CubeFaceDOFMap(FaceDOFMap):
             self.elementDofFaceCentroids[:,f,:] = X[local].mean(axis=1)
         #dof points: the face centres (images of the reference centres under x = c + J xi)
         self.elementDofPoints = numpy.zeros((nE,space.dim,3),'d')
-        self.elementDofPoints[:,:,:nd] = centre[:,None,:nd] + numpy.einsum('eIi,fi->efI',J,space.dof_points)
+        if self.multilinear:
+            self.elementDofPoints[:,:,:] = centrePoints
+        else:
+            self.elementDofPoints[:,:,:nd] = centre[:,None,:nd] + numpy.einsum('eIi,fi->efI',J,space.dof_points)
         self.elementOutwardNormals = outwardNormals
         self.dofPoints = numpy.zeros((self.nDOF,3),'d')
         self.dofPoints[self.l2g] = self.elementDofPoints
@@ -10162,6 +10195,11 @@ class CubeFaceDOFMap(FaceDOFMap):
             raise RuntimeError("CubeFaceDOFMap: elements disagree on the point of a shared dof or on a face normal by %g" % (self.conformityDefect,))
         self.max_dof_neighbors = 2*nFacesPerElement-1
         assert self.nDOF == 0 or self.l2g.max() < self.nDOF
+
+class MultilinearCubeFaceDOFMap(CubeFaceDOFMap):
+    """:class:`CubeFaceDOFMap` for general quadrilaterals and hexahedra (multilinear maps x(xi)): the outward normal
+    of a face used for the sign and for ``elementOutwardNormals`` is the area normal at the face centre."""
+    multilinear = True
 
 class Hdiv_AffineOnCube(Hdiv_AffineOnSimplex):
     """
@@ -10185,8 +10223,90 @@ class Hdiv_AffineOnCube(Hdiv_AffineOnSimplex):
                                                          LinearOnCubeWithNodalBasis(nd)),
                                               CubeFaceDOFMap(mesh,localFunctionSpace,nd))
     def elementJacobians(self):
-        """J (nE,nd,nd), J[eN,I,i] = d x_I / d xi_i with xi in [-1,1]^nd."""
+        """J (nE,nd,nd), J[eN,I,i] = d x_I / d xi_i with xi in [-1,1]^nd (parallelograms / parallelepipeds)."""
         return cubeElementJacobians(self.mesh.nodeArray,self.mesh.elementNodesArray,self.nSpace_global)[0]
+    def _vertexCoordinates(self):
+        return numpy.asarray(self.mesh.nodeArray)[numpy.asarray(self.mesh.elementNodesArray)]
+    def mapAt(self,xiArray):
+        """x (nE,nQ,3) and J (nE,nQ,nd,nd) of the element maps at the reference points xiArray (nQ,>=nd) of [-1,1]^nd
+        (J is constant on a parallelogram / parallelepiped, varies over a general quadrilateral / hexahedron)."""
+        from . import HdivSpaces
+        nd = self.nSpace_global
+        return HdivSpaces.cube_map(self._vertexCoordinates(),numpy.asarray(xiArray,dtype='d').reshape(len(xiArray),-1)[:,:nd])
+    def getVectorBasisValues(self,xiArray):
+        """Physical basis values (nE,nQ,dim,nd) at reference points xiArray (nQ,>=nd): J(xi) phihat(xi) / |det J(xi)|
+        (contravariant Piola map, J evaluated at the point) times the sign of the face."""
+        lfs = self.referenceFiniteElement.localFunctionSpace
+        _,J = self.mapAt(xiArray)
+        det = numpy.abs(numpy.linalg.det(J))
+        ref = lfs.tabulate(xiArray).values                              #(nQ,dim,nd)
+        values = numpy.einsum('eqIi,qni->eqnI',J,ref)/det[:,:,None,None]
+        return values*self.dofMap.sign[:,None,:,None]
+    def getBasisDivergences(self,xiArray=None):
+        """Divergence of every basis function: (nE,dim) on parallelograms / parallelepipeds (constant), or
+        (nE,nQ,dim) at reference points xiArray: div phihat / |det J(xi)| times the sign of the face."""
+        lfs = self.referenceFiniteElement.localFunctionSpace
+        sign = self.dofMap.sign
+        if xiArray is None:
+            if self.dofMap.multilinear:
+                raise ValueError("the divergence is not constant on a general quadrilateral / hexahedron: pass reference points")
+            detJ = numpy.abs(numpy.linalg.det(self.elementJacobians()))
+            return sign*lfs.space.divergence[None,:]/detJ[:,None]
+        _,J = self.mapAt(xiArray)
+        det = numpy.abs(numpy.linalg.det(J))
+        return sign[:,None,:]*lfs.tabulate(xiArray).grads[None,:,:]/det[:,:,None]
+    def interpolate(self,f,elements=None,returnDefect=False):
+        """
+        The dofs of the interpolant of the vector field f(x), x (..,3) -> (..,nd): the flux of f through every face
+        along the face's global normal, by a Gauss rule (3 points per direction) on the face with the area normal
+        |det J| J^{-T} nhat at each point, so that the interpolant commutes with the divergence (the flux through
+        the boundary of an element equals the integral of the divergence of the interpolant). ``f`` is called with
+        the face points (nE,2nd,nq,3) of every element. Exact on the space for affine elements; on a general
+        quadrilateral/hexahedron the fluxes of a field of the space are reproduced as well, as its normal component is
+        constant on a face with respect to the reference measure.
+        """
+        from . import HdivSpaces
+        dm = self.dofMap
+        space = self.referenceFiniteElement.localFunctionSpace.space
+        nd = self.nSpace_global
+        P = self._vertexCoordinates()
+        pts,nrm,wts = [],[],[]
+        for fc in range(space.dim):
+            xi,w = space.face_rule(fc)
+            x,J = HdivSpaces.cube_map(P,xi)
+            N = HdivSpaces.cube_area_normals(J)[:,:,fc,:]               #(nE,nq,nd) at the face points
+            pts.append(x); nrm.append(N); wts.append(w)
+        fv = numpy.asarray(f(numpy.stack(pts,axis=1)),dtype='d')[...,:nd]    #(nE,2nd,nq,nd)
+        local = numpy.stack([numpy.einsum('q,eqd,eqd->e',wts[fc],fv[:,fc],nrm[fc]) for fc in range(space.dim)],axis=1)
+        local = dm.sign*local
+        dof,defect,known = self._gatherDOFs(local,elements)
+        return (dof,defect,known) if returnDefect else dof
+
+class Hdiv_MultilinearOnCube(Hdiv_AffineOnCube):
+    """
+    RT0 on general quadrilateral and hexahedral meshes (multilinear maps x(xi), the elements need not be parallelograms
+    or parallelepipeds; a Jacobian determinant of both signs inside an element is refused): the basis is the
+    contravariant Piola image ``J(xi) phihat(xi) / |det J(xi)|`` of the reference RT0 functions with the Jacobian
+    evaluated at the point, so the flux through each face is the dof whatever the element, the divergence is
+    ``div phihat / |det J(xi)|`` (not constant), and the normal component is continuous across faces. The dof map
+    is :class:`MultilinearCubeFaceDOFMap`. Same interface as :class:`Hdiv_AffineOnCube`; ``elementJacobians`` is
+    not defined (use :meth:`mapAt`).
+    """
+    def __new__(cls,mesh=None,nd=3,family='rt0'):
+        return super(Hdiv_AffineOnSimplex,cls).__new__(cls)
+    def __init__(self,mesh,nd=3,family='rt0'):
+        self.family = family
+        localFunctionSpace = HdivOnCube(nd,family)
+        self.order = localFunctionSpace.order
+        ParametricFiniteElementSpace.__init__(self,
+                                              ReferenceFiniteElement(localFunctionSpace,
+                                                                     HdivInterpolationConditions(localFunctionSpace)),
+                                              AffineMaps(mesh,
+                                                         localFunctionSpace.referenceElement,
+                                                         LinearOnCubeWithNodalBasis(nd)),
+                                              MultilinearCubeFaceDOFMap(mesh,localFunctionSpace,nd))
+    def elementJacobians(self):
+        raise ValueError("the Jacobian of a general quadrilateral / hexahedron varies over the element: use mapAt(xi)")
 
 #-- the space interface table (C0 round 12): see ParametricFiniteElementSpace ---------------------------------
 def _declareSpaceInterface():
@@ -10212,10 +10332,11 @@ def _declareSpaceInterface():
         C0_AffineP1P0BubbleOnSimplexWithNodalBasis: ('C0','p1p0-bubble',1),
         Hdiv_AffineOnSimplex: ('Hdiv',None,None),
         Hdiv_AffineOnCube: ('Hdiv','rt0',0),
+        Hdiv_MultilinearOnCube: ('Hdiv','rt0',0),
     }
     cubes = (C0_LinearOnCubeWithNodalBasis,C0_AffineLinearOnCubeWithNodalBasis,C0_LagrangeOnCubeWithNodalBasis,
              C0_AffineLagrangeOnCubeWithNodalBasis,C0_BernsteinOnCube,C0_AffineBernsteinOnCube,C0_AffinePolynomialOnCube,
-             Hdiv_AffineOnCube)
+             Hdiv_AffineOnCube,Hdiv_MultilinearOnCube)
     for cls in cubes:
         cls.cell = 'cube'
     for cls,(continuity,family,order) in table.items():

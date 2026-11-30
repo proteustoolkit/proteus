@@ -481,6 +481,23 @@ class HdivCubeSpace(object):
             vals[:, f, axis] = s * (1.0 + s * x[:, axis]) / 2.0 / 2.0 ** (d - 1)
         return Tabulation(vals, np.tile(self.divergence, (x.shape[0], 1)), None)
 
+    def face_rule(self, f, n=3):
+        """Gauss-Legendre rule (tensor, n points per direction) on the reference face f: reference points (nq, d) of
+        the face and weights (nq,) summing to 1 (the face mean)."""
+        axis, side = self._plane[f]
+        g, w = np.polynomial.legendre.leggauss(n)
+        if self.d == 2:
+            t, wt = g[:, None], w
+        else:
+            t = np.array(list(itertools.product(g, repeat=2)))
+            wt = np.array([a * b for a, b in itertools.product(w, repeat=2)])
+        others = [a for a in range(self.d) if a != axis]
+        pts = np.zeros((t.shape[0], self.d))
+        pts[:, axis] = 1.0 if side == 1 else -1.0
+        for k, a in enumerate(others):
+            pts[:, a] = t[:, k]
+        return pts, wt / wt.sum()
+
     def dofs_from_values(self, values, area_normal=None, interior=None):
         """sigma_f(v) = N_f . v(centre of f) from the values (.., 2d, d) at the dof points and the area-weighted
         outward normals (.., 2d, d) (the reference ones by default)."""
@@ -492,6 +509,26 @@ class HdivCubeSpace(object):
         J = np.asarray(J, dtype=float)
         det = np.abs(np.linalg.det(J))
         return np.einsum("...Ii,qni->...qnI", J, reference_values) / det[..., None, None, None]
+
+
+def cube_map(P, xi):
+    """The multilinear map x(xi) of the elements with vertex coordinates P (nE, 2^d, c>=d) (the order of
+    ``CubeSpaces.CORNERS``) at reference points xi (nQ, d) of [-1,1]^d: x (nE, nQ, c) and the Jacobians
+    J (nE, nQ, d, d), J[e,q,I,i] = d x_I / d xi_i (only the first d coordinates)."""
+    from .CubeSpaces import CORNERS
+    P = np.asarray(P, dtype=float)
+    xi = np.asarray(xi, dtype=float)
+    d = xi.shape[1]
+    sign = 2.0 * np.array(CORNERS[d], dtype=float) - 1.0                       # (2^d, d)
+    line = 0.5 * (1.0 + sign[None, :, :] * xi[:, None, :])                     # (nQ, 2^d, d)
+    N = np.prod(line, axis=2)                                                  # (nQ, 2^d)
+    dN = np.zeros((xi.shape[0], sign.shape[0], d))
+    for i in range(d):
+        others = np.prod(np.delete(line, i, axis=2), axis=2) if d > 1 else np.ones_like(N)
+        dN[:, :, i] = 0.5 * sign[None, :, i] * others
+    x = np.einsum("qv,evc->eqc", N, P)
+    J = np.einsum("qvi,evI->eqIi", dN, P[:, :, :d])
+    return x, J
 
 
 def cube_area_normals(J):
