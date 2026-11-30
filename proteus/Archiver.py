@@ -2817,6 +2817,68 @@ class XdmfWriter(object):
             #adapter (phi_s is a vertex field, not a DOF vector of this space)
             ar.write_field(self.arGrid, u.name, u.dof, tCount)
 
+    def writeMeshXdmf_C0PkSubcells(self,ar,mesh,dofMap,archiveName,subcells,topology,
+                                   t=0.0,init=False,meshChanged=False,arGrid=None,tCount=0):
+        """
+        Write the grid the fields of an any-order C0 space (``FemTools.C0_AffinePolynomialOnSimplex`` / ``OnCube``)
+        are attached to: every element split into order**nd linear (multilinear on cubes) sub-cells whose
+        vertices are the dof points (``dofMap.lagrangeNodesArray``), so a field is stored as its complete dof
+        vector (hot start reads it back exactly) and viewed as the piecewise-linear interpolant of the dof
+        values. For Lagrange spaces those are the nodal values; for Bernstein spaces the picture is the control
+        net (within O(h^2) of the function, inside its bounds).
+
+        ``archiveName`` is the space's name in the grid and dataset names (``c0p<p>_<family>_<nodes>``,
+        ``c0q<p>_<nodes>``), ``subcells`` the sub-cells as local dof indices (n, vertices per cell) and
+        ``topology`` their Xdmf type. The arrays are written when the mesh changed (``mesh_step``).
+        """
+        mesh.writeMeshXdmf(ar,"Spatial_Domain",t,init,meshChanged,tCount=tCount)
+        spaceSuffix = "_"+archiveName
+        gridName = self.setGridCollectionAndGridElements(init,ar,arGrid,t,spaceSuffix)
+        if self._needsGrid(t):
+            #the space's mesh arrays: written when the mesh changed, else the step they were written at
+            meshStep, writeMesh = ar.mesh_step('mesh'+spaceSuffix, tCount, mesh, init or meshChanged)
+            nSub = subcells.shape[0]
+            if ar.global_sync:
+                n_elements       = mesh.globalMesh.nElements_global*nSub
+                nodes_dims       = [dofMap.nDOF_all_processes,3]
+                elements_dataset = 'elements'+spaceSuffix+str(meshStep)
+                nodes_dataset    = 'nodes'+spaceSuffix+str(meshStep)
+            else:
+                n_elements       = mesh.nElements_global*nSub
+                nodes_dims       = [dofMap.nDOF,3]
+                elements_dataset = 'elements'+str(ar.rank)+spaceSuffix+str(meshStep)
+                nodes_dataset    = 'nodes'+str(ar.rank)+spaceSuffix+str(meshStep)
+            elements_dims = [n_elements,subcells.shape[1]]
+            elements_stem = 'elements'+spaceSuffix+str(meshStep)
+            nodes_stem    = 'nodes'+spaceSuffix+str(meshStep)
+            self.arGrid = ar.write_grid(self.arGridCollection,gridName,t,tCount)
+            ar.write_topology(self.arGrid,topology,n_elements,
+                              elements_dims,elements_dataset,elements_stem,
+                              dtype=(dofMap.subdomain2global if ar.global_sync else dofMap.l2g))
+            ar.write_geometry(self.arGrid,nodes_dims,nodes_dataset,nodes_stem,
+                              dtype=dofMap.lagrangeNodesArray)
+            def subElements(nElements):
+                return dofMap.l2g[:nElements][:,subcells].reshape(-1,subcells.shape[1])
+            if not ar.writesDatasets:
+                assert not ar.global_sync, "global_sync is not implemented for text heavy data"
+                if writeMesh:
+                    numpy.savetxt(ar.textDataDir+"/"+elements_stem+".txt",subElements(mesh.nElements_global),fmt='%d')
+                    numpy.savetxt(ar.textDataDir+"/"+nodes_stem+".txt",dofMap.lagrangeNodesArray)
+                return self.arGrid
+            if writeMesh:
+                if ar.global_sync:
+                    owned = dofMap.dof_offsets_subdomain_owned
+                    ar.create_dataset_sync(elements_dataset,
+                                           offsets = nSub*numpy.asarray(mesh.globalMesh.elementOffsets_subdomain_owned),
+                                           data = dofMap.subdomain2global[subElements(mesh.nElements_owned)])
+                    ar.create_dataset_sync(nodes_dataset,
+                                           offsets = owned,
+                                           data = dofMap.lagrangeNodesArray[:owned[ar.rank+1]-owned[ar.rank]])
+                else:
+                    ar.create_dataset_async(elements_dataset,data = subElements(mesh.nElements_global))
+                    ar.create_dataset_async(nodes_dataset,data = dofMap.lagrangeNodesArray)
+        return self.arGrid
+
     def writeVectorFunctionXdmf_P1Bubble(self,ar,uList,components,vectorName,spaceSuffix,tCount=0,init=True):
         mesh = uList[components[0]].femSpace.mesh
         if ar.global_sync:
