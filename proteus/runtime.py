@@ -10,7 +10,9 @@ import time. This module holds the same things without a parser, so that
 * :func:`init`, which starts MPI and PETSc with that command line;
 * :func:`start`, :func:`init` once, with the log open, for a library caller.
 * :func:`abort_on_uncaught_exception`, which makes an exception that one
-  rank raises and nothing catches end the whole MPI job.
+  rank raises and nothing catches end the whole MPI job;
+* :func:`abort_job`, the one way the Python side of Proteus ends an MPI job
+  on purpose: it drains the ranks' output first (:func:`drain_before_abort`).
 
 Nothing here imports PETSc at module level, so importing it never starts
 PETSc: options that PETSc reads only at start-up (``-log_view``,
@@ -21,7 +23,7 @@ import math
 import sys
 from dataclasses import dataclass
 
-__all__ = ["RunOptions", "petsc_argv", "init", "start", "abort_on_uncaught_exception", "drain_before_abort"]
+__all__ = ["RunOptions", "petsc_argv", "init", "start", "abort_on_uncaught_exception", "drain_before_abort", "abort_job"]
 
 
 @dataclass
@@ -179,6 +181,21 @@ def drain_before_abort(seconds=None):
     time.sleep(ABORT_DRAIN_SECONDS if seconds is None else seconds)
 
 
+def abort_job(comm, code=1):
+    """End the whole MPI job on purpose, after the output has been delivered.
+
+    ``comm`` is an mpi4py communicator (``Comm.get().comm.tompi4py()``,
+    ``MPI.COMM_WORLD``). Calls :func:`drain_before_abort`, then ``comm.Abort(code)``.
+    Every ``Abort`` in the Python code goes through here: a message printed
+    to a pipe sits in the rank's buffer and the launcher can exit before it has
+    forwarded what was written, so an abort straight after a ``print`` lost
+    the message that said why. The code defaults to 1, not mpi4py's 0: a run
+    that failed must not report success.
+    """
+    drain_before_abort()
+    comm.Abort(code)
+
+
 def abort_on_uncaught_exception(program):
     """Make an exception that no code catches end the whole MPI job, not one rank.
 
@@ -219,7 +236,6 @@ def abort_on_uncaught_exception(program):
         except Exception:
             pass
         if size > 1:
-            drain_before_abort()
-            comm.comm.tompi4py().Abort(1)
+            abort_job(comm.comm.tompi4py(), 1)
     sys.excepthook = hook
     return hook

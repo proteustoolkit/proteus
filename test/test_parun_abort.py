@@ -235,3 +235,36 @@ def test_start_installs_the_hook_only_when_asked(monkeypatch):
     assert sys.excepthook is before
     runtime.start(log=None, abort_program="script")
     assert sys.excepthook is not before
+
+
+def test_abort_job_drains_then_aborts_with_a_failing_code_by_default(monkeypatch):
+    """Every Abort in the Python code is runtime.abort_job: drain first, and a code that says the run failed
+    (mpi4py's own default is 0)."""
+    from proteus import runtime
+    order = []
+    monkeypatch.setattr(runtime, "drain_before_abort", lambda *a: order.append("drain"))
+    comm = _FakeComm(0, 2)
+    comm.Abort = lambda code: order.append(("abort", code))
+    runtime.abort_job(comm)
+    runtime.abort_job(comm, 2)
+    assert order == ["drain", ("abort", 1), "drain", ("abort", 2)]
+
+
+@pytest.mark.skipif(_mpiexec() is None, reason="needs mpiexec")
+@pytest.mark.parametrize("driver", sorted(DRIVERS))
+def test_an_unusable_data_dir_says_why_and_ends_every_rank_with_a_failure(tmp_path, driver):
+    """The data dir cannot be created (its parent is a file): rank 0 prints why, then the job aborts. The message
+    was print()ed to a pipe and lost in the buffer, and parun's abort exited with mpi4py's default code 0."""
+    blocker = tmp_path / "blocker"
+    blocker.write_text("a file, not a directory")
+    for name in ("adr.py", "ladr_2d_p.py", "ladr_2d_n.py"):
+        shutil.copy(os.path.join(HERE, "ci", name), str(tmp_path))
+    flag = "-D" if driver == "parun" else "--data-dir"
+    cmd = [_mpiexec(), "-n", "2"] + DRIVERS[driver] + ["ladr_2d_p.py", "ladr_2d_n.py", flag, str(blocker / "out")]
+    try:
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT, env=_env(), cwd=str(tmp_path))
+    except subprocess.TimeoutExpired:
+        pytest.fail("%s did not exit within %d s" % (driver, TIMEOUT))
+    report = out.stdout[-3000:] + out.stderr[-3000:]
+    assert out.returncode != 0, report
+    assert "blocker" in out.stdout + out.stderr, report

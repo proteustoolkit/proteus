@@ -370,7 +370,7 @@ def run(args):
     error = _data_dir(comm, args.data_dir)
     if error:
         print("pro run: " + error, file=sys.stderr)
-        comm.comm.tompi4py().Abort(2)
+        runtime.abort_job(comm.comm.tompi4py(), 2)
     Profiling.procID = comm.rank()
     Profiling.logAllProcesses = args.log_all_processes
     if args.verbose:
