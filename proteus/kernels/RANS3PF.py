@@ -969,7 +969,9 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     #: not the state the archived step ended with.
     _state_model_arrays = ("entropyResidualPerNode", "u_dof_old", "v_dof_old", "w_dof_old",
                            "u_dof_old_old", "v_dof_old_old", "w_dof_old_old")
-    _state_q_arrays = (('velocity', 0), ('velocityOld', 0))
+    #: ('velocityStar', 0) is computed by preStep for this model's own step, but RANS3PSed, which steps before it, reads
+    #: it as q_velocityStar_fluid at the start of the next step: it is the value the last preStep left
+    _state_q_arrays = (('velocity', 0), ('velocityOld', 0), ('velocityStar', 0))
 
     def state(self):
         m = getattr(self, "model", None)
@@ -993,7 +995,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             if name in state and hasattr(m, name):
                 getattr(m, name)[:] = state[name]
         for key in self._state_q_arrays:
-            m.q[key][:] = state["q_%s_%d" % key]
+            if "q_%s_%d" % key in state:  # an archive from before velocityStar was carried has two of the three
+                m.q[key][:] = state["q_%s_%d" % key]
         if "coef_ebqe_velocity_last" in state:
             self.ebqe_velocity_last[:] = state["coef_ebqe_velocity_last"]
 

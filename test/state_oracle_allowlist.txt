@@ -37,3 +37,12 @@ cylinder_sbm | pressureInitial.* | derived | - | the spin-up model of the pressu
 cylinder_sbm | rans3p.stabilization.nSteps | dead | 3.4 SG sweep | counter of RANS3PF.SubgridError's lag machine, which the kernel never reads (it takes velocityStar)
 cylinder_sbm | rans3p.coefficients.q_grad_vos | dead | - | attach-time copy of the pressure model's grad(u) (zero in a cold run, the restored solution's in a hot one) for the gradient of a solid fraction the deck does not have (vos = 0); dofs bitwise
 cylinder_sbm | rans3p.coefficients.*velocity_solid | dead | - | PresInc.postStep accumulates the velocity correction into the solid velocity of the sediment closure; without a sediment model nothing reads it (dofs bitwise one interval on)
+bed_sediment | pressureInitial.* | derived | - | the spin-up model of the pressure projection: solved once before the first step, nothing reads its times or work arrays afterwards
+bed_sediment | redist_p.shockCapturing.nSteps | derived | - | counter of a lag that is a no-op for RDLS
+bed_sediment | redist_p.timeIntegration.t | derived | - | RDLS's pseudo time (PsiTC) restarts at the restart time; only its differences are used
+bed_sediment | redist_p.timeIntegration.tLast | derived | - | same
+bed_sediment | *.stabilization.nSteps | dead | 3.4 SG sweep | counter of the RANS3PF/RANS3PSed SubgridError lag machine, which the kernels never read (they take velocityStar)
+bed_sediment | vos_p.coefficients.u_old_dof | dead | - | attach-time copy of the VOS dofs that no kernel or Python reads
+bed_sediment | vos_p.coefficients.qebqe_vos | dead | - | attach-time copy of the exterior-face values that nothing reads
+bed_sediment | vos_p.levelModel.nzval | noise | - | uninitialised memory (1e-312)
+bed_sediment | pressure.numericalFlux.ebqe* | dead | - | the numerical flux's own copy of the pressure model's last exterior u (Pres' ebqe u_last, which postStep reads, is restored); the dofs of every model are bitwise three intervals on

@@ -112,6 +112,22 @@ def install_state_dump(ns):
             if abs(controller.t_system_last - t) <= 1.0e-9 * max(1.0, abs(t)):
                 pending.remove((k, t))
                 from proteus import Comm
+                if os.environ.get("TRANSPLANT") and k == 0:
+                    # TRANSPLANT=<full_0 dump> TRANSPLANTPATHS=<fnmatch patterns, comma separated; ! excludes>: write the
+                    # uninterrupted run's values over the hot start's at the restore, to find which owner a difference
+                    # comes from (the hand method of C17 round 1, as a switch)
+                    import fnmatch, snapshot
+                    saved = state_oracle.load(os.environ["TRANSPLANT"] % Comm.get().rank())
+                    pats = os.environ["TRANSPLANTPATHS"].split(",")
+                    yes = [q for q in pats if not q.startswith("!")]
+                    no = [q[1:] for q in pats if q.startswith("!")]
+                    for path, (_, setter) in snapshot.collect(ns).items():
+                        if path in saved and any(fnmatch.fnmatchcase(path, q) for q in yes) \
+                                and not any(fnmatch.fnmatchcase(path, q) for q in no):
+                            try:
+                                setter(saved[path])
+                            except Exception:
+                                pass
                 state_oracle.dump(ns, "%s_%d_p%d.pkl" % (os.environ["STATEDUMP"], k, Comm.get().rank()))
         return original(tExact)
     controller.stepExact_system = stepExact_system

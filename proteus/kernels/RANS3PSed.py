@@ -704,6 +704,39 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     def evaluate(self, t, c):
         pass
 
+    #: what preStep and postStep leave on the level model for the next step (the RANS3PF.Coefficients pattern): dt, the
+    #: first-step flag and the switch of the friction viscosity's lag (LAG_MU_FR, 0 until the first step is taken), the velocity
+    #: at the quadrature points before and after the last step (the extrapolated star velocity reads both) and the friction
+    #: viscosity of the last step; and on the coefficients the boundary velocity PresInc's postStep leaves for the next step.
+    #: A hot start rebuilds them from the restart state, which is not the state the archived step ended with.
+    _state_q_arrays = (('velocity', 0), ('velocityOld', 0), 'mu_fr_last')
+
+    @staticmethod
+    def _state_key(key):
+        return "q_%s_%d" % key if isinstance(key, tuple) else "q_%s" % key
+
+    def state(self):
+        m = getattr(self, "model", None)
+        if m is None or 'mu_fr_last' not in m.q:
+            return None
+        st = {"dt_last": float(getattr(m, "dt_last", 0.0)), "firstStep": bool(m.firstStep),
+              "LAG_MU_FR": float(m.LAG_MU_FR)}
+        for key in self._state_q_arrays:
+            st[self._state_key(key)] = m.q[key].copy()
+        if hasattr(self, "ebqe_velocity_last"):
+            st["coef_ebqe_velocity_last"] = self.ebqe_velocity_last.copy()
+        return st
+
+    def set_state(self, state):
+        m = self.model
+        m.dt_last = state["dt_last"]
+        m.firstStep = bool(state["firstStep"])
+        m.LAG_MU_FR = state["LAG_MU_FR"]
+        for key in self._state_q_arrays:
+            m.q[key][:] = state[self._state_key(key)]
+        if "coef_ebqe_velocity_last" in state:
+            self.ebqe_velocity_last[:] = state["coef_ebqe_velocity_last"]
+
     def preStep(self, t, firstStep=False):
         self.model.dt_last = self.model.timeIntegration.dt
         # Compute 2nd order extrapolation on velocity

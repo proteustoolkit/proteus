@@ -47,6 +47,10 @@ DECKS = {
     # the shifted-boundary cylinder (RANS3PF with the pressure-increment projection, Pres and PresInc, an immersed particle,
     # systemStepExact turned on so that the dump is taken where the run lands a step on an output time): the particle's force
     # reads Pres.p_sharp_dof (C14 note 3.5 row i), the dofs read nothing of it
+    # RANS3PSed (sediment) stepping before RANS3PF (fluid) with the pressure projection, VOS and the level set models, in a
+    # 2D bed (C14 note 3.5 row k): the sediment model reads the fluid's star velocity as the last preStep left it
+    "bed_sediment": ('DIR=RANS3PSed/bed_sediment SO="tank_so.py" OPTS="duration=0.06 dtout=0.01 refinement=10" STEPEXACT=1',
+                     "0.021,0.051"),
     "cylinder_sbm": ('DIR=cylinder2D/sbm_method SO="cylinder_so.py" OPTS="T=0.03 onlySaveFinalSolution=False" STEPEXACT=1',
                      "0.015,0.02", "cylinder2D/ibm_method"),
 }
