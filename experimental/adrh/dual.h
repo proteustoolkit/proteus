@@ -37,6 +37,9 @@ namespace adrh
 
   template <int N> ADRH_FN ADRH_FORCE_INLINE Dual<N> operator-(const Dual<N> &a)
   { Dual<N> r; r.v = -a.v; for (int i = 0; i < N; ++i) r.d[i] = -a.d[i]; return r; }
+  template <int N> ADRH_FN ADRH_FORCE_INLINE Dual<N> &operator+=(Dual<N> &a, const Dual<N> &b) { a = a + b; return a; }
+  template <int N> ADRH_FN ADRH_FORCE_INLINE Dual<N> &operator-=(Dual<N> &a, const Dual<N> &b) { a = a - b; return a; }
+  template <int N> ADRH_FN ADRH_FORCE_INLINE Dual<N> &operator*=(Dual<N> &a, const Dual<N> &b) { a = a * b; return a; }
 
 #define ADRH_DUAL_CMP(op)                                                                                             \
   template <int N> ADRH_FN ADRH_FORCE_INLINE bool operator op(const Dual<N> &a, const Dual<N> &b) { return a.v op b.v; } \

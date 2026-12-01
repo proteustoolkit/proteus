@@ -84,6 +84,61 @@ def without_shock_capturing(doc, subproblem):
     return doc
 
 
+#: the two inertia forms as weak forms of the model (ymf's tests/fixtures/proteus_dispatch_0_2/two_phase_level_set.ymf): a
+#: discretization names one by `from_weak_form` and ymf's validation wants the label to exist
+WEAK_FORMS = [
+    {"label": "conservative_inertia", "provenance": "human_specified",
+     "derivation": "momentum as written; viscous and pressure terms integrated by parts",
+     "solution_spaces": {"trial": "H1(Ω)^d × L2(Ω) × H1(Ω)", "test": "H1(Ω)^d × L2(Ω) × H1(Ω)"},
+     "bilinear": "free text until weak forms are parsed", "linear": "free text"},
+    {"label": "nonconservative_inertia", "provenance": "human_specified",
+     "derivation": "ρ(∂v/∂t + v·∇v) in place of ∂(ρv)/∂t + ∇·(ρ v⊗v), using ∇·v = 0 and the interface equation",
+     "solution_spaces": {"trial": "H1(Ω)^d × L2(Ω) × H1(Ω)", "test": "H1(Ω)^d × L2(Ω) × H1(Ω)"},
+     "bilinear": "free text until weak forms are parsed", "linear": "free text"}]
+
+
+def flow_variant(doc, inertia=None, proteus_viscosity=False, subgrid_lagged=None, shock_lagged=None):
+    """The dam break's flow sub-problem as written (conservative inertia, mu = rho_w nu_w (1-chi) + rho_a nu_a chi), or with what
+    proteus's RANS2P does and the spec as written does not state: the inertia form by `from_weak_form`, the viscosity mixing
+    mu = rho nu with nu = nu_w (1-chi) + nu_a chi (proteus mixes the kinematic viscosity and multiplies by the mixed density), and
+    the lags (proteus aliases the subgrid velocity and the shock-capturing viscosity to the current iterate until each switches to
+    lagging, independently: the four combinations are four variants)."""
+    doc = copy.deepcopy(doc)
+    if inertia:
+        doc["model"]["weak_forms"] = copy.deepcopy(WEAK_FORMS)
+        next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)["from_weak_form"] = inertia
+    if proteus_viscosity:
+        doc["model"]["strong_form"]["coefficients"]["μ"]["formula"] = "ρ (νw (1 − χ) + νa χ)"
+    if subgrid_lagged is not None:
+        entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+        sub = next(s for s in entry["subproblems"] if s["name"] == "flow")
+        sub["stabilization"] = dict(sub["stabilization"], lagged=subgrid_lagged)
+    if shock_lagged is not None:
+        entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+        sub = next(s for s in entry["subproblems"] if s["name"] == "flow")
+        stab = dict(sub["stabilization"])
+        stab["shock_capturing"] = dict(stab["shock_capturing"], lagged=shock_lagged)
+        sub["stabilization"] = stab
+    return doc
+
+
+#: name -> (kernel, flow_variant arguments)
+FLOWS = {"flow_nc": ("FlowNC", dict(inertia="nonconservative_inertia")),
+         "flow_proteus": ("FlowProteus", dict(inertia="nonconservative_inertia", proteus_viscosity=True)),
+         "flow_unlagged": ("FlowUnlagged", dict(inertia="nonconservative_inertia", proteus_viscosity=True, subgrid_lagged=False)),
+         "flow_alias": ("FlowAlias", dict(inertia="nonconservative_inertia", proteus_viscosity=True, subgrid_lagged=False, shock_lagged=False)),
+         "flow_sc_alias": ("FlowScAlias", dict(inertia="nonconservative_inertia", proteus_viscosity=True, shock_lagged=False))}
+
+
+def write_flows(base, dims=(2,)):
+    for dim in dims:
+        for name, (kernel, kw) in FLOWS.items():
+            doc = redimension(flow_variant(base, **kw), dim)
+            split = split_problem(doc, DISCRETIZATION)
+            sub = next(s for s in split["subproblems"] if s["name"] == "flow")
+            write("%s_%dd" % (name, dim), kernel_input(split, sub, kernel, inertia=kw.get("inertia")))
+
+
 def main(fixtures, only=None):
     base = load_ymf(os.path.join(fixtures, SPECS[0][0]))
     for name, equation in CONSTRUCTED.items():
@@ -99,6 +154,7 @@ def main(fixtures, only=None):
     write("rdls_nosc_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RdlsNosc"))
     if only == "variants":
         return
+    write_flows(base, (2, 3))
     for name, prefix, dims in SPECS:
         doc = load_ymf(os.path.join(fixtures, name))
         for dim in dims:

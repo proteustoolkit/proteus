@@ -11,6 +11,7 @@
 #include "rdls.h"
 #include "mcorr.h"
 #include "rans2p.h"
+#include "vms.h"
 // With -DADRH_GENERATED the VOF and NCLS functors are the ones generator/generate.py emitted from the porous dam break's spec
 // (generated.h, ymf's sub-problems `vof` and `ncls`), and the module is adrh_gen; without it, the hand-written vof.h/ncls.h
 // ones, adrh_proto. A generated functor exists for the dimensions the spec was read in (`available`).
@@ -35,6 +36,14 @@ template <int nS> using RDLSFunctor = adrh::generated::RDLSCoefficients<nS>;
 template <int nS> using MCORRFunctor = adrh::generated::MCORRCoefficients<nS>;
 template <int nS> using PorousMCORRFunctor = adrh::generated::PorousMCORRCoefficients<nS>;
 template <int nS> using PorousRDLSFunctor = adrh::generated::PorousRDLSCoefficients<nS>;
+// the flow sub-problem (ASGS, vms.h): as written (conservative inertia), with the non-conservative inertia form stated, and with
+// proteus's viscosity mixing law (+ the subgrid error not lagged): constructed variants of the spec (generator/make_inputs.py)
+template <int nS> using FlowAsWritten = adrh::generated::FLOWCoefficients<nS>;
+template <int nS> using FlowNC = adrh::generated::FlowNCCoefficients<nS>;
+template <int nS> using FlowProteus = adrh::generated::FlowProteusCoefficients<nS>;
+template <int nS> using FlowUnlagged = adrh::generated::FlowUnlaggedCoefficients<nS>;
+template <int nS> using FlowAlias = adrh::generated::FlowAliasCoefficients<nS>;          // subgrid velocity and shock-capturing viscosity not lagged
+template <int nS> using FlowScAlias = adrh::generated::FlowScAliasCoefficients<nS>;    // subgrid velocity lagged, shock-capturing viscosity not
 #else
 #define ADRH_MODULE_NAME adrh_proto
 template <int nS> using VOFFunctor = adrh::VOFCoefficients<nS>;
@@ -801,6 +810,52 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       return py::make_tuple(R, J, qv, qnd, qcfl);
     });
   });
+
+#ifdef ADRH_GENERATED
+  // The generated flow functor in the ASGS template (vms.h): xn (nE, nD, 3), u (nE, nc, nD) in the functor's component order,
+  // qp (nQ, nS), qw (nQ), fields (nE, nQ, nFields) as VMSFields orders them, h_e (nE), params = (alphaBDF, Ct_sge, Cd_sge, hFactor,
+  // MOMENTUM_SGE, PRESSURE_SGE, VELOCITY_SGE, exactJacobian). Returns R, J, q_velocity (nE, nQ, nS), q_numDiff, q_cfl.
+  m.def("vms_element", [](const std::string &kernel, int nd, Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr h_e, Arr params) {
+    return dispatchSpace(nd, "p1", [&](auto spaceTag) -> py::object {
+      using S = decltype(spaceTag);
+      constexpr int nS = S::nS, nD = S::nDOF, nc = 1 + nS;
+      const int nE = xn.shape(0), nQ = qw.shape(0);
+      if (params.shape(0) != 8) throw std::invalid_argument("vms_element: 8 params");
+      const double *q = params.data();
+      adrh::VMSParams P{q[0], q[1], q[2], q[3], q[4], q[5], q[6], static_cast<int>(q[7])};
+      auto run = [&](const auto &coef) -> py::object {
+        using Co = std::decay_t<decltype(coef)>;
+        if constexpr (!adrh::Available<Co>::value)
+          throw std::invalid_argument("vms_element: no generated flow functor of this name in " + std::to_string(nS) + "D");
+        else
+        {
+          constexpr int nF = adrh::VMSFields<nS, Co::nFields>::nFields;
+          if (u.ndim() != 3 || u.shape(0) != nE || u.shape(1) != nc || u.shape(2) != nD)
+            throw std::invalid_argument("vms_element: u must be (nE, nc, nD)");
+          if (fields.ndim() != 3 || fields.shape(0) != nE || fields.shape(1) != nQ || fields.shape(2) != nF)
+            throw std::invalid_argument("vms_element: fields must be (nE, nQ, " + std::to_string(nF) + ")");
+          py::array_t<double> R({nE, nc, nD}), J({nE, nc, nD, nc, nD}), qv({nE, nQ, nS}), qnd({nE, nQ}), qcfl({nE, nQ});
+          {
+            py::gil_scoped_release release;
+            for (int eN = 0; eN < nE; ++eN)
+              adrh::vmsElement<Co, S>(coef, P, xn.data() + eN * nD * 3, u.data() + eN * nc * nD, nQ, qp.data(), qw.data(),
+                                      fields.data() + eN * nQ * nF, h_e.data()[eN], R.mutable_data() + eN * nc * nD,
+                                      J.mutable_data() + eN * nc * nD * nc * nD, qv.mutable_data() + eN * nQ * nS,
+                                      qnd.mutable_data() + eN * nQ, qcfl.mutable_data() + eN * nQ);
+          }
+          return py::make_tuple(R, J, qv, qnd, qcfl);
+        }
+      };
+      if (kernel == "flow") return run(FlowAsWritten<nS>{});
+      if (kernel == "flow_nc") return run(FlowNC<nS>{});
+      if (kernel == "flow_proteus") return run(FlowProteus<nS>{});
+      if (kernel == "flow_unlagged") return run(FlowUnlagged<nS>{});
+      if (kernel == "flow_alias") return run(FlowAlias<nS>{});
+      if (kernel == "flow_sc_alias") return run(FlowScAlias<nS>{});
+      throw std::invalid_argument("no generated flow kernel " + kernel);
+    });
+  });
+#endif
 
   // RANS2P's exterior faces (rans2p.h navierStokesExteriorFace): xn (nF, nD, 3) and u (nF, 1 + nS, nD) of each face's element,
   // faceLocal (nF) the element's local face, xi (nFaces_ref, nQf, nS) the reference faces' points in element coordinates,

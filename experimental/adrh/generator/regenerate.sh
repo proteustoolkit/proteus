@@ -11,4 +11,7 @@ python generate.py ../generated.h inputs/vof_2d.json inputs/ncls_2d.json inputs/
   inputs/porous_vof_2d.json inputs/porous_vof_3d.json inputs/porous_ncls_2d.json inputs/porous_ncls_3d.json \
   inputs/porous_mcorr_2d.json inputs/porous_mcorr_3d.json inputs/porous_rdls_3d.json \
   inputs/transport_2d.json inputs/transport_lagged_2d.json inputs/transport_step_2d.json \
-  inputs/reacdiff_2d.json inputs/rdls_nosc_2d.json
+  inputs/reacdiff_2d.json inputs/rdls_nosc_2d.json \
+  inputs/flow_2d.json inputs/flow_nc_2d.json inputs/flow_proteus_2d.json inputs/flow_unlagged_2d.json inputs/flow_alias_2d.json \
+  inputs/flow_sc_alias_2d.json inputs/flow_nc_3d.json inputs/flow_proteus_3d.json inputs/flow_unlagged_3d.json \
+  inputs/flow_alias_3d.json inputs/flow_sc_alias_3d.json
