@@ -140,6 +140,16 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
 
 
+def shown(path):
+    """A path as printed: relative to the working directory when it is inside it, else absolute."""
+    full = os.path.abspath(path)
+    try:
+        relative = os.path.relpath(full)
+    except ValueError:            # another drive (Windows)
+        return full
+    return full if relative == os.pardir or relative.startswith(os.pardir + os.sep) else relative
+
+
 # --- one output ----------------------------------------------------------------
 
 
@@ -657,7 +667,7 @@ def _run(args, prog, mesh_only, comm):
 
     outputs, stale = closure.partition(doc, outputs)
     if stale:
-        print("%s holds outputs of an earlier version of the input:" % archive)
+        print("%s holds outputs of an earlier version of the input:" % shown(archive))
         for key, why in stale.items():
             print("  %s: %s" % (key, why))
         if not args.prune:
@@ -686,7 +696,7 @@ def _run(args, prog, mesh_only, comm):
         print("\n%s -- left out (--ignore): %s" % (name, "; ".join(reasons)))
     split = [d for d in split if d["name"] not in dict(blocked)]
 
-    print("%s: %s" % (args.input, doc["model"]["name"]))
+    print("%s: %s" % (shown(args.input), doc["model"]["name"]))
     env = software()
     planned = list(closure.planned_outputs(doc))
     new, refused = [], []
@@ -874,7 +884,7 @@ def _finish(args, comm, archive, doc, outputs, new, refused, outdir):
     comm.barrier()
     from ymf.state import reached
     state, why = reached(dict(doc, outputs=outputs))
-    print("\nwrote %s: %d outputs, %d new; ymf_state: %s" % (archive, len(outputs),
+    print("\nwrote %s: %d outputs, %d new; ymf_state: %s" % (shown(archive), len(outputs),
                                                             len(new), state))
     if refused:
         print("\nNOT REPRODUCED (--keep-different keeps a differing rerun):")
