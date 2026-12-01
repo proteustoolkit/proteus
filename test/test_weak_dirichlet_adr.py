@@ -296,3 +296,36 @@ def test_pro_weak_says_a_weak_value_is_carried_by_boundary_terms(tmp_path):
     assert "imposed weakly (Nitsche, symmetric form)" in forms["weak"]["boundary_conditions"]
     assert forms["strong"]["solution_spaces"]["test"] == "H1_0(Ω)"
     assert forms["strong"]["boundary_conditions"].startswith("Dirichlet values are imposed strongly")
+
+
+# --- pro weak, from plain data (no ymf needed) ------------------------------------------------------------------------
+
+def _entry(**kind):
+    return dict(poisson("weak", **kind), unknowns={"u": ["u"]})
+
+
+@pytest.mark.parametrize("kind, words", [
+    ({"form": "symmetric", "penalty": 10.0}, ["symmetric form", "sign +1", "(10.0)/h"]),
+    ({"form": "nonsymmetric", "penalty": 5.0}, ["nonsymmetric form", "sign -1", "(5.0)/h"]),
+    ({"form": "incomplete"}, ["incomplete form", "sign 0", "penalty/h (the constant is the numerical flux's own)"]),
+    ({}, ["symmetric form", "sign +1", "the numerical flux's own"]),
+])
+def test_the_weak_form_text_of_a_weak_condition_names_its_boundary_terms(kind, words):
+    from proteus.cli import weak
+    text = weak._dirichlet_text(_entry(**kind))
+    assert text.startswith("Dirichlet values are imposed weakly (Nitsche")
+    for word in words:
+        assert word in text
+
+
+def test_the_weak_form_text_of_a_strong_condition_is_unchanged():
+    from proteus.cli import weak
+    assert weak._dirichlet_text(dict(poisson(), unknowns={"u": ["u"]})) == (
+        "Dirichlet values are imposed strongly, so the test functions vanish where they are given.")
+
+
+def test_a_weak_condition_leaves_the_test_space_unconstrained():
+    from proteus.cli import weak
+    strong, weak_problem = dict(poisson(), unknowns={"u": ["u"]}), _entry(form="symmetric")
+    assert weak._spaces(strong, None, False) == ("H1(Ω)", "H1_0(Ω)")
+    assert weak._spaces(weak_problem, None, False) == ("H1(Ω)", "H1(Ω)")
