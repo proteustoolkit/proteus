@@ -122,6 +122,9 @@ def test_two_ranks_give_the_serial_solution(tmp_path, nd, p, nn, part, layers):
     assert parallel["ranks"] == 2 and parallel["nDOF"] == serial["nDOF"] and parallel["nElements"] == serial["nElements"]
     for norm in ("L2", "H1", "Linf"):
         assert abs(parallel[norm] - serial[norm]) < 1.0e-8 * serial[norm], (norm, serial[norm], parallel[norm])
+    # the sparsity pattern has a row for every local dof and no row without an entry (the nightly's [3-3-4-element-1] hole)
+    for r in (serial, parallel):
+        assert r["empty_rows_max"] == 0 and r["rows_equal_ndof_on_every_rank"], r
 
 
 @pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")

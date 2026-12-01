@@ -301,3 +301,48 @@ def test_cube_rt0_arguments_and_the_affine_check():
     X[2] = [1.4, 1.0, 0.0]                                                    # a trapezoid: not a parallelogram
     with pytest.raises(ValueError):
         FemTools.cubeElementJacobians(X, np.array([[0, 1, 2, 3]]), 2)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# rt1m (C8 round 8): RT1 with moment degrees of freedom. Face dof (f, a) = N_f . mean_F(v lambda_a) (the moment of
+# the normal flux against the P1 function of vertex a of the face), interior dofs as for rt1. The same space as rt1;
+# the interpolant commutes with the divergence: int_K (div I v) q = int_K (div v) q for q in P1.
+# ---------------------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("d", [2, 3])
+def test_rt1m_is_the_dual_basis_of_its_moments(d):
+    s = H.HdivSpace(d, "rt1m")
+    assert s.moment and s.dim == H.HdivSpace(d, "rt1").dim
+    N = H.reference_area_normals(d)
+    # sigma_i(phi_j): face moments of the basis at the face rule, interior moments at the interior rule
+    fv = np.zeros((s.dim, d + 1, len(s.face_rule(0)[2]), d))
+    for f in range(d + 1):
+        x, _, _ = s.face_rule(f)
+        fv[:, f] = s.tabulate(x).values.transpose(1, 0, 2)
+    xi, _ = s.interior_points
+    A = s.dofs_from_face_values(fv, N, interior=s.tabulate(xi).values.transpose(1, 0, 2))
+    assert np.abs(A - np.eye(s.dim)).max() < 1.0e-13
+    # point-value entry points refuse a moment space and vice versa
+    with pytest.raises(ValueError):
+        s.dofs_from_values(np.zeros((s.dim, d)))
+    with pytest.raises(ValueError):
+        H.HdivSpace(d, "rt1").dofs_from_face_values(fv)
+
+
+@pytest.mark.parametrize("d", [2, 3])
+def test_rt1m_spans_the_same_space_as_rt1_and_the_flux_is_the_sum_of_a_face(d):
+    m, p = H.HdivSpace(d, "rt1m"), H.HdivSpace(d, "rt1")
+    x = np.random.RandomState(21).dirichlet(np.ones(d + 1), size=20)[:, 1:]
+    vm, vp = m.tabulate(x).values, p.tabulate(x).values            # (nQ, dim, d)
+    Am, Ap = vm.transpose(0, 2, 1).reshape(-1, m.dim), vp.transpose(0, 2, 1).reshape(-1, p.dim)
+    coef = np.linalg.lstsq(Ap, Am, rcond=None)[0]
+    assert np.abs(Ap @ coef - Am).max() < 1.0e-12                  # every rt1m function is in the rt1 space
+    assert np.linalg.matrix_rank(Am, tol=1.0e-10) == m.dim
+    # the flux through face f is the sum of its d moments (partition of unity), and equals that of the point-value dofs
+    N = H.reference_area_normals(d)
+    rs = np.random.RandomState(22)
+    fieldcoef = rs.standard_normal(m.dim)
+    for f in range(d + 1):
+        xf, _, w = m.face_rule(f)
+        flux = w @ np.einsum("d,qnd,n->q", N[f], m.tabulate(xf).values, fieldcoef)
+        assert abs(flux - sum(fieldcoef[i] for i in m.face_dofs[f])) < 1.0e-13
+    assert np.abs(m.face_flux_weights - 1.0).max() == 0.0

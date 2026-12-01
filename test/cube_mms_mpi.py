@@ -200,6 +200,13 @@ nnz_brute = int(len(np.unique(rows * space.dofMap.nDOF + cols)))
 nnz_model = int(model.nnz)
 nnz_equal_on_every_rank = bool(comm.comm.tompi4py().allreduce(int(nnz_model == nnz_brute), MPI.MIN))
 csr_dtype = str(model.rowptr.dtype)
+# the nightly's hole: a local dof number that no element couples would be an empty row (SparsityInfo::getCSR now makes
+# one instead of overrunning rowptr). Count them, and compare the number of rows with the subdomain's dof count.
+rowptr = np.asarray(model.rowptr)
+empty_rows = int((np.diff(rowptr) == 0).sum())
+rows_vs_ndof = int(len(rowptr) - 1 - space.dofMap.nDOF)
+empty_rows_max = int(mc.allreduce(empty_rows, MPI.MAX))
+rows_equal_ndof_on_every_rank = bool(mc.allreduce(int(rows_vs_ndof == 0), MPI.MIN))
 # the archive: the complete dof vector on the sub-cell view of the space (written by the space class)
 archive = {}
 if comm.rank() == 0:
@@ -224,4 +231,5 @@ if comm.rank() == 0:
                                       nDOF=int(space.dofMap.nDOF_all_processes), nElements=nElements,
                                       h=1.0 / (nn - 1), nnz_model=nnz_model, nnz_brute=nnz_brute,
                                       nnz_equal_on_every_rank=nnz_equal_on_every_rank,
-                                      csr_dtype=csr_dtype, space_class=type(space).__name__, **archive)), flush=True)
+                                      csr_dtype=csr_dtype, empty_rows_max=empty_rows_max,
+                                      rows_equal_ndof_on_every_rank=rows_equal_ndof_on_every_rank, space_class=type(space).__name__, **archive)), flush=True)
