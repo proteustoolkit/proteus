@@ -3,7 +3,7 @@
 
 Flat bottom (the coefficients leave the bathymetry at zero), a 1.0 / 0.5 depth step across x = 0.5 of the unit
 square, no flow initially, no flow through the walls (u = v = 0 on the boundary nodes only), BackwardEuler with Newton,
-a few fixed steps. SUPG=1 sets ``options.try_supg_stabilization`` (calculateResidual_supg / calculateJacobian_supg),
+a few fixed steps (NSTEPS; HOTSTART=t, HOTSTARTMODE: a hot start from the archive of the directory, test_hotstart_sw2d.py). SUPG=1 sets ``options.try_supg_stabilization`` (calculateResidual_supg / calculateJacobian_supg),
 otherwise the plain Galerkin residual and Jacobian. Run in an empty directory (serially or under mpiexec); rank 0 leaves
 sw2d.npz: the depth h, hu, hv (the three dofs of the owned nodes, sorted by x, y), the nodes' x, y, and the names of the residual and Jacobian entry points the model bound.
 """
@@ -81,6 +81,10 @@ n.subgridError = SW2D.SubgridError(p.coefficients, 2)
 n.shockCapturing = SW2D.ShockCapturing(p.coefficients, 2, shockCapturingFactor=0.25, lag=False)
 n.parallelPartitioningType = o.parallelPartitioningType
 n.nLayersOfOverlapForParallel = o.nLayersOfOverlapForParallel
+if os.environ.get("HOTSTART"):
+    # HOTSTART=t: continue the archive sw2d.h5 of this directory from time t (HOTSTARTMODE continue or restart)
+    opts.hotStart, opts.hotStartTime = True, float(os.environ["HOTSTART"])
+    opts.hotStartMode = os.environ.get("HOTSTARTMODE", "continue")
 so = defaults.System_base(name="sw2d", pnList=[(p, n)], sList=[default_s])
 so.tnList = [0.0] + [DT * (i + 1) for i in range(NSTEPS)]
 ns = NumericalSolution.NS_base(so, [p], [n], so.sList, opts)

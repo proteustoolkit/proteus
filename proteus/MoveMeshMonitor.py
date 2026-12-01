@@ -220,6 +220,42 @@ class Coefficients(TransportCoefficients.PoissonEquationCoefficients):
         self.cCoefficients = cmm.cCoefficients()
         self.cCoefficients.attachPyCoefficients(self)
 
+    #: what postStep moves forward that the dofs do not hold (the MoveMesh.Coefficients pattern): the mesh nodes, which it
+    #: displaces by the pseudo-time stepping of the monitor equation, and their velocity, the time bookkeeping of the monitor
+    #: (t, t_last, nt, dt_last, poststepdone) and the model's mesh time (t_mesh, tLast_mesh), which the mesh velocity of the
+    #: next step divides by. A hot start rebuilt the mesh from the input and the times from zero.
+    _state_scalars = ("t", "t_last", "nt", "dt_last", "poststepdone", "ntimes_i", "gamma", "na")
+
+    def state(self):
+        mesh = getattr(self, "mesh", None)
+        model = getattr(self, "model", None)
+        if mesh is None or model is None:
+            return None
+        st = {"nodeArray": mesh.nodeArray.copy()}
+        if getattr(mesh, "nodeVelocityArray", None) is not None:
+            st["nodeVelocityArray"] = mesh.nodeVelocityArray.copy()
+        for name in self._state_scalars:
+            if getattr(self, name, None) is not None:
+                st[name] = float(getattr(self, name))
+        for name in ("t_mesh", "tLast_mesh"):
+            if getattr(model, name, None) is not None:
+                st["model_" + name] = float(getattr(model, name))
+        return st
+
+    def set_state(self, state):
+        self.mesh.nodeArray[:] = state["nodeArray"]
+        if "nodeVelocityArray" in state:
+            self.mesh.nodeVelocityArray[:] = state["nodeVelocityArray"]
+        for name in self._state_scalars:
+            if name in state:
+                old = getattr(self, name, None)
+                setattr(self, name, type(old)(state[name]) if old is not None else float(state[name]))
+            elif name == "dt_last":
+                self.dt_last = None
+        for name in ("t_mesh", "tLast_mesh"):
+            if "model_" + name in state:
+                setattr(self.model, name, state["model_" + name])
+
     def preStep(self, t, firstStep=False):
         logEvent("Updating area function scaling coefficient and quadrature",
                  level=3)

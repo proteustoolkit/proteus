@@ -19,7 +19,7 @@ system step controller (Sequential_MinAdaptiveModelStep_SS has no deck of its ow
 RAISERANK=r raises a ValueError on rank r only, at its first archive write (NS_base.archiveInitialSolution), as one
 rank's Archiver did in a 4096-rank run whose other ranks then waited in a collective until the wall time ran out.
 FT and OPTS set the final time and the deck's other options, DTOUT the archive interval (default FT);
-SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck); DIR and SO run another deck under DIR instead: SO is
+SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck); STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
 parun's file arguments ("x_so.py", "x_p.py x_n.py" or "--SWEs x.py") and OPTS the whole -C string.
 """
 import glob, os, runpy, shutil, sys
@@ -69,6 +69,10 @@ def init(self, so, pList, nList, *args, **kwargs):
             nout = nList[0].nDTout or 1
             so.tnList = [float(i) * nList[0].T / float(nout) for i in range(nout + 1)]
         so.tnList = [t for t in so.tnList if t <= float(os.environ["STOPAT"]) + 1.0e-12]
+    if os.environ.get("STEPEXACT"):
+        # STEPEXACT=1: the system steps land on the output times (so.systemStepExact), for a deck that turns it off; the state
+        # oracle's dump is taken where the controller first lands a step from an output time
+        so.systemStepExact = bool(int(os.environ["STEPEXACT"]))
     if os.environ.get("SYSTEMCONTROLLER"):
         # SYSTEMCONTROLLER=<class in proteus.SplitOperator>: run the deck under that system step controller
         so.systemStepControllerType = getattr(SplitOperator, os.environ["SYSTEMCONTROLLER"])
@@ -108,6 +112,22 @@ def install_state_dump(ns):
             if abs(controller.t_system_last - t) <= 1.0e-9 * max(1.0, abs(t)):
                 pending.remove((k, t))
                 from proteus import Comm
+                if os.environ.get("TRANSPLANT") and k == 0:
+                    # TRANSPLANT=<full_0 dump> TRANSPLANTPATHS=<fnmatch patterns, comma separated; ! excludes>: write the
+                    # uninterrupted run's values over the hot start's at the restore, to find which owner a difference
+                    # comes from (the hand method of C17 round 1, as a switch)
+                    import fnmatch, snapshot
+                    saved = state_oracle.load(os.environ["TRANSPLANT"] % Comm.get().rank())
+                    pats = os.environ["TRANSPLANTPATHS"].split(",")
+                    yes = [q for q in pats if not q.startswith("!")]
+                    no = [q[1:] for q in pats if q.startswith("!")]
+                    for path, (_, setter) in snapshot.collect(ns).items():
+                        if path in saved and any(fnmatch.fnmatchcase(path, q) for q in yes) \
+                                and not any(fnmatch.fnmatchcase(path, q) for q in no):
+                            try:
+                                setter(saved[path])
+                            except Exception:
+                                pass
                 state_oracle.dump(ns, "%s_%d_p%d.pkl" % (os.environ["STATEDUMP"], k, Comm.get().rank()))
         return original(tExact)
     controller.stepExact_system = stepExact_system

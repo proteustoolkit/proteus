@@ -1,4 +1,4 @@
-import sys, os
+import sys, os, glob
 import platform
 import subprocess
 import setuptools
@@ -897,27 +897,27 @@ EXTENSIONS_TO_BUILD = [
               extra_compile_args=['-std=c++20']+PROTEUS_EXTRA_COMPILE_ARGS + PROTEUS_PETSC_EXTRA_COMPILE_ARGS+PROTEUS_OPT,
               extra_link_args=PROTEUS_EXTRA_LINK_ARGS + PROTEUS_PETSC_EXTRA_LINK_ARGS,
     ),
-    # Extension("flcbdfWrappers",["proteus/flcbdfWrappers.pyx"],
-    #           language="c++",
-    #           depends=["proteus/flcbdfWrappers.pxd"],
-    #           define_macros=[('PROTEUS_SUPERLU_H',PROTEUS_SUPERLU_H),
-    #                          ('CMRVEC_BOUNDS_CHECK',1),
-    #                          ('MV_VECTOR_BOUNDS_CHECK',1),
-    #                          ('PETSCVEC_BOUNDS_CHECK',1),
-    #                          ('F77_POST_UNDERSCORE',1),
-    #                          ('USE_BLAS',1)],
-    #           include_dirs=['proteus',
-    #                         numpy.get_include(),
-    #                         PROTEUS_SUPERLU_INCLUDE_DIR,
-    #                         PROTEUS_DAETK_INCLUDE_DIR,
-    #                         PROTEUS_HDF5_INCLUDE_DIR] + \
-    #           PROTEUS_PETSC_INCLUDE_DIRS + \
-    #           PROTEUS_MPI_INCLUDE_DIRS,
-    #           library_dirs=[PROTEUS_DAETK_LIB_DIR]+PROTEUS_PETSC_LIB_DIRS+PROTEUS_MPI_LIB_DIRS+PROTEUS_HDF5_LIB_DIRS,
-    #           libraries=['hdf5','stdc++','m',PROTEUS_DAETK_LIB]+PROTEUS_PETSC_LIBS+PROTEUS_MPI_LIBS+PROTEUS_HDF5_LIBS,
-    #           extra_link_args=PROTEUS_EXTRA_LINK_ARGS + PROTEUS_PETSC_EXTRA_LINK_ARGS,
-    #           extra_compile_args=PROTEUS_EXTRA_COMPILE_ARGS + PROTEUS_PETSC_EXTRA_COMPILE_ARGS+PROTEUS_OPT,
-    # ),
+    # FLCBDF (fixed-leading-coefficient BDF, from Daetk) on PETSc vectors: experimental/flcbdf holds the wrapper and the 23
+    # sources of the closure of FLCBDF_lite (README there); proteus.TimeIntegration.FLCBDF and StepControl.FLCBDF_controller
+    # import it. Back in the build 2026-11-30 (C14 decision D10): the partition-crossing hot start (M1) includes it and
+    # test_flcbdf_small_dt stops skipping.
+    Extension("flcbdfWrappers",
+              sources=['experimental/flcbdf/flcbdfWrappers.pyx'] + sorted(glob.glob('experimental/flcbdf/daetk/*.cpp')),
+              language="c++",
+              depends=["experimental/flcbdf/flcbdfWrappers.pxd"] + glob.glob('experimental/flcbdf/daetk/*.h'),
+              define_macros=[('F77_POST_UNDERSCORE', 1),
+                             ('USE_BLAS', 1),
+                             ('CMRVEC_BOUNDS_CHECK', 1),
+                             ('MV_VECTOR_BOUNDS_CHECK', 1),
+                             ('PETSCVEC_BOUNDS_CHECK', 1),
+                             ('FLCBDF_QUIET', 1),
+                             ('NPY_NO_DEPRECATED_API', 'NPY_1_7_API_VERSION')],
+              include_dirs=['experimental/flcbdf/daetk', numpy.get_include()] + PROTEUS_PETSC_INCLUDE_DIRS + PROTEUS_MPI_INCLUDE_DIRS,
+              library_dirs=PROTEUS_PETSC_LIB_DIRS+PROTEUS_MPI_LIB_DIRS,
+              libraries=['stdc++','m']+PROTEUS_PETSC_LIBS+PROTEUS_MPI_LIBS,
+              extra_compile_args=['-std=c++20', '-Wno-deprecated-declarations']+PROTEUS_EXTRA_COMPILE_ARGS + PROTEUS_PETSC_EXTRA_COMPILE_ARGS+PROTEUS_OPT,
+              extra_link_args=PROTEUS_EXTRA_LINK_ARGS + PROTEUS_PETSC_EXTRA_LINK_ARGS,
+    ),
     Extension(
         'kernels.cCLSVOF',
         sources=['proteus/kernels/CLSVOF.cpp'],
