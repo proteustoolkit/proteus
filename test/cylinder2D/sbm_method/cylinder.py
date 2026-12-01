@@ -28,7 +28,8 @@ genMesh = False#True
 movingDomain = False
 applyRedistancing = True
 useOldPETSc = False
-useSuperlu = True
+from proteus import Comm
+useSuperlu = Comm.get().size() == 1  # SuperLU is serial only: a parallel run uses PETSc's solvers
 timeDiscretization = 'vbdf'#vbdf'#'vbdf'  # 'vbdf', 'be', 'flcbdf'
 spaceOrder = ct.vspaceOrder
 pspaceOrder = ct.pspaceOrder

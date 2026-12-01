@@ -231,6 +231,8 @@ class VelocityPostProcessingAlgorithmBase(object):
     #: the H(div) space of FemTools that holds the velocity of this algorithm: 'rt0', 'bdm1', or None (BDM2,
     #: point values)
     hdivFamily = None
+    #: archive the dofs of ``velocityFunction`` with the velocity values (``archiveVelocityValues``)
+    archiveHdivDOFs = True
     def postprocess(self,verbose=0):
         """generate post-processed velocity field for attached VectorTransport
         object and store them in local dictionaries
@@ -340,6 +342,13 @@ class VelocityPostProcessingAlgorithmBase(object):
         for ci in self.vtComponents:
             velocity= self.evaluateElementVelocityField(dgnodes,ci)
             self.velocityWriter.writeVectorFunctionXdmf_LowestOrderMixed(archive,velocity,tCount,init=initialPhase,name="velocity_vpp"+"_%s" % ci)
+            if self.archiveHdivDOFs:
+                #the dofs of the H(div) field (RT0 / BDM1), which a reader rebuilds the field from exactly
+                #(Archiver.readHdivField); the vertex values above are a view of it
+                f = self.velocityFunction(ci)
+                if f is not None:
+                    self.velocityWriter.writeFunctionXdmf_Hdiv(archive,f,tCount,init=initialPhase,meshChanged=meshChanged,
+                                                               name="velocity_vpp_%s_hdiv_%s" % (ci,self.hdivFamily))
 
     def getElementwiseFlux(self,ci):
         """ 

@@ -140,6 +140,21 @@ CASES = {
     # y = 0, 2 (the deck's Dirichlet nodes), nothing else
     "santos_step": ("SWFlow", "santos_step.py", "--SWEs", "sw_model=0 final_time=0.5 dt_output=0.1",
                     "santos_step.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
+    # the same wave with the dispersive model (sw_model 1): h w starts from an expression in the model's coefficients
+    "santos_step_dispersive": ("SWFlow", "santos_step.py", "--SWEs", "sw_model=1 final_time=0.5 dt_output=0.1",
+                               "santos_step_dispersive.ymf",
+                               "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
+    # the conical island (Briggs's case C) with the dispersive model: a bed that is a function of the radius, the discharge
+    # stated on both pairs of sides; and a well-balancing run, the depth and the discharge stated on x = 0, 30
+    "conical_island": ("SWFlow", "conical_island.py", "--SWEs", "sw_model=1 final_time=1.0 dt_output=0.2 refinement=4",
+                       "conical_island.ymf", "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
+    "wet_well_balancing": ("SWFlow", "wet_well_balancing.py", "--SWEs", "sw_model=1 final_time=1.0 dt_output=0.2 cfl=0.33",
+                           "wet_well_balancing.ymf", "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV",
+                           "h_t6"),                     # still water: the depth is what there is to compare
+    # a state on a region of mesh tags (`tags: [left]`) of a stored mesh, the outflow on the other three tags: the mesh of the
+    # deck's own run, read with genMesh off, the deck's x = 0 against the tag's nodes
+    "box_inflow_stored": ("dispatch", "box_inflow.py", "--SWEs", "final_time=1.0 dt_output=0.2 he=4.0",
+                          "box_inflow_stored.ymf", "convex_limited -- split, dispatched to swe SW2DCV", "h_u_t6"),
     # `excluding`: the outflow set holds on the boundary less the part x = 0 where the state is (a box_inflow.py deck:
     # obstacle_flow's boundary without the cylinder); the rest of the boundary is SWFlow's outflow
     "box_inflow_excluding": ("dispatch", "box_inflow.py", "--SWEs", "final_time=1.0 dt_output=0.2 he=4.0",
@@ -152,13 +167,23 @@ CASES = {
 
 
 #: how far the moving field must move, where the case's is a small wave (the solitary wave's discharge)
-MOVED = {"santos_step": 0.01}
+MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01}
 
 
 #: the cases whose spec and deck agree to rounding, not bitwise, and how closely (rtol, atol): ymf folds the spec's
 #: constants and simplifies it (a bed 0.1 (0.5 + atan(x/0.075)/pi) is evaluated as 0.1 atan(13.33 x)/pi + 0.05), so its
 #: values differ from the deck's expression in the last digit or two, which the solution carries
-TOLERANCE = {"santos_step": (1e-9, 1e-13)}
+TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13), "conical_island": (1e-9, 1e-13)}
+
+
+#: datasets only the deck writes, by case: wet_well_balancing passes SWFlowProblem its exact solution (still water, six
+#: fields) and the archive holds it beside the numerical one at each output time (`*_analytical_t*`); no spec word
+#: carries an exact solution into a run yet (ymf's `solution_paths.analytical` is read by nothing in proteus)
+DECK_ONLY = {"wet_well_balancing": "_analytical_t"}
+
+
+#: the prefix of the mesh files a deck's own run writes, for the cases that read it (`*_stored`)
+STORED_PREFIX = {"box_inflow_stored": "box_inflow"}
 
 
 def _params():
@@ -201,7 +226,7 @@ def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
         for name in os.listdir(HERE):
             if name.endswith(".ymf"):
                 shutil.copy(os.path.join(HERE, name), str(spec / name))
-        text = (spec / spec_file).read_text().replace("MESH_PREFIX", str(deck / "dam3bumps"))
+        text = (spec / spec_file).read_text().replace("MESH_PREFIX", str(deck / STORED_PREFIX.get(case, "dam3bumps")))
         (spec / spec_file).write_text(text)
         spec_path = str(spec / spec_file)
     ran = _run([sys.executable, "-m", "proteus.cli", "run", spec_path, "--outdir", str(spec)],
@@ -215,6 +240,16 @@ def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
     (archive,) = [f for f in os.listdir(str(spec)) if f.endswith(".h5")]
     expected = _arrays(deck / (script[:-3] + ".h5"), script[:-3])
     found = _arrays(spec / archive, archive[:-3])
+    if case in DECK_ONLY:
+        extra = [key for key in expected if DECK_ONLY[case] in key]
+        assert extra and not [key for key in found if DECK_ONLY[case] in key]
+        expected = {key: value for key, value in expected.items() if key not in extra}
+        # and the mesh records, which list each output's attributes: less the deck-only ones (a block `- name: h_analytical`
+        # and its indented lines)
+        import re
+        for key, value in expected.items():
+            if key.startswith("Mesh_Spatial_Domain_"):
+                expected[key] = numpy.array([re.sub(rb"- name: \w+_analytical\n(?:  .*\n)+", b"", v) for v in value])
     assert sorted(found) == sorted(expected)
     assert float(numpy.abs(found[moving]).max()) > MOVED.get(case, 0.1)          # the water moved
     if case.endswith("_gauges"):
@@ -305,8 +340,13 @@ def test_a_relaxation_auxiliary_starts_from_the_depth_it_is_an_expression_of():
     assert _AuxiliaryInitial("h^2", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 4.0
     assert _AuxiliaryInitial("0", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 0.0
     assert _AuxiliaryInitial("h x", "h", Depth(), 2).uOfXT((0.5, 0.0), 0.0) == 1.0
-    with pytest.raises(RealizeError, match="reads u"):
+    with pytest.raises(RealizeError, match="unknown name 'u'"):
         _AuxiliaryInitial("u^2", "h", Depth(), 2)
+    # the model's coefficients are names too, as ymf resolves them (here a number and a function of x)
+    import sympy
+    x = sympy.Symbol("x", real=True)
+    coefficients = {"c": sympy.Float(2.0), "H": 1 + x}
+    assert _AuxiliaryInitial("c h H", "h", Depth(), 2, coefficients).uOfXT((0.5, 0.0), 0.0) == 2.0 * 2.0 * 1.5
 
 
 def test_cells_per_axis_reach_the_solver_that_takes_them_and_are_refused_by_the_one_that_does_not():
@@ -563,3 +603,43 @@ def test_a_level_sets_boundary_value_from_a_traces_is_dispatched_and_refused_by_
         [{"of": "φ", "via": "rdls", "at": "previous_step"}]            # on ncls, none on rdls itself
     with pytest.raises(RealizeError, match="trace.*another sub-problem's trace"):
         tank_sides(split)
+
+
+def _stored_box_split(tmp_path, mutate=None):
+    """ymf's split of box_inflow_stored.ymf (MESH_PREFIX a prefix beside it, the realizer reads only the .node/.ele
+    names when it builds, not when it reads the boundary)."""
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    for name in os.listdir(HERE):
+        if name.endswith(".ymf"):
+            shutil.copy(os.path.join(HERE, name), str(tmp_path / name))
+    spec = tmp_path / "box_inflow_stored.ymf"
+    spec.write_text(spec.read_text().replace("MESH_PREFIX", str(tmp_path / "box_inflow")))
+    doc, _, _ = load(str(spec))
+    doc = plain(doc)
+    if mutate:
+        mutate(doc)
+    return split_problem(doc, "convex_limited")
+
+
+def test_a_state_on_a_region_of_mesh_tags_holds_on_the_nodes_of_those_tags(tmp_path):
+    """`tags: [left]` is flag 4 of the stored mesh (boundary_tags): the inflow state holds on the nodes SWFlow calls
+    with flag 4 and on none of the others, wherever they are; the outflow on the other three tags is reflectingBCs off."""
+    from proteus.DispatchRun import shallow_water_boundary
+    boundary = shallow_water_boundary(_stored_box_split(tmp_path))
+    assert (boundary["name"], boundary["reflectingBCs"]) == ("outflow", False)
+    assert _imposed(boundary, (0.0, 5.0), flag=4) == {"water_height": 1.0, "x_mom": 1.5, "y_mom": 0.0}
+    assert _imposed(boundary, (0.0, 0.0), flag=1) == {}              # a corner of the bottom tag, x = 0 as it is
+    assert _imposed(boundary, (40.0, 5.0), flag=2) == {} and _imposed(boundary, (20.0, 10.0), flag=3) == {}
+    assert _imposed(boundary, (0.0, 5.0), flag=None) == {}
+
+
+def test_the_treatment_and_the_stated_tags_must_cover_every_tag_of_the_mesh(tmp_path):
+    from proteus.DispatchRun import RealizeError, shallow_water_boundary
+
+    def uncovered(doc):                       # the outflow region loses `top`: no condition says what holds there
+        for region in doc["model"]["strong_form"]["boundary_regions"]:
+            if region["name"] == "rest":
+                region["tags"] = ["bottom", "right"]
+    with pytest.raises(RealizeError, match="every boundary tag of the mesh"):
+        shallow_water_boundary(_stored_box_split(tmp_path, uncovered))

@@ -1,6 +1,7 @@
 import proteus
 from proteus.Gauges import open_history_file, on_hot_start, keep_steps_up_to
 from proteus import Profiling
+from proteus import BoundaryKinds
 import numpy as np
 from proteus import cmeshTools
 from proteus.csparsity import CSR_INDEX_DTYPE
@@ -969,7 +970,9 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     #: not the state the archived step ended with.
     _state_model_arrays = ("entropyResidualPerNode", "u_dof_old", "v_dof_old", "w_dof_old",
                            "u_dof_old_old", "v_dof_old_old", "w_dof_old_old")
-    _state_q_arrays = (('velocity', 0), ('velocityOld', 0))
+    #: ('velocityStar', 0) is computed by preStep for this model's own step, but RANS3PSed, which steps before it, reads
+    #: it as q_velocityStar_fluid at the start of the next step: it is the value the last preStep left
+    _state_q_arrays = (('velocity', 0), ('velocityOld', 0), ('velocityStar', 0))
 
     def state(self):
         m = getattr(self, "model", None)
@@ -993,7 +996,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             if name in state and hasattr(m, name):
                 getattr(m, name)[:] = state[name]
         for key in self._state_q_arrays:
-            m.q[key][:] = state["q_%s_%d" % key]
+            if "q_%s_%d" % key in state:  # an archive from before velocityStar was carried has two of the three
+                m.q[key][:] = state["q_%s_%d" % key]
         if "coef_ebqe_velocity_last" in state:
             self.ebqe_velocity_last[:] = state["coef_ebqe_velocity_last"]
 
@@ -1187,6 +1191,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
 
 
 class LevelModel(proteus.Transport.OneLevelTransport):
+    # per-face boundary kinds (BoundaryKinds); the kernels have no force-strong flag, they read isDOFBoundary_{u,v,w} per face point
+    implementsBoundaryKinds = True
     nCalls = 0
 
     def __init__(self,
@@ -2096,8 +2102,18 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         # possible/necessary
         log("dirichlet conditions")
         self.forceStrongConditions = coefficients.forceStrongDirichlet
+        # forceStrongDirichlet of the coefficients makes EVERY Dirichlet face strong. A declared setter says per face instead
+        # (BoundaryKinds): its 'strong' faces have the rows of their dofs replaced, the others stay weak; the kernel reads
+        # isDOFBoundary_{u,v,w} as the weak faces and the strong ones (BoundaryKinds.kernelIsDOFBoundary)
+        self.forceStrongAllFaces = bool(self.forceStrongConditions)
         self.dirichletConditionsForceDOF = {}
-        if self.forceStrongConditions:
+        self.declaredBoundaryKinds = [BoundaryKinds.declaresKinds(dofBoundaryConditionsSetterDict.get(cj)) for cj in range(self.nc)]
+        if any(self.declaredBoundaryKinds):
+            self.dirichletConditionsForceDOF = BoundaryKinds.strongRowsFromDeclared(
+                self, dofBoundaryConditionsSetterDict, range(self.nc),
+                refuseLegacyFlag="forceStrongDirichlet" if self.forceStrongAllFaces else None)
+            self.forceStrongConditions = True
+        elif self.forceStrongConditions:
             for cj in range(self.nc):
                 self.dirichletConditionsForceDOF[cj] = DOFBoundaryConditions(
                     self.u[cj].femSpace,
@@ -2134,6 +2150,10 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             self.stride.append(self.stride[1])
             self.numericalFlux.isDOFBoundary[
                 2] = self.numericalFlux.isDOFBoundary[1].copy()
+            self.numericalFlux.isStrongBoundary[
+                2] = self.numericalFlux.isStrongBoundary[1].copy()
+            self.numericalFlux.isOpenBoundary[
+                2] = self.numericalFlux.isOpenBoundary[1].copy()
             self.numericalFlux.ebqe[
                 ('u', 2)] = self.numericalFlux.ebqe[
                 ('u', 1)].copy()
@@ -2570,9 +2590,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["ebqe_turb_var_0"] = self.coefficients.ebqe_turb_var[0]
         argsDict["ebqe_turb_var_1"] = self.coefficients.ebqe_turb_var[1]
         argsDict["isDOFBoundary_p"] = self.pressureModel.numericalFlux.isDOFBoundary[0]
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
-        argsDict["isDOFBoundary_v"] = self.numericalFlux.isDOFBoundary[1]
-        argsDict["isDOFBoundary_w"] = self.numericalFlux.isDOFBoundary[2]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
+        argsDict["isDOFBoundary_v"] = BoundaryKinds.kernelIsDOFBoundary(self, 1)
+        argsDict["isDOFBoundary_w"] = BoundaryKinds.kernelIsDOFBoundary(self, 2)
         argsDict["isAdvectiveFluxBoundary_p"] = self.pressureModel.numericalFlux.ebqe[('advectiveFlux_bc_flag', 0)]
         argsDict["isAdvectiveFluxBoundary_u"] = self.ebqe[('advectiveFlux_bc_flag', 0)]
         argsDict["isAdvectiveFluxBoundary_v"] = self.ebqe[('advectiveFlux_bc_flag', 1)]
@@ -2910,9 +2930,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["ebqe_turb_var_0"] = self.coefficients.ebqe_turb_var[0]
         argsDict["ebqe_turb_var_1"] = self.coefficients.ebqe_turb_var[1]
         argsDict["isDOFBoundary_p"] = self.pressureModel.numericalFlux.isDOFBoundary[0]
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
-        argsDict["isDOFBoundary_v"] = self.numericalFlux.isDOFBoundary[1]
-        argsDict["isDOFBoundary_w"] = self.numericalFlux.isDOFBoundary[2]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
+        argsDict["isDOFBoundary_v"] = BoundaryKinds.kernelIsDOFBoundary(self, 1)
+        argsDict["isDOFBoundary_w"] = BoundaryKinds.kernelIsDOFBoundary(self, 2)
         argsDict["isAdvectiveFluxBoundary_p"] = self.pressureModel.numericalFlux.ebqe[('advectiveFlux_bc_flag', 0)]
         argsDict["isAdvectiveFluxBoundary_u"] = self.ebqe[('advectiveFlux_bc_flag', 0)]
         argsDict["isAdvectiveFluxBoundary_v"] = self.ebqe[('advectiveFlux_bc_flag', 1)]
@@ -2993,7 +3013,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             argsDict,
             self.coefficients.useExact)
 
-        if not self.forceStrongConditions and max(
+        if not self.forceStrongAllFaces and max(
             np.linalg.norm(
                 self.u[0].dof, np.inf), np.linalg.norm(
                 self.u[1].dof, np.inf), np.linalg.norm(

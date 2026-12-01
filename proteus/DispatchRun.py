@@ -847,29 +847,31 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
 
 class _AuxiliaryInitial(object):
     """The initial value of a relaxation auxiliary: ymf's expression of the depth's initial value (``h^2``, ``0``),
-    called as SWFlow calls an initial condition, ``uOfXT(X, t)``."""
+    called as SWFlow calls an initial condition, ``uOfXT(X, t)``. It is read in ymf's notation, so it may name the
+    model's coefficients too (a solitary wave's ``h w`` reads the wave's ``c``, ``d0``, ``A``, ``r``, ``xs`` and the
+    crest's ``H``); ``coefficients`` (name -> ymf's resolved value) are substituted as the expression is parsed."""
 
-    def __init__(self, text, depth_name, depth, dim):
-        import sympy
-        from sympy.parsing.sympy_parser import (convert_xor, implicit_multiplication, parse_expr,
-                                                standard_transformations)
-        symbols = {name: sympy.Symbol(name) for name in (depth_name, "x", "y", "z", "t")}
+    def __init__(self, text, depth_name, depth, dim, coefficients=None):
+        from ymf.symbolic.adr import to_code
+        from ymf.symbolic.language import Space, SymbolicError, parse_expression
+        from proteus.ADRProblem import _GLOBALS, _compile
         try:
-            expression = parse_expr(text, local_dict=symbols, transformations=standard_transformations + (
-                convert_xor, implicit_multiplication))
-        except (sympy.SympifyError, SyntaxError, TypeError, NameError) as exc:
-            raise RealizeError("an auxiliary's initial value %r is not an expression of %s, x, y, t: %s"
-                               % (text, depth_name, exc)) from None
-        extra = sorted(str(s) for s in expression.free_symbols - set(symbols.values()))
+            expression = parse_expression(text, Space(dim, {depth_name: 0}, coefficients or {}))
+        except SymbolicError as exc:
+            raise RealizeError("an auxiliary's initial value %r is not an expression of %s, x, y, t and the "
+                               "model's coefficients: %s" % (text, depth_name, exc)) from None
+        extra = sorted(s.name for s in expression.free_symbols if s.name not in (depth_name, "x", "y", "z", "t"))
         if extra:
-            raise RealizeError("an auxiliary's initial value %r reads %s: only the depth %s, x, y, t"
-                               % (text, ", ".join(extra), depth_name))
-        self.function = sympy.lambdify([symbols[depth_name], symbols["x"], symbols["y"], symbols["t"]], expression,
-                                       "numpy")
+            raise RealizeError("an auxiliary's initial value %r reads %s: only the depth %s, x, y, t and the "
+                               "model's coefficients" % (text, ", ".join(extra), depth_name))
+        self.code = _compile(to_code(expression))
+        self.globals = _GLOBALS
+        self.depth_name = depth_name
         self.depth = depth
 
     def uOfXT(self, X, t):
-        return float(self.function(self.depth.uOfXT(X, t), X[0], X[1], t))
+        scope = {self.depth_name: self.depth.uOfXT(X, t), "x": X[0], "y": X[1], "t": t}
+        return float(eval(self.code, self.globals, scope))
 
 
 class _OfPoint(object):
@@ -887,6 +889,12 @@ class _OfPoint(object):
         if self.dim > 2:
             ns["z"] = X[2]
         return eval(self.code, _GLOBALS, ns) + 0.0 * X[0]
+
+
+def _coefficient_values(doc, dim):
+    """The model's coefficients as ymf resolves them (name -> a number or an expression of x, y, t)."""
+    from ymf.symbolic.problem import _coefficients
+    return _coefficients(doc["model"]["strong_form"].get("coefficients") or {}, dim, strict=False)
 
 
 def _coefficient_code(doc, name, dim):
@@ -1020,11 +1028,15 @@ def shallow_water_boundary(split):
                                "a wall or an outflow holds on the boundary less the parts a state is stated on "
                                "(excluding), not on a part")
     if any(c.get("flags") is not None for c in treatment):
+        # SWFlow's treatment is one switch for the whole boundary (reflectingBCs): the treatment's tags and the tags a
+        # state is stated on (a region of tags, with no `part` of its own) between them cover every tag of the mesh
         tags = {int(v) for v in (region or {}).get("boundary_tags", {}).values()}
-        if any(not tags <= {int(f) for f in c["flags"]} for c in treatment if c.get("flags") is not None):
+        stated = {int(f) for c in states if c.get("flags") is not None and c.get("part") is None
+                  and c.get("where") is None for f in c["flags"]}
+        if any(not tags <= ({int(f) for f in c["flags"]} | stated) for c in treatment if c.get("flags") is not None):
             raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary: "
-                               "name every boundary tag of the mesh (%s) in each condition's region"
-                               % ", ".join(sorted(map(str, tags))))
+                               "name every boundary tag of the mesh (%s) in each condition's region, or state "
+                               "the rest" % ", ".join(sorted(map(str, tags))))
     stated = {c["part"] for c in states if c.get("part") is not None}
     for c in treatment:
         loose = [code for code in c.get("excluding") or [] if code not in stated]
@@ -1170,7 +1182,8 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
                                    % (model.subproblem, role))
             variables.append(variable)
             auxiliary_record[variable] = "%s = %s" % (by_role[role]["name"], by_role[role]["initial"])
-            initial[variable] = _AuxiliaryInitial(by_role[role]["initial"], depth[0], initial["water_height"], dim)
+            initial[variable] = _AuxiliaryInitial(by_role[role]["initial"], depth[0], initial["water_height"], dim,
+                                                  _coefficient_values(doc, dim))
     physical = dict(SWF.default_physical_parameters)
     for role, key in table.SHALLOW_WATER_COEFFICIENT_ROLES.items():
         physical[key] = _shallow_water_value(doc, _by_role(doc, role), dim)

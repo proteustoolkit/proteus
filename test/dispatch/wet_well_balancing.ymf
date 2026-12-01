@@ -1,0 +1,37 @@
+# test/SWFlow/wet_well_balancing.py (sw_model 1) as a spec: still water of depth 1 m over a flat bed in a 30 m x 25 m basin
+# (the deck's conical bathymetry is switched off in the deck: `return 0. * x`), on the deck's structured mesh (nnx = 81,
+# nny = (nnx - 1)//2 + 1 = 41: 80 x 40 cells), for a second. The boundary is the deck's, states on both axes: the depth
+# h = 1 and the discharge's x component 0 on x = 0 and 30, the y component 0 on y = 0 and 25 (reflecting_BCs False);
+# the auxiliaries take the depth's (h eta = h^2 = 1, h w = 0) and the discharge's x component's (h beta = 0).
+extends: dispersive_numerics.ymf
+
+model:
+  name: "Well balancing of still water, 30 m × 25 m (wet_well_balancing, sw_model 1), structured 80 × 40"
+  physical_model: {provenance: human_specified}
+  strong_form:
+    domain: "Ω = [0, 30] × [0, 25],  t ∈ (0, 1]"
+    boundary_regions:
+      - {name: all, where: "∂Ω"}
+    boundary_conditions:
+      - {region: all, part: "x = 0 or x = 30", variable: h, type: dirichlet, value: 1.0}
+      - {region: all, part: "x = 0 or x = 30", variable: q, type: dirichlet, component: x, value: 0.0}
+      - {region: all, part: "y = 0 or y = 25", variable: q, type: dirichlet, component: y, value: 0.0}
+    initial_conditions:
+      - {field: h, type: function, formula: "max(d0 − Z, 0)", units: m}
+      - {field: q, type: constant, value: 0.0}
+    coefficients:
+      g: {value: 9.81}
+      n: {value: 0.0}
+      θ: {value: 1.0}
+      Z: {value: 0.0}
+      α: {value: 0.0}
+      β: {value: 0.0}
+      d0: {value: 1.0}
+
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: relaxed_convex_limited
+      mesh: {cells: {x: 80, y: 40}}
+      step_control: {type: min_cfl, cfl: 0.33}
+      discretization: {outputs: 5}

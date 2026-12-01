@@ -208,7 +208,8 @@ def _spaces(problem, space, galerkin_saddle):
         _, pressure = velocity_pressure(problem)
     except ValueError:
         pressure = None
-    pinned = {e["component"] for e in problem.get("dirichlet") or []}
+    # a weakly imposed value does not constrain the test space (the boundary terms carry it)
+    pinned = {e["component"] for e in problem.get("dirichlet") or [] if e.get("imposed") != "weak"}
     trial, test = [], []
     for name, comps in problem["unknowns"].items():
         power = _SUPERSCRIPT.get(len(comps), "^%d" % len(comps)) if len(comps) > 1 else ""
@@ -219,6 +220,25 @@ def _spaces(problem, space, galerkin_saddle):
         trial.append("H1(Ω)" + power)
         test.append(("H1_0(Ω)" if pinned & set(comps) else "H1(Ω)") + power)
     return " × ".join(trial), " × ".join(test)
+
+
+def _dirichlet_text(problem):
+    """How the Dirichlet values enter the weak form: strongly (the test functions vanish where they are given) or
+    weakly (Nitsche: boundary terms that carry the value, so the test space is not constrained)."""
+    weak = [e for e in problem.get("dirichlet") or [] if e.get("imposed") == "weak"]
+    if not weak:
+        return ("Dirichlet values are imposed strongly, so the test functions vanish "
+                "where they are given.")
+    forms = {e.get("form") or "symmetric" for e in weak}
+    penalties = {e.get("penalty") for e in weak}
+    sign = {"symmetric": "+1", "nonsymmetric": "-1", "incomplete": "0"}
+    return ("Dirichlet values are imposed weakly (Nitsche, %s form): the test functions do not vanish "
+            "on the boundary, and the boundary integral carries the value through the consistency term "
+            "-∫∂Ω (a∇φ·n) w ds, the adjoint consistency term ∓∫∂Ω (a∇w·n)(φ - g) ds with sign %s, and the "
+            "penalty %s ∫∂Ω (u - g) w ds, g the given value."
+            % (", ".join(sorted(forms)), ", ".join(sign[f] for f in sorted(forms)),
+               "(%s)/h" % ", ".join(str(p) for p in sorted(penalties)) if None not in penalties
+               else "penalty/h (the constant is the numerical flux's own)"))
 
 
 def weak_form(problem, space, residuals, formulation, versions):
@@ -246,8 +266,8 @@ def weak_form(problem, space, residuals, formulation, versions):
         "bilinear": "\n".join(bilinear),
         "linear": "\n".join(linear),
         "boundary_conditions": (
-            "Dirichlet values are imposed strongly, so the test functions vanish "
-            "where they are given. A neumann or robin condition supplies its "
+            _dirichlet_text(problem) +
+            " A neumann or robin condition supplies its "
             "equation's boundary flux (f - a∇φ)·n; elsewhere the flux is the natural "
             "one (zero diffusive flux, outflow advective flux), and on periodic faces "
             "the fluxes cancel."),

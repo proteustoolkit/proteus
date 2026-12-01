@@ -4,3 +4,6 @@ graft scripts
 # The 1 MB issue-tracker export is not needed to build or run proteus.
 prune docs/issue_archive
 global-exclude .gitignore MANIFEST.in *.log *.xmf *.h5 *.so *.pyc .DS_Store
+# the FLCBDF extension (setup.py: flcbdfWrappers) is built from here: the wrapper, its .pxd (without it Cython does not know Vec) and the Daetk closure
+graft experimental/flcbdf/daetk
+include experimental/flcbdf/*.pyx experimental/flcbdf/*.pxd

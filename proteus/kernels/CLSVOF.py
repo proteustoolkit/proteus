@@ -3,6 +3,7 @@ import proteus.MeshTools
 from proteus.kernels.cCLSVOF import *
 import numpy as np
 from proteus import cmeshTools
+from proteus import BoundaryKinds
 from proteus.Transport import OneLevelTransport
 from proteus.Transport import TC_base, NonlinearEquation, Quadrature
 from proteus.Transport import logEvent, memory, FluxBoundaryConditions, Comm
@@ -281,6 +282,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         yield ArchiveField("vof", lm.vofDOFs)
 
 class LevelModel(proteus.Transport.OneLevelTransport):
+    # per-face boundary kinds (BoundaryKinds); the kernel has no force-strong flag, it reads isDOFBoundary_u per face point
+    implementsBoundaryKinds = True
     nCalls=0
     def __init__(self,
                  uDict,
@@ -659,9 +662,13 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                              self.nElementBoundaryQuadraturePoints_elementBoundary,
                              compKernelFlag)
         # strong Dirichlet boundary conditions
-        self.forceStrongConditions=False
-        if self.forceStrongConditions:
-            self.dirichletConditionsForceDOF = DOFBoundaryConditions(self.u[0].femSpace,dofBoundaryConditionsSetterDict[0],weakDirichletConditions=False)
+        self.forceStrongConditions = False  # the coefficients' flag has been ignored since the force-strong path was switched off
+        # per-face boundary kinds (BoundaryKinds): a declared setter replaces the rows of the dofs of its 'strong' faces; the
+        # kernel reads isDOFBoundary_u as the weak faces and the strong ones (BoundaryKinds.kernelIsDOFBoundary)
+        self.declaredBoundaryKinds = BoundaryKinds.declaresKinds(dofBoundaryConditionsSetterDict.get(0))
+        if self.declaredBoundaryKinds:
+            self.forceStrongConditions = True
+            self.dirichletConditionsForceDOF = BoundaryKinds.strongRowsFromDeclared(self, dofBoundaryConditionsSetterDict, [0])[0]
 
         if self.movingDomain:
             self.MOVING_DOMAIN=1.0
@@ -1264,7 +1271,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
         argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
         argsDict["ebqe_vos_ext"] = self.coefficients.ebqe_vos
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
         argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u',0)]
         argsDict["isFluxBoundary_u"] = self.ebqe[('advectiveFlux_bc_flag',0)]
         argsDict["ebqe_bc_flux_u_ext"] = self.ebqe[('advectiveFlux_bc',0)]
@@ -1322,7 +1329,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             self.mean_distance /= self.volume_domain
 
             if self.forceStrongConditions:#
-                for dofN,g in self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.iteritems():
+                for dofN,g in self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.items():
                     r[dofN] = 0
 
             if self.displayCFL:
@@ -1382,7 +1389,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
         argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
         argsDict["ebqe_vos_ext"] = self.coefficients.ebqe_vos
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
         argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u',0)]
         argsDict["isFluxBoundary_u"] = self.ebqe[('advectiveFlux_bc_flag',0)]
         argsDict["ebqe_bc_flux_u_ext"] = self.ebqe[('advectiveFlux_bc',0)]

@@ -10,6 +10,7 @@ differences at the last dump classified by state_oracle_allowlist.txt. The tests
   - a restart (hotStartMode=restart, which rebuilds the history) is NOT exact on an exact deck: the oracle can fail.
 """
 import os
+import shutil
 import subprocess
 
 import pytest
@@ -20,7 +21,8 @@ pytest.importorskip("h5py")
 here = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(here, "state_oracle_run.sh")
 
-# name: (DECKENV for step_retry_mpi.py, output times: the hot start time, then the next output time)
+# name: (DECKENV for step_retry_mpi.py, output times: the hot start time, then the next output time[, a directory of the
+# test tree the deck reads as ../<its name>])
 DECKS = {
     "damBreakLevelSet": ('DECK=damBreakLevelSet.py OPTS="he=0.1" FT=0.1 DTOUT=0.02', "0.04,0.06"),
     "damBreakLevelSet_turbulence": ('DECK=damBreakLevelSet.py OPTS="he=0.1 turbulence=1" FT=0.1 DTOUT=0.02', "0.04,0.06"),
@@ -42,11 +44,25 @@ DECKS = {
     # run it with DECKENV='DIR=salinity/levee_small SO=ls_CCS_ev_so.py LEVEE_STAB=5 LEVEE_FLOW_FCT=implicit')
     "circular_damBreak_sw2dcv": ('DIR=SWFlow SO="--SWEs circular_damBreak.py" OPTS="sw_model=0 final_time=0.3 dt_output=0.1"',
                                  "0.1,0.2"),
+    # the shifted-boundary cylinder (RANS3PF with the pressure-increment projection, Pres and PresInc, an immersed particle,
+    # systemStepExact turned on so that the dump is taken where the run lands a step on an output time): the particle's force
+    # reads Pres.p_sharp_dof (C14 note 3.5 row i), the dofs read nothing of it
+    # RANS3PSed (sediment) stepping before RANS3PF (fluid) with the pressure projection, VOS and the level set models, in a
+    # 2D bed (C14 note 3.5 row k): the sediment model reads the fluid's star velocity as the last preStep left it
+    "bed_sediment": ('DIR=RANS3PSed/bed_sediment SO="tank_so.py" OPTS="duration=0.06 dtout=0.01 refinement=10" STEPEXACT=1',
+                     "0.021,0.051"),
+    # the monitor-function mesh motion (C14 note 3.5 row p): five fixed steps of test/MoveMeshMonitor, each displacing the mesh
+    "movemesh_monitor": ('DIR=MoveMeshMonitor SO="movemesh_monitor_steps_so.py -O petsc.options.asm" OPTS="" STEPEXACT=1',
+                         "0.002,0.004"),
+    "cylinder_sbm": ('DIR=cylinder2D/sbm_method SO="cylinder_so.py" OPTS="T=0.03 onlySaveFinalSolution=False" STEPEXACT=1',
+                     "0.015,0.02", "cylinder2D/ibm_method"),
 }
 
 
 def _run(tmp_path, deck, mode="continue"):
-    deckenv, times = DECKS[deck]
+    deckenv, times = DECKS[deck][:2]
+    if len(DECKS[deck]) > 2:
+        shutil.copytree(os.path.join(here, DECKS[deck][2]), str(tmp_path / os.path.basename(DECKS[deck][2])))
     env = dict(os.environ, DECKENV=deckenv, HEAD="1")
     subprocess.run(["sh", SCRIPT, str(tmp_path), times, mode], env=env, check=True, capture_output=True, text=True,
                    timeout=1800)

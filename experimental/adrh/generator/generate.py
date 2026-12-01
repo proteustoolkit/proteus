@@ -572,17 +572,129 @@ def _emit_supg(s):
     return out
 
 
+_INERTIA = {None: "Conservative", "conservative_inertia": "Conservative", "nonconservative_inertia": "Nonconservative"}
+
+
+def _specialization_vms(spec):
+    """A system with a stabilization (ASGS/VMS): the incompressible Navier-Stokes of the two-phase flow sub-problem, read from its
+    ADR slots (vms.h's template). The unknown with no time term is the pressure (the constraint), those with one are velocities.
+    Every slot is generated as the expression over a scalar type S; the Jacobian is the template's, by forward-mode AD."""
+    dim, adr, kernel = spec["dim"], spec["adr"], spec["kernel"]
+    where = "%s (%dD)" % (kernel, dim)
+    problems = []
+    comps = adr["components"]
+    nc = len(comps)
+    if nc != dim + 1 or len(adr["equations"]) != nc:
+        raise GeneratorError("%s: the VMS template takes a pressure and %d velocity components, not %d equations" % (where, dim, len(adr["equations"])))
+    eqs = {e["component"]: e for e in adr["equations"]}
+    vel = [c for c in comps if "mass" in eqs[c]]
+    pres = [c for c in comps if "mass" not in eqs[c]]
+    if len(pres) != 1 or len(vel) != dim:
+        problems.append("the equations have %d with a time term and %d without (the template needs %d and 1: velocities and the "
+                        "incompressibility constraint)" % (len(vel), len(pres), dim))
+    stab = spec["stabilization"]
+    if stab.get("method") != "ASGS":
+        problems.append("stabilization %s on a system: the template implements ASGS (the residual-based VMS)" % stab.get("method"))
+    if stab.get("tau", "metric") != "metric":
+        problems.append("tau: %s: the template implements the metric tau (proteus useMetrics = 1)" % stab.get("tau"))
+    sc = stab.get("shock_capturing")
+    if not isinstance(sc, dict) or "factor" not in sc:
+        problems.append("shock_capturing without a factor: the template's C_dc is the spec's factor")
+        sc = {"factor": 0.0}
+    for key in ("beta", "reference"):
+        if key in sc:
+            problems.append("shock_capturing %s: the template's viscosity is C_dc |R| / sqrt(G:G) (it has no beta/reference)" % key)
+    if problems:
+        raise GeneratorError("%s cannot be generated:\n  - %s" % (where, "\n  - ".join(problems)))
+    inertia_form = spec.get("inertia_form")
+    if inertia_form not in _INERTIA:
+        raise GeneratorError("%s: inertia form %r (the template knows conservative_inertia and nonconservative_inertia)" % (where, inertia_form))
+    p = comps.index(pres[0])
+    velocities = [comps.index(c) for c in vel]
+    # the structure the nonconservative rewrite and the template's strong residual use
+    for c in vel:
+        if list(eqs[c]["mass"]["dm"]) != [c]:
+            problems.append("the time term of %s depends on %s (the template takes m_c with dm/du_c only)"
+                            % (c, ", ".join(k for k in eqs[c]["mass"]["dm"] if k != c)))
+        if "hamiltonian" in eqs[c]:
+            problems.append("a Hamiltonian in the equation of %s (the template reads the convection from the flux and df)" % c)
+    if "hamiltonian" in eqs[pres[0]] or "reaction" in eqs[pres[0]] or "advection" not in eqs[pres[0]]:
+        problems.append("the equation of %s is not a pure flux (the template: constraint = div of the flux of the velocities)" % pres[0])
+    elif inertia_form == "nonconservative_inertia" and [x.strip() for x in eqs[pres[0]]["advection"]["f"]] != vel:
+        problems.append("the nonconservative rewrite uses the continuity row, which must be div %s (it is div of %s)"
+                        % ("(" + ", ".join(vel) + ")", eqs[pres[0]]["advection"]["f"]))
+    if spec.get("mesh_symbols"):
+        problems.append("mesh symbols %s in the equations (the template takes no h in the coefficients)" % ", ".join(spec["mesh_symbols"]))
+    names = {c: "U[%d]" % i for i, c in enumerate(comps)}
+    for k, c in enumerate(_COORDINATES[:dim]):
+        names.setdefault(c, "X[%d]" % k)
+    used = {n.id for e in adr["equations"] for text in _collect(e) for n in ast.walk(ast.parse(text, mode="eval")) if isinstance(n, ast.Name)}
+    layout = [c for r in (spec.get("reads") or {}).values() for c in r.get("components", []) if c in used]
+    for i, c in enumerate(layout):
+        names[c] = "fld[%d]" % i
+    tr = _code(None, problems, None)
+    lines = []
+    for ci, c in enumerate(comps):
+        e = eqs[c]
+        if "mass" in e:
+            lines.append("T.m[%d] = %s;" % (ci, tr(e["mass"]["m"], "mass of " + c, names)))
+            lines.append("T.dm[%d] = %s;" % (ci, tr(e["mass"]["dm"][c], "dm of " + c, names)))
+        if "advection" in e:
+            for k in range(dim):
+                lines.append("T.f[%d][%d] = %s;" % (ci, k, tr(e["advection"]["f"][k], "f[%d] of %s" % (k, c), names)))
+            for d, strings in e["advection"]["df"].items():
+                for k in range(dim):
+                    if strings[k] not in ("0", "0.0"):
+                        lines.append("T.df[%d][%d][%d] = %s;" % (ci, comps.index(d), k, tr(strings[k], "df of %s by %s" % (c, d), names)))
+        if "reaction" in e:
+            lines.append("T.r[%d] = %s;" % (ci, tr(e["reaction"]["r"], "reaction of " + c, names)))
+        for pot, ent in (e.get("diffusion") or {}).items():
+            for i in range(dim):
+                for k in range(ent["rowptr"][i], ent["rowptr"][i + 1]):
+                    lines.append("T.a[%d][%d][%d][%d] = %s;" % (ci, comps.index(pot), i, ent["colind"][k],
+                                                                tr(ent["a"][k], "diffusion of %s in %s" % (c, pot), names)))
+    if problems:
+        raise GeneratorError("%s cannot be generated:\n  - %s" % (where, "\n  - ".join(problems)))
+    return dict(kernel=kernel, dim=dim, flavor="vms", nc=nc, pressure=p, velocities=velocities, lines=lines, layout=layout,
+                inertia=_INERTIA[inertia_form], inertia_form=inertia_form, lagged=bool(stab.get("lagged")),
+                sc_factor=float(sc["factor"]), sc_lagged=bool(sc.get("lagged", True)),
+                uses_x=any("X[" in l for l in lines), comps=comps)
+
+
+def _emit_vms(s):
+    dim, kernel, nc = s["dim"], s["kernel"], s["nc"]
+    return ["  template <>", "  struct %sCoefficients<%d>" % (kernel, dim), "  {",
+            "    static constexpr bool available = true;",
+            "    // unknowns (the functor's order): %s; per-point reads fld[]: %s" % (", ".join(s["comps"]), ", ".join(s["layout"]) or "none"),
+            "    // the boundary faces are not generated: the engine's navierStokesExteriorFace (rans2p.h) takes them",
+            "    static constexpr int nc = %d, nSpace = %d, nFields = %d, pressure = %d;" % (nc, dim, len(s["layout"]), s["pressure"]),
+            "    static constexpr int vel[%d] = {%s};" % (dim, ", ".join(str(v) for v in s["velocities"])),
+            "    // the spec's inertia form (from_weak_form: %s) and ASGS words (lagged subgrid error, shock-capturing factor and lag)" % (s["inertia_form"] or "unstated: as written"),
+            "    static constexpr Inertia inertia = Inertia::%s;" % s["inertia"],
+            "    static constexpr bool subgridLagged = %s, scLagged = %s;" % (str(s["lagged"]).lower(), str(s["sc_lagged"]).lower()),
+            "    static constexpr double scFactor = %r;" % s["sc_factor"],
+            "    template <class S>",
+            "    ADRH_FN ADRH_FORCE_INLINE void evaluate(const double *fld, const double *X, const S *U, FlowTerms<S, %d, %d> &T) const" % (nc, dim),
+            "    {", "      (void)fld; (void)X; (void)U;"] + ["      " + l for l in s["lines"]] + ["    }", "  };", ""]
+
+
 def emit(specs):
     by = {}
     for s in specs:
         by.setdefault(s["kernel"], []).append(s)
     out = ["// GENERATED by experimental/adrh/generator/generate.py from ymf's plain-data sub-problem records; do not edit.",
            "// Inputs: " + ", ".join("%s %dD" % (s["kernel"], s["dim"]) for s in specs),
-           "#pragma once", '#include <cmath>', '#include "portable.h"', '#include "dual.h"', '#include "vof.h"', '#include "masked.h"', "",
+           "#pragma once", '#include <cmath>', '#include "portable.h"', '#include "dual.h"', '#include "vof.h"', '#include "masked.h"',
+           '#include "vms.h"', "",
            "namespace adrh", "{", "namespace generated", "{"]
     for kernel, group in by.items():
         out.append("  template <int nS_>\n  struct %sCoefficients { static constexpr bool available = false; };" % kernel)
         for spec in group:
+            if len(spec["adr"]["equations"]) > 1 and spec.get("stabilization"):
+                s = _specialization_vms(spec)
+                body = _emit_vms(s)
+                out += body
+                continue
             s = _specialization_supg(spec) if spec.get("stabilization") else _specialization_terms(spec)
             body = _emit_supg(s) if s["flavor"] == "supg" else _emit_terms(s)
             body[2] = body[2]       # struct line kept

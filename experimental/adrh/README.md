@@ -825,3 +825,28 @@ ADR form (`generator/inputs/*.json`, written by `generator/make_inputs.py` from 
 place of vof.h's and ncls.h's. `python generator_test.py` (`mpiexec -n 2 python generator_test.py` for the partitioned check)
 compares the two modules; `ADRH_MODULE=adrh_gen python vof_test.py` runs the proteus-fixture test on the generated functor.
 The report is `GENERATOR_SPIKE_REPORT_2026-11-16.md` next to the campaign notes.
+
+## RANS2P generated (`vms.h`, `vms_test.py`, `engine_run.py`; C19 RANS2P round, 2026-11-30)
+
+The generator (`generator/generate.py`) reads the spec's flow sub-problem (three equations, `stabilization: {method: ASGS, ...}`) and emits
+`FlowCoefficients<nS>`: the slots of ymf's ADR form (`m`, `dm`, `f`, `df`, the diffusion tensors `a`, `r`) of every equation as expressions over a
+scalar type, plus the spec's words as constants (`from_weak_form` = the inertia form, `stabilization.lagged`, the shock-capturing factor and its
+lag). `vms.h` is the ASGS/VMS template for any such functor, written once: the Galerkin terms, the strong residuals linearized at the subgrid
+state, tau (metric), tau_p, the adjoint terms with proteus's three switches, the lagged shock-capturing viscosity, the next viscosity, the CFL and
+the velocity as outputs. The Jacobian is the exact derivative of the template's residual by forward-mode AD (`dual.h`): it is proteus's Jacobian
+where proteus differentiates exactly, and its Picard Jacobian where the subgrid velocity is lagged (the lagged state is a constant). The
+conservative spec is rewritten to the non-conservative inertia form (`rho (v_t + v.grad v)`) by the continuity row when the spec says
+`nonconservative_inertia`: `H_c = sum df_cd d_I U_d - dm_c u_c (sum df_pd d_I U_d)`.
+
+* `vms_test.py` (module `adrh_gen`, ctest `gen_vms_test`): per element and assembled against proteus's RANS2P2D on `rans2p_damBreak_he0.05.npz`, block
+  by block; the spec's own viscosity law; the lagging theory; 3D against the hand-written `rans2p.h` on random tetrahedra.
+* `engine_run.py` / `engine_kernel.py` (not in ctest: they need a proteus build): the real `damBreakLevelSet` deck with RANS2P's calls answered
+  by the engine (generated elements + the engine's faces), modes `proteus|engine|check|shadow`; see its docstring.
+* What the spec cannot state and proteus's RANS2P does (each a bit of the driver or the template, each an ask for ymf): the density and viscosity
+  mixing by a *bounded* indicator (`clip(vf, 0, 1)`; the driver clamps chi); the viscosity mixing law (`mu = rho nu` with `nu` mixed, not
+  `mu` mixed: the spec as written differs on interface elements, `flow_nc`; `flow_proteus` is the spec with `mu = rho (nu_w (1-chi) + nu_a chi)`);
+  the non-conservative inertia (ymf's symbolic layer reads no `from_weak_form`: the label is carried to the generator by `make_inputs`; `rho dv/dt`
+  with a varying `rho` is "not of the form c dt(e)" in ymf's ADR form); the three SGE switches (`MOMENTUM_SGE`, `PRESSURE_SGE`, `VELOCITY_SGE`)
+  and `Ct`, `Cd` (4, 36) are template constants; the lag delay (proteus aliases the subgrid velocity and the viscosity to the current iterate
+  until each switches to lagging, independently: four variants `flow_proteus` (both lagged), `flow_unlagged`, `flow_alias`, `flow_sc_alias`);
+  the faces are not generated (`navierStokesExteriorFace`).

@@ -314,7 +314,7 @@ if opts.dataDir != '':
                 "Exiting parun, failed creating dataDir = {0}\n{1}".format(
                     opts.dataDir,
                     str(e)))
-            comm.comm.tompi4py().Abort()
+            runtime.abort_job(comm.comm.tompi4py())
             raise#just in case
     comm.barrier()
     if os.path.exists(opts.dataDir):
@@ -324,12 +324,12 @@ if opts.dataDir != '':
             print("Processor {0} cannot write to datatDir = {1}".format(
                 comm.rank(),
                 opts.dataDir))
-            comm.comm.tompi4py().Abort()
+            runtime.abort_job(comm.comm.tompi4py())
     else:
         print("Processor {0} cannot access datatDir = {1}".format(
             comm.rank(),
             opts.dataDir))
-        comm.comm.tompi4py().Abort()
+        runtime.abort_job(comm.comm.tompi4py())
     from proteus import Profiling
     Profiling.logDir = opts.dataDir
 # Initialise datafile
