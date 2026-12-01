@@ -19,8 +19,9 @@ from proteus import ADRProblem, NumericalFlux
 #: L2 errors of the 1.x solve of the notebook's example on 41 x 41 and 81 x 81 nodes
 NOTEBOOK_1X = (2.22315236225385489e-03, 5.67778131016844737e-04)
 
-#: the strong-Dirichlet solve of the same problem on 20 and 40 cells, measured on strong-form f83c2c27 and on this
-#: branch: bitwise the same
+#: the strong-Dirichlet solve of the same problem on 20 and 40 cells, measured on the Mac on strong-form f83c2c27 and on
+#: this branch: bitwise the same there. Another platform's libm and BLAS round differently in the last digits (the Linux
+#: legs differ), so a pin from another build is compared to a relative 1e-12, not bitwise.
 STRONG_20_40 = [0.008913054693133476, 0.0023378428066718198]
 
 SPACES = {"u": ("CG", 1)}
@@ -104,8 +105,16 @@ def test_a_strong_condition_is_imposed_as_before(stated):
 
 
 def test_a_strong_condition_gives_the_pinned_errors():
-    """Measured on the branch this one is stacked on (strong-form, f83c2c27): the strong solve does not move."""
-    assert errors(poisson(), cells=(20, 40)) == STRONG_20_40
+    """Measured on the branch this one is stacked on (strong-form, f83c2c27): the strong solve does not move.
+
+    The pin is from the Mac, so it is compared to a relative 1e-12 (platform libm/BLAS rounding); the bitwise check
+    is against the same build, in the next test."""
+    assert numpy.allclose(errors(poisson(), cells=(20, 40)), STRONG_20_40, rtol=1e-12, atol=0.0)
+
+
+def test_saying_strong_is_the_same_solve_bitwise():
+    """`imposed: strong` is the default: same code path, same build, so the errors are equal bit for bit."""
+    assert errors(poisson("strong"), cells=(20, 40)) == errors(poisson(), cells=(20, 40))
 
 
 # --- the other forms and penalties ------------------------------------------------------------------------------------
