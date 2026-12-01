@@ -16,6 +16,12 @@
 
 namespace proteus
 {
+  /** MPI_Abort(comm, 1) after the output of this rank is flushed and has had
+   *  time to reach the launcher (0.2 s; runtime.drain_before_abort is the
+   *  Python side). Every MPI_Abort of the C++ sources goes through it.
+   *  Defined in partitioning.cpp. */
+  [[noreturn]] void abortAfterDrain(const MPI_Comm& comm);
+
   //--memory profiling
   /*
    * Author:  David Robert Nadeau
@@ -144,8 +150,9 @@ namespace proteus
     MPI_Allreduce(&current,&current_global,1,MPI_DOUBLE,MPI_MAX,PROTEUS_COMM_WORLD);
     if (current > max_rss_gb)
       {
-        std::cout<<"Raising PETSC_ERR_MEM, Memory usage  on rank "<<rank<<'\t'<<current<<"GB"<<'\t'<<"limit "<<max_rss_gb<<std::endl;
-        SETERRABORT(PROTEUS_COMM_WORLD,PETSC_ERR_MEM,"Exceeded Proteus memory limit");
+        std::cerr<<"Raising PETSC_ERR_MEM, Memory usage  on rank "<<rank<<'\t'<<current<<"GB"<<'\t'<<"limit "<<max_rss_gb<<std::endl
+                 <<"Exceeded Proteus memory limit (PETSC_ERR_MEM)"<<std::endl;
+        abortAfterDrain(PROTEUS_COMM_WORLD);
       }
     if (rank ==  0)
       std::cout<<msg<<std::endl

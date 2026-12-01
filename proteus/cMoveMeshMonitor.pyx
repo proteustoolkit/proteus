@@ -13,6 +13,7 @@ INDEX_DTYPE = np.dtype('i%d' % sizeof(proteus_index_t))  # dtype of proteus_inde
 from proteus import MeshSmoothing as ms
 from proteus cimport MeshSmoothing as ms
 from proteus import Comm
+from proteus.runtime import abort_job
 from mpi4py import MPI
 
 
@@ -525,7 +526,7 @@ cdef class cCoefficients:
                                                 fixed_dir[1],
                                                 fixed_dir[2])
                                             print('dot: ', dot)
-                                            comm.Abort()
+                                            abort_job(comm)
                                 if inside_eN:
                                     xi = femSpace.elementMaps.getInverseValue(nearestN, coords)
                                     # line below needs optimisation:
@@ -726,7 +727,7 @@ cdef class cCoefficients:
                                                 fixed_dir[1],
                                                 fixed_dir[2])
                                             print('dot: ', dot)
-                                            comm.Abort()
+                                            abort_job(comm)
                                 if inside_eN:
                                     xi = femSpace.elementMaps.getInverseValue(nearestN, coords)
                                     # line below needs optimisation:

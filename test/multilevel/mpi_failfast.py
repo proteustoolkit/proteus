@@ -17,7 +17,8 @@ def _abort_job(exc_type, exc, tb):
     sys.stderr.flush()
     mpi = sys.modules.get('mpi4py.MPI')
     if mpi is not None and mpi.Is_initialized() and not mpi.Is_finalized():
-        mpi.COMM_WORLD.Abort(1)
+        from proteus.runtime import abort_job
+        abort_job(mpi.COMM_WORLD, 1)
     sys.exit(1)
 
 

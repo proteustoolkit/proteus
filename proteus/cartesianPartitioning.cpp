@@ -597,7 +597,7 @@ void numberCountedEntities(const MPI_Comm& comm, int rank, int size, std::map<In
       if (it == ownedOld.end() || *it != recvOld[i])
         {
           std::cerr<<"generateCartesianSubdomain: rank "<<rank<<" was asked for an entity it does not own"<<std::endl;
-          MPI_Abort(comm,1);
+          abortAfterDrain(comm);
         }
       reply[i] = offsets[rank] + Index(it - ownedOld.begin());
     }
@@ -644,7 +644,7 @@ int checkedInt(const MPI_Comm& comm, Index i)
   if (i > Index(2147483647))
     {
       std::cerr<<"generateCartesianSubdomain: "<<i<<" does not fit in a proteus int"<<std::endl;
-      MPI_Abort(comm,1);
+      abortAfterDrain(comm);
     }
   return int(i);
 }
@@ -995,26 +995,26 @@ int generateCartesianSubdomain(const MPI_Comm& PROTEUS_COMM_WORLD, int kind, int
   if (kind < QUAD || kind > TET)
     {
       cerr<<"generateCartesianSubdomain: kind "<<kind<<" is not quadrilateral, hexahedron, triangle or tetrahedron"<<endl;
-      MPI_Abort(PROTEUS_COMM_WORLD,1);
+      abortAfterDrain(PROTEUS_COMM_WORLD);
     }
   const bool flat = kind == QUAD || kind == TRI;
   if (rankGrid[0]*rankGrid[1]*rankGrid[2] != size || (flat && rankGrid[2] != 1))
     {
       cerr<<"generateCartesianSubdomain: rank grid "<<rankGrid[0]<<"x"<<rankGrid[1]<<"x"<<rankGrid[2]
           <<" for "<<size<<" ranks"<<endl;
-      MPI_Abort(PROTEUS_COMM_WORLD,1);
+      abortAfterDrain(PROTEUS_COMM_WORLD);
     }
   if (nLayersOfOverlap != 1)
     {
       cerr<<"generateCartesianSubdomain: only one layer of overlap so far, not "<<nLayersOfOverlap<<endl;
-      MPI_Abort(PROTEUS_COMM_WORLD,1);
+      abortAfterDrain(PROTEUS_COMM_WORLD);
     }
   CartesianGrid g(kind, triangleFlag, nn, L, rankGrid, level, origin);
   for (int d = 0; d < g.dim; d++)
     if (g.nn[d] < 2)
       {
         cerr<<"generateCartesianSubdomain: need at least two nodes along each axis"<<endl;
-        MPI_Abort(PROTEUS_COMM_WORLD,1);
+        abortAfterDrain(PROTEUS_COMM_WORLD);
       }
   const vector<vector<int> > slots = g.boundarySlots(), pairs = g.edgePairs();
   const int nElementBoundaries_element = int(slots.size()), nNodes_elementBoundary = int(slots[0].size());

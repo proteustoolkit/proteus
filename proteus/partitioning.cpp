@@ -120,8 +120,10 @@ void writeErrorLine(const std::string& line)
     }
 }
 
+}//namespace (the unnamed one: abortAfterDrain is declared in partitioning.h, cartesianPartitioning.cpp and the memory limit use it)
+
 /* MPI_Abort on comm, after the output has had time to reach the launcher. Every
-   abort in this file goes through here (the message, if any, is already written). */
+   MPI_Abort in the C++ sources goes through here (the message, if any, is already written). */
 [[noreturn]] void abortAfterDrain(const MPI_Comm& comm)
 {
   std::cerr.flush();
@@ -135,6 +137,9 @@ void writeErrorLine(const std::string& line)
   MPI_Abort(comm, 1);
   std::abort();
 }
+
+namespace
+{
 
 /* The message, then MPI_Abort on comm. */
 [[noreturn]] void abortWith(const MPI_Comm& comm, const std::string& message)
