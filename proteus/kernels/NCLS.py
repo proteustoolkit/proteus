@@ -3,6 +3,7 @@ import proteus.MeshTools
 from proteus.kernels.cNCLS import *
 import numpy as np
 from proteus import cmeshTools
+from proteus import BoundaryKinds
 from proteus.Transport import OneLevelTransport, cfemIntegrals, SparseMat
 from proteus.LinearAlgebraTools import ParVec_petsc4py
 from proteus.Transport import TC_base, logEvent, NonlinearEquation, Quadrature, Comm
@@ -459,6 +460,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
 
 
 class LevelModel(OneLevelTransport):
+    # per-face boundary kinds (BoundaryKinds); the kernel has no force-strong flag, it reads isDOFBoundary_u per face point
+    implementsBoundaryKinds = True
     nCalls = 0
 
     def __init__(self,
@@ -868,9 +871,13 @@ class LevelModel(OneLevelTransport):
                                self.nElementBoundaryQuadraturePoints_elementBoundary,
                                compKernelFlag)
 
-        self.forceStrongConditions = False
-        if self.forceStrongConditions:
-            self.dirichletConditionsForceDOF = DOFBoundaryConditions(self.u[0].femSpace, dofBoundaryConditionsSetterDict[0], weakDirichletConditions=False)
+        self.forceStrongConditions = False  # the coefficients' flag has been ignored since the force-strong path was switched off
+        # per-face boundary kinds (BoundaryKinds): a declared setter replaces the rows of the dofs of its 'strong' faces; the
+        # kernel reads isDOFBoundary_u as the weak faces and the strong ones (BoundaryKinds.kernelIsDOFBoundary)
+        self.declaredBoundaryKinds = BoundaryKinds.declaresKinds(dofBoundaryConditionsSetterDict.get(0))
+        if self.declaredBoundaryKinds:
+            self.forceStrongConditions = True
+            self.dirichletConditionsForceDOF = BoundaryKinds.strongRowsFromDeclared(self, dofBoundaryConditionsSetterDict, [0])[0]
 
         if self.movingDomain:
             self.MOVING_DOMAIN = 1.0
@@ -1306,7 +1313,7 @@ class LevelModel(OneLevelTransport):
         argsDict["elementBoundaryElementsArray"] = self.mesh.elementBoundaryElementsArray
         argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
         argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
         argsDict["ebqe_rd_u_ext"] = self.ebqe_rd_u_for_kernel()
         argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u', 0)]
         argsDict["ebqe_u"] = self.ebqe[('u', 0)]
@@ -1441,7 +1448,7 @@ class LevelModel(OneLevelTransport):
         argsDict["elementBoundaryElementsArray"] = self.mesh.elementBoundaryElementsArray
         argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
         argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
         argsDict["ebqe_rd_u_ext"] = self.ebqe_rd_u_for_kernel()
         argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u', 0)]
         argsDict["csrColumnOffsets_eb_u_u"] = self.csrColumnOffsets_eb[(0, 0)]
@@ -1505,7 +1512,7 @@ class LevelModel(OneLevelTransport):
         argsDict["elementBoundaryElementsArray"] = self.mesh.elementBoundaryElementsArray
         argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
         argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
-        argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
+        argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
         argsDict["ebqe_rd_u_ext"] = self.ebqe_rd_u_for_kernel()
         argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u', 0)]
         argsDict["csrColumnOffsets_eb_u_u"] = self.csrColumnOffsets_eb[(0, 0)]
@@ -1645,7 +1652,7 @@ class LevelModel(OneLevelTransport):
             argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
             argsDict["elementBoundaryMaterialTypes"] = self.mesh.elementBoundaryUserFlags
             argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
-            argsDict["isDOFBoundary_u"] = self.numericalFlux.isDOFBoundary[0]
+            argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
             argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u', 0)]
             argsDict["ebqe_u"] = self.ebqe[('u', 0)]
             self.ncls.calculateWaterline(argsDict)

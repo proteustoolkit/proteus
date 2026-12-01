@@ -131,3 +131,48 @@ def split(gReturn):
         return gReturn[0], gReturn[1]
     except TypeError:
         return gReturn, 1
+
+
+def kernelIsDOFBoundary(model, ci):
+    """``isDOFBoundary`` of component ``ci`` for a kernel that has no force-strong flag: the weak faces AND the strong ones.
+
+    A strong face has ``isDOFBoundary`` 0 in the flux class (it must not get the weak term in the flux's own arrays), but
+    the kernel keeps imposing its datum in the boundary flux there (an upwinded inflow value, a Dirichlet value), as a
+    model that forces its Dirichlet dofs always did: the rows of the dofs are replaced in python, so the weak terms of the
+    face only reach rows that are replaced. A face declared open has neither. Without a strong point this is the flux
+    class's own array (nothing changes for a problem that declares no kinds)."""
+    nf = model.numericalFlux
+    strong = getattr(nf, 'isStrongBoundary', {}).get(ci)
+    if strong is None or not strong.any():
+        return nf.isDOFBoundary[ci]
+    import numpy
+    cache = model.__dict__.setdefault('_kernelIsDOFBoundary', {})
+    if ci not in cache or cache[ci].shape != strong.shape:
+        cache[ci] = numpy.zeros(strong.shape, 'i')
+    numpy.maximum(nf.isDOFBoundary[ci], strong, out=cache[ci])
+    return cache[ci]
+
+
+def strongRowsFromDeclared(model, setterDict, components, refuseLegacyFlag=None):
+    """The rows a model with declared setters replaces: ``{cj: DOFBoundaryConditions}`` for the declared components of
+    ``setterDict`` among ``components`` (collected from the faces that say ``strong`` only, decided by the declaration
+    so that the parallel authority of a shared dof is collective), and ``{}`` when no setter is declared. A
+    component that is not declared gets a weak (empty) one, as the kinds of the others say nothing about it.
+
+    ``refuseLegacyFlag`` is the name of a legacy all-faces flag that is set (a string, for the message) or ``None``:
+    a declared setter says per face which faces are strong, so the two together are refused."""
+    from proteus.FemTools import DOFBoundaryConditions
+    declared = {cj: declaresKinds(setterDict.get(cj)) for cj in components}
+    if not any(declared.values()):
+        return {}
+    if refuseLegacyFlag:
+        raise ValueError("%s makes every Dirichlet face strong; a setter that declares per-face kinds "
+                         "(BoundaryKinds.declare) says which faces are strong itself: drop %s" % (refuseLegacyFlag, refuseLegacyFlag))
+    rows = {}
+    for cj in components:
+        fs = model.u[cj].femSpace
+        if declared[cj]:
+            rows[cj] = DOFBoundaryConditions(fs, setterDict[cj], weakDirichletConditions=False, strongFacesOnly=True)
+        else:
+            rows[cj] = DOFBoundaryConditions(fs, None, weakDirichletConditions=True)
+    return rows
