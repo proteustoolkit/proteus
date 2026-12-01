@@ -1,0 +1,50 @@
+# test/SWFlow/santos_step.py with sw_model 1 (the dispersive model, GN_SW2DCV) as a spec: santos_step.ymf's solitary wave
+# over a step, 30 m x 2 m on the deck's structured 80 x 8 cells, for half a second, solved by the hyperbolic relaxation
+# (h, hu, hv and the auxiliaries h eta, h w, h beta). The auxiliaries start as the deck's: h eta = h^2 and h beta = 0 are
+# the roles' defaults; h w is the deck's hw_at_t0, the solitary wave's -h^2 c d0 H'/H^2 with H = d0 + A sech^2(r (x - xs))
+# the crest's height, an initial value that READS THE MODEL'S COEFFICIENTS (c, d0, A, r, xs, H). The boundary states are
+# santos_step.ymf's: the auxiliaries take the depth's (h eta = h^2, h w = 0: none stated here) and the discharge's x
+# component's (h beta = 0 on x = +-15, the deck's hbeta_DBC).
+extends: dispersive_numerics.ymf
+
+model:
+  name: "Solitary wave over a step, 30 m × 2 m (santos_step, sw_model 1), structured 80 × 8"
+  physical_model: {provenance: human_specified}
+  strong_form:
+    domain: "Ω = [-15, 15] × [0, 2],  t ∈ (0, 0.5]"
+    boundary_regions:
+      - {name: all, where: "∂Ω"}
+    boundary_conditions:
+      - {region: all, part: "x = -15 or x = 15", variable: q, type: dirichlet, component: x, value: 0.0}
+      - {region: all, part: "y = 0 or y = 2", variable: q, type: dirichlet, component: y, value: 0.0}
+    initial_conditions:
+      - {field: h, type: function, formula: "max(H − Z, 0)", units: m}
+      - {field: q, type: function, formula: "(max(H − Z, 0) c (H − d0)/H, 0)"}
+    coefficients:
+      g: {value: 9.81}
+      n: {value: 0.0}
+      θ: {value: 1.0}
+      Z: {formula: "0.1 (0.5 + atan(x/0.075)/π)"}
+      α: {value: 0.0}
+      β: {value: 0.0}
+      d0: {value: 0.2}
+      A: {value: 0.0365}
+      xs: {value: -3.0}
+      r: {formula: "sqrt(3 A/(4 d0² (d0 + A)))"}
+      c: {formula: "sqrt(g (d0 + A))"}
+      H: {formula: "d0 + A/cosh(r (x − xs))²"}
+
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: relaxed_convex_limited
+      mesh: {cells: {x: 80, y: 8}}
+      step_control: {type: min_cfl, cfl: 0.25}
+      discretization: {outputs: 5}
+      subproblems:
+        - name: gn
+          dispersion:
+            auxiliaries:
+              - {name: hη, role: relaxed_depth, units: m2}
+              - {name: hw, role: relaxed_divergence, units: m2/s, initial: "2 h² c d0 A r tanh(r (x − xs))/(H² cosh(r (x − xs))²)"}
+              - {name: hβ, role: relaxed_bed_flux, units: m2/s}
