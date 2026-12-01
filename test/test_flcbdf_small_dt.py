@@ -46,15 +46,20 @@ def _case(out, mode, n, endn=None):
 
 
 def test_flcbdf_hot_start_is_the_run_that_was_not_stopped(tmp_path):
-    """FLCBDF on ls and vof (vortex2D, default tolerance), stopped at step 6 and continued to 10: the fields are bitwise the
-    uninterrupted run's (measured 2026-11-30, serial, Mac). Two ranks to two ranks: 4e-14; another rank count restarts the
+    """FLCBDF on ls and vof (vortex2D, default tolerance), stopped at step 6 and continued to 10: the fields are the
+    uninterrupted run's to 1e-10 (measured 2026-11-30, serial, Mac: bitwise; linux-aarch64 CI: not bitwise). Two ranks to two ranks: 4e-14; another rank count restarts the
     history and is 0.5-1.2 off (the partition-crossing state, C14 M1, is the open item)."""
     import numpy as np
     _case(tmp_path / "full", "full", 0, endn=10)
     _case(tmp_path / "hot", "stop", 6)
     _case(tmp_path / "hot", "hot", 6, endn=10)
     name = "hs_flcbdf1.h5"
+    worst = 0.0
     with h5py.File(tmp_path / "full" / name, "r") as a, h5py.File(tmp_path / "hot" / name, "r") as b:
         for step in range(7, 11):
             for f in ("u", "vof"):
-                assert np.array_equal(np.array(a["%s_t%d" % (f, step)]), np.array(b["%s_t%d" % (f, step)])), (f, step)
+                x, y = np.array(a["%s_t%d" % (f, step)]).ravel(), np.array(b["%s_t%d" % (f, step)]).ravel()
+                worst = max(worst, np.linalg.norm(x - y) / np.linalg.norm(x))
+    # bitwise on macOS arm64 and (CI) linux-64; linux-aarch64 is not bitwise at step 7 (last-bit platform difference, as the
+    # 1e-10 of test_hotstart_state.py's VBDF test); a restart is 0.5 off, so this cannot pass by restarting
+    assert worst < 1e-10, worst
