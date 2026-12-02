@@ -144,6 +144,9 @@ class _SolverUnknowns(object):
     def state(self):
         return {"u": numpy.array(self.model.uList[-1], copy=True)}
 
+    def state_spaces(self):
+        return {"u": "U"}
+
     def set_state(self, state):
         if numpy.shape(state["u"]) == self.model.uList[-1].shape:
             self.model.uList[-1][:] = state["u"]
@@ -1567,6 +1570,8 @@ class NS_base(object):  # (HasTraits):
                                "of this step are not this mesh's; hot start from a step before the change"
                                % (model.name, tCount, reasons[0]))
 
+    _PARTITION_MISMATCH = "it was written by a different partition"
+
     #: the entries of a solver state fingerprint written before the connectivity was added (2026-11-24)
     _FINGERPRINT_PARTITION = 5
 
@@ -1578,7 +1583,7 @@ class NS_base(object):  # (HasTraits):
         archived = numpy.asarray(archived).reshape(-1)
         n = cls._FINGERPRINT_PARTITION
         if not numpy.array_equal(archived[:n], current[:n]):
-            return False, "it was written by a different partition"
+            return False, cls._PARTITION_MISMATCH
         if len(archived) > n and not numpy.array_equal(archived, current):
             return False, ("it was written on a mesh with another connectivity (the mesh's topology changed in the "
                            "archived run, as an adapted mesh's does): its quadrature-point arrays are not this mesh's")
@@ -1645,10 +1650,13 @@ class NS_base(object):  # (HasTraits):
             return
         base = self._solver_state_group_path(model)
         items = []
+        states, hints = [], {}
         for owner, obj in self._solver_state_owners(model):
             st = obj.state()
             if st is None:
                 continue
+            states.append((owner, st))
+            hints[owner] = getattr(obj, "state_spaces", lambda: {})()
             for key, value in st.items():
                 if isinstance(value, numpy.ndarray):
                     items.append(("%s/a.%s" % (owner, key), value))
@@ -1657,6 +1665,7 @@ class NS_base(object):  # (HasTraits):
         #one order on every rank: a state's keys follow its dicts' insertion order, which can differ between
         #ranks (RANS2P's numericalFlux.ebqe gets ('u', 0)..('u', 3) in an order set by the process's string
         #hash seed), and the keys must match rank for rank below
+        items += self._repartitionItems(model, ar, states, hints)
         items = [("fingerprint", self._solver_state_fingerprint(model, index))] + sorted(items, key=lambda i: i[0])
         import json
         items.append(("policy", numpy.frombuffer(
@@ -1669,6 +1678,37 @@ class NS_base(object):  # (HasTraits):
                      "none is written and a hot start from this step rebuilds it" % (tCount, model.name), level=0)
             return
         self._writeSolverStateStamp(ar, stamp, tCount)
+
+    def _repartitionItems(self, model, ar, states, hints):
+        """The records a hot start on another partition needs next to the state (C14 mode M1,
+        ``StateRepartition``): the space of every array, this rank's elements and exterior faces by their input
+        numbering, and the dofs in element-local layout. Collective. When the state of this model cannot be moved
+        (an array fits no space, the ranks classify differently, a scalar differs between ranks) it is one item
+        saying why, and the same-partition read is unaffected."""
+        from . import StateRepartition as SR
+        import zlib, json
+        from mpi4py import MPI
+        lm = model.levelModelList[-1]
+        comm = ar.comm.comm.tompi4py()
+        reason, spaces, layouts = None, None, {}
+        header = []
+        try:
+            spaces, layouts = SR.classify(lm, states, hints.get)
+            header = SR.header(lm, spaces)
+        except SR.Ineligible as e:
+            reason = str(e)
+        code = zlib.crc32(json.dumps(sorted(spaces.items())).encode()) if reason is None else -1
+        lo, hi = comm.allreduce(code, op=MPI.MIN), comm.allreduce(code, op=MPI.MAX)
+        if lo != hi or lo < 0:
+            reasons = [r for r in comm.allgather(reason) if r]
+            reason = reasons[0] if reasons else "the ranks classify the arrays of the state differently"
+        elif not SR.scalars_agree(spaces, states, comm):
+            reason = "a scalar of the state differs between ranks (a global value that is not)"
+        if reason is not None:
+            logEvent("Archive: the solver state of model %s cannot be moved to another partition (%s); a hot "
+                     "start on the same partition is not affected" % (model.name, reason), level=0)
+            return [SR.refusal_item(reason)]
+        return header + sorted(layouts.items())
 
     #: the datasets of a model's solver state section: the ranks' records and the step they belong to
     SOLVER_STATE_RECORDS = "records"
@@ -1982,7 +2022,22 @@ class NS_base(object):  # (HasTraits):
             # the first reason any rank found (the partition, or the connectivity of an adapted mesh); collective,
             # so taken before the branches, which need not agree from rank to rank
             reasons = [r for r in comm.allgather(mismatch) if r]
-            if found is not None and found != tCount:
+            m1_why = None
+            #another partition of the same mesh: the state is moved through the input numbering (C14 mode M1)
+            if all(r == self._PARTITION_MISMATCH for r in reasons):
+                moved, why = self._repartitionedState(model, index, tCount, comm)
+                if moved is not None:
+                    logEvent("Hot start (continue, M1): the solver state of model %s was written by %d rank(s) and "
+                             "is moved to this partition of %d through the input mesh numbering"
+                             % (model.name, ar.rank_records_count("%s/%s" % (self._solver_state_group_path(model),
+                                                                              self.SOLVER_STATE_RECORDS)), ar.size),
+                             level=0)
+                    self._solverStateRead[model.name] = moved
+                    return True
+                m1_why = why
+            if m1_why:
+                why = m1_why
+            elif found is not None and found != tCount:
                 why = ("frame %d carries the solution only: the archive holds the solver state of step %d only "
                        "(it is written at the final step, at a checkpoint and every --state-every N frames)"
                        % (tCount, found))
@@ -1998,6 +2053,62 @@ class NS_base(object):  # (HasTraits):
             return False
         self._solverStateRead[model.name] = state
         return True
+
+    def _repartitionedState(self, model, index, tCount, comm):
+        """The archived solver state of ``model`` moved to this partition, ``(state, None)``, or ``(None, why)`` when
+        the archive cannot be moved (collective; every rank returns the same verdict).
+
+        The state was written by another number of ranks or another partition of the same mesh. Each array carries
+        its space (``StateRepartition``), the records carry every old rank's elements and exterior faces by their
+        input numbering, and this rank takes from the old ranks the rows of its own elements and faces (owners'
+        rows first), the scalars from old rank 0. The state keeps the keys ``_readSolverState`` returns."""
+        from . import StateRepartition as SR
+        import json
+        ar = self.ar[index]
+        hdf = ar.hdfFile
+        base = self._solver_state_group_path(model)
+        records = "%s/%s" % (base, self.SOLVER_STATE_RECORDS)
+        stamp = "%s/%s" % (base, self.SOLVER_STATE_STAMP)
+        why, spaces = None, None
+        if hdf is None or not ar.has_rank_records(records) or stamp not in hdf:
+            why = "none was archived"
+        elif int(hdf[stamp][...][0]) != tCount:
+            why = ("frame %d carries the solution only: the archive holds the solver state of step %d only (it is "
+                   "written at the final step, at a checkpoint and every --state-every N frames)"
+                   % (tCount, int(hdf[stamp][...][0])))
+        else:
+            first = dict(ar.read_rank_records(records, rank=0, keys=["m1/spaces"]) or [])
+            if "m1/spaces" not in first:
+                why = "it was written before the state could be moved to another partition"
+            else:
+                spaces = json.loads(bytes(first["m1/spaces"]).decode())
+                if "refused" in spaces:
+                    why = ("the archived state of this model cannot be moved to another partition: %s"
+                           % spaces["refused"])
+        lm = model.levelModelList[-1]
+        moved, failure = {}, None
+        if why is None:
+            def read(r, keys):
+                return dict(ar.read_rank_records(records, rank=r, keys=keys) or [])
+            try:
+                moved = SR.redistribute(lm, ar.rank_records_count(records), read, spaces, model.uList[-1],
+                                        SR.input_elements(lm))
+                scalars = read(0, [k for k, v in spaces.items() if v == "S"])
+                for item, value in scalars.items():
+                    moved[item] = value
+            except SR.Ineligible as e:
+                failure = str(e)
+            except (KeyError, ValueError) as e:
+                failure = "the archived records do not fit this model (%s: %s)" % (type(e).__name__, e)
+        failures = [f for f in comm.allgather(failure) if f]
+        if why is None and failures:
+            why = failures[0]
+        if why is not None:
+            return None, why
+        state = {}
+        for key, value in moved.items():
+            state[key] = value
+        return state, None
 
     def _applySolverState(self, model, index):
         """Put back the owners' archived state of ``model`` (checked usable by ``_solverStateUsable``)."""

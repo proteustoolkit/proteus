@@ -1272,40 +1272,58 @@ class AR_base(object):
         """Whether the file holds records written by :meth:`create_rank_records` under ``name``."""
         return self.hdfFile is not None and name + self.RECORDS_KEYS_SUFFIX in self.hdfFile
 
-    def read_rank_records(self, name):
-        """This rank's ``(key, array)`` list written by :meth:`create_rank_records`, or None.
+    def rank_records_count(self, name):
+        """How many ranks wrote the records under ``name`` (0 when there are none)."""
+        if not self.has_rank_records(name):
+            return 0
+        return int(self.hdfFile[name + self.RECORDS_INDEX_SUFFIX].shape[0])
 
-        None when the file holds no records under ``name`` or none for this
-        rank. Not collective: each rank reads its own row and bytes.
+    def read_rank_records(self, name, rank=None, keys=None):
+        """A rank's ``(key, array)`` list written by :meth:`create_rank_records`, or None.
+
+        ``rank`` is the writing rank whose records to read (default: this rank's own, which is what the same
+        partition reads back); ``keys`` limits the list to those keys, and only their bytes are read (a hot start
+        on another partition reads the headers of every old rank and the arrays of the ones it overlaps).
+        None when the file holds no records under ``name`` or none for that rank. Not collective: each rank
+        reads its own row and bytes.
         """
         import json
         if not self.has_rank_records(name):
             return None
+        rank = self.rank if rank is None else int(rank)
         hdf = self.hdfFile
         meta = json.loads(bytes(hdf[name + self.RECORDS_KEYS_SUFFIX][...]).decode())
         index = hdf[name + self.RECORDS_INDEX_SUFFIX]
         row = None
-        if self.rank < index.shape[0]:
-            row = index[self.rank]
-            if row[0] != self.rank:
+        if rank < index.shape[0]:
+            row = index[rank]
+            if row[0] != rank:
                 row = None
         if row is None and index.shape[0]:
-            hits = numpy.flatnonzero(index[:, 0] == self.rank)
+            hits = numpy.flatnonzero(index[:, 0] == rank)
             row = index[int(hits[0])] if hits.size else None
         if row is None:
             return None
         lo, n = int(row[1]), int(row[2])
-        mine = hdf[name][lo:lo + n] if n else numpy.empty(0, dtype='uint8')
-        keys, dtypes = meta["keys"], [numpy.dtype(d) for d in meta["dtypes"]]
-        maxndim = (index.shape[1] - 3) // len(keys) - 2 if keys else 0
+        wanted = None if keys is None else set(keys)
+        whole = hdf[name][lo:lo + n] if (n and wanted is None) else None
+        keys_all, dtypes = meta["keys"], [numpy.dtype(d) for d in meta["dtypes"]]
+        maxndim = (index.shape[1] - 3) // len(keys_all) - 2 if keys_all else 0
         out = []
-        for j, (key, dtype) in enumerate(zip(keys, dtypes)):
+        for j, (key, dtype) in enumerate(zip(keys_all, dtypes)):
+            if wanted is not None and key not in wanted:
+                continue
             c = 3 + j * (2 + maxndim)
             offset, ndim = int(row[c]), int(row[c + 1])
             shape = tuple(int(s) for s in row[c + 2:c + 2 + ndim])
             count = int(numpy.prod(shape, dtype='int64'))
             if count:
-                value = numpy.frombuffer(mine, dtype=dtype, count=count, offset=offset).reshape(shape).copy()
+                if whole is None:
+                    nbytes = count * dtype.itemsize
+                    piece = hdf[name][lo + offset:lo + offset + nbytes]
+                    value = numpy.frombuffer(piece, dtype=dtype, count=count).reshape(shape).copy()
+                else:
+                    value = numpy.frombuffer(whole, dtype=dtype, count=count, offset=offset).reshape(shape).copy()
             else:
                 value = numpy.empty(shape, dtype=dtype)
             out.append((key, value))
