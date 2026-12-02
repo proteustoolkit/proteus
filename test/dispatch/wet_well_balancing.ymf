@@ -2,7 +2,8 @@
 # (the deck's conical bathymetry is switched off in the deck: `return 0. * x`), on the deck's structured mesh (nnx = 81,
 # nny = (nnx - 1)//2 + 1 = 41: 80 x 40 cells), for a second. The boundary is the deck's, states on both axes: the depth
 # h = 1 and the discharge's x component 0 on x = 0 and 30, the y component 0 on y = 0 and 25 (reflecting_BCs False);
-# the auxiliaries take the depth's (h eta = h^2 = 1, h w = 0) and the discharge's x component's (h beta = 0).
+# the exact solution is the initial state (still water), which the archive writes beside each output as the deck's does
+# (`*_analytical_t*`; its auxiliaries are the depth's by the rule that sets theirs); the auxiliaries take the depth's (h eta = h^2 = 1, h w = 0) and the discharge's x component's (h beta = 0).
 extends: dispersive_numerics.ymf
 
 model:
@@ -29,7 +30,12 @@ model:
       d0: {value: 1.0}
 
 solution_paths:
-  analytical: []
+  analytical:
+    - name: still_water
+      provenance: human_specified
+      method: "the initial state: still water is the exact solution of a well-balanced scheme (the deck's `analytical_Solution`)"
+      solution:
+        formula: "h = max(d0 − Z, 0); q = (0, 0)"
   discretizations:
     - name: relaxed_convex_limited
       mesh: {cells: {x: 80, y: 40}}

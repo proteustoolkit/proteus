@@ -897,6 +897,44 @@ def _coefficient_values(doc, dim):
     return _coefficients(doc["model"]["strong_form"].get("coefficients") or {}, dim, strict=False)
 
 
+#: SWFlow's analytical solution, by the problem's variable (the keys the p modules read)
+SHALLOW_WATER_EXACT = {"water_height": "h_exact", "x_mom": "hu_exact", "y_mom": "hv_exact",
+                       "h_times_eta": "heta_exact", "h_times_w": "hw_exact", "h_times_beta": "hbeta_exact"}
+
+
+def shallow_water_analytical(doc, unknowns, components, variables, dim):
+    """SWFlow's ``analyticalSolution`` from the spec's ``solution_paths.analytical`` (its first entry, as ymf's
+    ``adr_problem`` reads it): ``{key: object with uOfXT}`` or None when the spec states none. The entry is
+    ``name = expr`` lines over x, y, t and the model's coefficients, one per unknown it gives (the depth, the
+    discharge as ``(a, b)``); an unknown it does not give is refused by name, as the run archives each solution
+    beside its exact one. The relaxation's auxiliaries are the exact depth's, by the rule that sets their initial
+    values (``auxiliary_record``'s expressions, :class:`_AuxiliaryInitial`), which the deck states the same way
+    (``heta_exact = h_exact^2``, ``hw_exact = hbeta_exact = 0``)."""
+    from ymf.symbolic.language import Space, SymbolicError
+    from ymf.symbolic.notation import NotationError, Parser
+    from ymf.symbolic.problem import _components
+    entries = (doc.get("solution_paths") or {}).get("analytical") or []
+    if not entries:
+        return None
+    entry = entries[0]
+    ranks = {name: (0 if len(comps) == 1 else 1) for name, comps in unknowns.items()}
+    space = Space(dim, {}, _coefficient_values(doc, dim))
+    where = "analytical solution %s" % entry["name"]
+    try:
+        values = Parser(space).assignments(entry["solution"]["formula"], ranks)
+        codes = {}
+        for name, value in values.items():
+            codes.update(_components(value, name, ranks[name], space, where))
+    except (NotationError, SymbolicError) as exc:
+        raise RealizeError("%s: %s" % (where, exc)) from None
+    missing = [c for c in components if c not in codes]
+    if missing:
+        raise RealizeError("%s gives no value for %s: the shallow-water realizer archives it beside every unknown "
+                           "(give %s)" % (where, ", ".join(missing), ", ".join(sorted(ranks))))
+    exact = {SHALLOW_WATER_EXACT[v]: _field(codes[c], dim) for v, c in zip(variables[:3], components)}
+    return exact
+
+
 def _coefficient_code(doc, name, dim):
     """Code (over x, y, z) of a model coefficient that is a number or a function of the coordinates."""
     from ymf.symbolic.adr import to_code
@@ -1171,6 +1209,7 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
     variables = ["water_height", "x_mom", "y_mom"]
     initial = {v: _field(split["initial"][c], dim) for v, c in zip(variables, components)}
     auxiliary_record = {}
+    auxiliary_texts = {}
     if found.family == "dispersive_shallow_water":
         # the relaxation's auxiliaries (h eta, h w, h beta) start from the spec's initial values: their defaults are
         # the roles' (h^2, 0, 0), a function of the depth's initial value
@@ -1182,8 +1221,14 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
                                    % (model.subproblem, role))
             variables.append(variable)
             auxiliary_record[variable] = "%s = %s" % (by_role[role]["name"], by_role[role]["initial"])
+            auxiliary_texts[variable] = by_role[role]["initial"]
             initial[variable] = _AuxiliaryInitial(by_role[role]["initial"], depth[0], initial["water_height"], dim,
                                                   _coefficient_values(doc, dim))
+    exact = shallow_water_analytical(doc, unknowns, components, variables, dim)
+    if exact is not None:
+        for variable in variables[3:]:
+            exact[SHALLOW_WATER_EXACT[variable]] = _AuxiliaryInitial(
+                auxiliary_texts[variable], depth[0], exact["h_exact"], dim, _coefficient_values(doc, dim))
     physical = dict(SWF.default_physical_parameters)
     for role, key in table.SHALLOW_WATER_COEFFICIENT_ROLES.items():
         physical[key] = _shallow_water_value(doc, _by_role(doc, role), dim)
@@ -1194,7 +1239,8 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
         outputStepping=SWF.OutputStepping(final_time, dt_output=final_time / outputs),
         structured=structured, he=he, nnx=nnx, nny=nny, domain=domain, initialConditions=initial,
         boundaryConditions={v: _state_function(v, states) for v in variables},
-        reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry, genMesh=stored is None)
+        reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry, genMesh=stored is None,
+        analyticalSolution=exact)
     # copies: SWFlowProblem hands out its module's default dicts, which a deck then edits in place
     problem.physical_parameters = physical
     problem.swe_parameters = dict(SWF.default_swe_parameters)
@@ -1202,7 +1248,6 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
         if flag in model.coefficients:
             problem.swe_parameters[flag] = model.coefficients[flag]
     problem.swe_parameters["SSPOrder"] = model.numerics["timeOrder"]
-    problem.swe_parameters["cfl"] = found.system["runCFL"]
 
     # the p and n modules, as parun --SWEs loads them: they read the problem from Context
     case = types.ModuleType("ymf_" + name)
@@ -1232,6 +1277,7 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
     record = {"boundary": {"whole boundary": boundary["name"], "reflectingBCs": boundary["reflectingBCs"],
                            **({"states": [st["what"] for st in states]} if states else {})},
               "initial": {**dict(zip(variables, components)), **auxiliary_record},
+              **({"analytical": doc["solution_paths"]["analytical"][0]["name"]} if exact is not None else {}),
               "system": {"final_time": final_time, "outputs": outputs, "mesh": ("stored %s, h = %g" % (stored, he) if stored is not None else
                        "structured, %d x %d nodes" % (nnx, nny) if structured else "triangle, %s" % (
                   domain.MeshOptions.triangleOptions,)),
