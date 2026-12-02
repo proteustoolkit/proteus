@@ -17,6 +17,9 @@ step 2 are links to step 0's too, the nodes and the dofs are new). The archive i
 equal to the ones of the space that was written (a global archive holds each dof once, as its owner computed it:
 the comparison is against the owners' dofs), the largest difference, the soft links, the bytes, and every ``.ymf`` the
 archive left validated.
+
+Also (``vpp`` entry): ``PostProcessingTools.VelocityPostProcessingAlgorithm.velocityFunction`` on the moved mesh is
+rebuilt, not stale, for the H(div) velocity of a post-processor (RT0 / BDM1 on simplices).
 """
 import json
 import os
@@ -196,7 +199,45 @@ seq = [probe.array_step("k", 0, (a,)), probe.array_step("k", 1, (a,)), probe.arr
 seq.append(probe.array_step("k", 5, (a if rank != size - 1 else b, b)))
 probe.close()
 
+# velocityFunction on a moved mesh is rebuilt, not stale (simplices; RT0 and BDM1)
 vpp_row = None
+if not cube and family in ("rt0", "bdm1"):
+    from types import SimpleNamespace
+    from proteus import PostProcessingTools
+
+    class Stub(PostProcessingTools.VelocityPostProcessingAlgorithmBase):
+        hdivFamily = family
+        def __init__(self):
+            self.vt = SimpleNamespace(mesh=sub, nSpace_global=nd)
+            self.vtComponents = [0]
+        def postprocess_component(self, ci, verbose=0):
+            pass
+        def evaluateElementVelocityField(self, x, ci):
+            return smooth_field(x)
+
+    sub.nodeArray[:, :] = X0
+    v = Stub()
+    v.postprocess(); f1 = v.velocityFunction(0)
+    v.postprocess(); f1b = v.velocityFunction(0)
+    kept = f1b.femSpace is f1.femSpace                       # fixed mesh: the space is kept
+    sub.nodeArray[:, :] = X0 + np.concatenate([displacement(X0), np.zeros((X0.shape[0], 3 - nd))], axis=1)
+    v.postprocess(); f2 = v.velocityFunction(0)
+    rebuilt = f2.femSpace is not f1.femSpace
+    fresh = FemTools.Hdiv_AffineOnSimplex(sub, nd, family)
+    samples = smooth_field(np.asarray(fresh.dofMap.elementDofPoints))
+    want = fresh.dofsFromElementValues(samples, elements=np.arange(nOwned))[0]
+    # the negative control: the space of the old geometry gives other dofs for the same velocity on the moved mesh
+    stale = f1.femSpace.dofsFromElementValues(samples, elements=np.arange(nOwned))[0]
+    vpp_row = dict(space_kept_on_fixed_mesh=bool(kept), space_rebuilt_on_moved_mesh=bool(rebuilt),
+                   dofs_equal_fresh_space=bool(np.array_equal(f2.dof, want)),
+                   stale_space_difference=float(np.abs(stale - want).max()))
+    vpp_row = {k: (v_ if not isinstance(v_, bool) else v_) for k, v_ in vpp_row.items()}
+    vpp_rows = mpi.gather(vpp_row, root=0)
+    if rank == 0:
+        vpp_row = dict(space_kept_on_fixed_mesh=all(x["space_kept_on_fixed_mesh"] for x in vpp_rows),
+                       space_rebuilt_on_moved_mesh=all(x["space_rebuilt_on_moved_mesh"] for x in vpp_rows),
+                       dofs_equal_fresh_space=all(x["dofs_equal_fresh_space"] for x in vpp_rows),
+                       stale_space_difference=max(x["stale_space_difference"] for x in vpp_rows))
 
 if rank == 0:
     print("RESULT " + json.dumps(dict(layouts=results, array_step=seq, vpp=vpp_row)), flush=True)

@@ -13,7 +13,8 @@ grid; ``Hdiv_MultilinearOnCube``: randomly perturbed grid), on 1 and 2 ranks, it
 * write the element-to-dof and sign arrays once: the later steps' names are soft links, also after the mesh moved;
 * leave ``.ymf`` documents that validate.
 
-Also: the archive's ``array_step`` writes a group of space arrays when any rank's content differs (and only then).
+Also: the archive's ``array_step`` writes a group of space arrays when any rank's content differs (and only then), and
+``velocityFunction`` of a post-processor is rebuilt on a moved mesh (and kept on a fixed one).
 """
 import importlib.util
 import json
@@ -86,6 +87,11 @@ def _check(result, family, ranks, shape):
         assert r["ymf_validated"], r
     # the archive's decision about a group of space arrays
     assert result["array_step"] == [[0, True], [0, False], [2, True], [2, False], [4, True], [5, True]], result["array_step"]
+    vpp = result["vpp"]
+    if vpp is not None:
+        assert vpp["space_kept_on_fixed_mesh"] and vpp["space_rebuilt_on_moved_mesh"], vpp
+        assert vpp["dofs_equal_fresh_space"], vpp
+        assert vpp["stale_space_difference"] > 1.0e-6, vpp      # the negative control: a stale space is wrong
 
 
 CASES = [("tri", "rt1m", "0"), ("tet", "rt1m", "0"), ("tri", "rt1", "0"), ("tri", "bdm2", "0"), ("tri", "rt0", "0"),
