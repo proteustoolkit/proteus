@@ -669,3 +669,79 @@ def test_the_treatment_and_the_stated_tags_must_cover_every_tag_of_the_mesh(tmp_
                 region["tags"] = ["bottom", "right"]
     with pytest.raises(RealizeError, match="every boundary tag of the mesh"):
         shallow_water_boundary(_stored_box_split(tmp_path, uncovered))
+
+
+# the discretization's quadrature degree and a weakly imposed state (ymf 0.3.4): read, or refused by name
+
+def _entry_of(doc, name):
+    return next(d for d in doc["solution_paths"]["discretizations"] if d["name"] == name)
+
+
+def _realized(name, entry, tmp_path, realization, mutate=None):
+    """dispatch + realize of one discretization of a spec (a plain, composed document, ``mutate`` applied first)."""
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    from proteus import DispatchRun
+    from proteus.Dispatch import dispatch
+    doc, _, _ = load(os.path.join(HERE, name))
+    doc = plain(doc)
+    if mutate:
+        mutate(doc)
+    found, split = dispatch(doc, entry), split_problem(doc, entry)
+    with DispatchRun.petsc_options_restored():
+        return found, DispatchRun.realize(doc, found, split, realization, "quadrature", str(tmp_path), 1)
+
+
+def _quadrature(degree):
+    def mutate(doc):
+        for entry in doc["solution_paths"]["discretizations"]:
+            entry["quadrature"] = {"degree": degree}
+    return mutate
+
+
+def test_a_stated_quadrature_degree_is_the_shallow_water_rule(tmp_path):
+    found, plain_run = _realized("circular_dam.ymf", "convex_limited", tmp_path, {"cells": 9})
+    assert found.models[0].numerics["quadrature_order"] == 3
+    (n,) = plain_run.nList
+    assert (n.elementQuadrature.order, n.elementBoundaryQuadrature.order) == (3, 3)
+    found, run = _realized("circular_dam.ymf", "convex_limited", tmp_path, {"cells": 9}, _quadrature(5))
+    assert found.models[0].numerics["quadrature_order"] == 5 and found.models[0].sources["quadrature_order"] == "spec"
+    (n,) = run.nList
+    assert (n.elementQuadrature.order, n.elementBoundaryQuadrature.order) == (5, 5)
+
+
+def test_a_stated_quadrature_degree_is_every_two_phase_models_rule(tmp_path):
+    found, run = _realized("dambreak_short.ymf", "level_set_five", tmp_path, {"h": 0.2576}, _quadrature(4))
+    assert {m.numerics["quadrature_order"] for m in found.models} == {4}
+    assert len(run.nList) == 5
+    assert {(n.elementQuadrature.order, n.elementBoundaryQuadrature.order) for n in run.nList} == {(4, 4)}
+    found, run = _realized("dambreak_short.ymf", "level_set_five", tmp_path, {"h": 0.2576})
+    assert {n.elementQuadrature.order for n in run.nList} == {3}
+
+
+def test_a_quadrature_degree_that_is_not_a_positive_integer_is_refused():
+    from ymf.closure import load, plain
+    from proteus.Dispatch import DispatchError, dispatch
+    doc, _, _ = load(os.path.join(HERE, "circular_dam.ymf"))
+    doc = plain(doc)
+    for bad in (0, -1, 2.5):
+        _entry_of(doc, "convex_limited")["quadrature"] = {"degree": bad}
+        with pytest.raises(DispatchError, match="degree: a positive integer"):
+            dispatch(doc, "convex_limited")
+
+
+def test_a_weakly_imposed_state_is_refused_by_name_where_the_app_imposes_it_strongly():
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    from proteus.Dispatch import dispatch
+    from proteus.DispatchRun import RealizeError, precheck
+    # two-phase: the tank's setters decide how a face is imposed (ymf's split gives each condition its `kind`)
+    doc, _, _ = load(os.path.join(HERE, "dambreak_short.ymf"))
+    doc = plain(doc)
+    found, split = dispatch(doc, "level_set_five"), split_problem(doc, "level_set_five")
+    precheck(doc, found, split, 1)
+    pressure = next(c for sub in split["subproblems"] for c in sub["boundary_conditions"] if c["variable"] == "p")
+    pressure.update(kind="weak", penalty=10.0)
+    with pytest.raises(RealizeError, match=r"flow: the condition on p \(dirichlet on .*\) is imposed weakly .*penalty 10"):
+        precheck(doc, found, split, 1)
+    # shallow water: states are imposed at the boundary nodes (test_what_the_realizer_cannot_impose_on_a_shallow_water_boundary_is_refused: "SWFlow imposes a state strongly")

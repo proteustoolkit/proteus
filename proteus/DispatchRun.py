@@ -748,6 +748,22 @@ def _gauge_owners(model_list, subs, variables_of):
     return owners
 
 
+def weak_states_refused(split):
+    """Refuse a boundary condition the spec says is imposed weakly (``imposed: weak``, ymf's ``kind`` ``weak``, with its
+    ``penalty`` and ``form``): the two-phase tank's boundary setters (setFreeSlip, setAtmosphere, ...) choose how each
+    face is imposed, so a spec's Nitsche penalty has nothing to act on (strong and none are the defaults of the types
+    and are what the setters do). The condition is named."""
+    for sub in split["subproblems"]:
+        for c in sub.get("boundary_conditions") or []:
+            if c.get("kind") == "weak":
+                raise RealizeError(
+                    "%s: the condition on %s (%s on %s) is imposed weakly (imposed: weak%s): the two-phase "
+                    "tank's boundary setters decide how each face is imposed, and none takes a stated Nitsche "
+                    "penalty; state it strong (the default) or leave the kind out" % (
+                        sub["name"], c["variable"], c["type"], c.get("part") or c.get("region"),
+                        ", penalty %g" % c["penalty"] if c.get("penalty") is not None else ""))
+
+
 def two_phase(doc, found, split, realization, name, outdir, ranks=1):
     """A ``TwoPhaseFlowProblem`` built from the dispatch, initialized (its p and n modules built) and checked."""
     from proteus import Comm, LinearSolvers
@@ -812,6 +828,14 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
     if gauges:
         record["system"]["gauges"] = {s: [g.fileName for g in items] for s, items in gauges.items()}
     problem.initializeAll()
+    for model in found:
+        degree = model.numerics.get("quadrature_order")
+        n = physics.modelDict[model.subproblem].n
+        if degree is not None and n.elementQuadrature.order != degree:
+            # a degree the spec states, in place of the problem's (3 / 5, or 6 for cut cells)
+            from proteus import FemTools as ft
+            n.elementQuadrature = ft.SimplexGaussQuadrature(dim, degree)
+            n.elementBoundaryQuadrature = ft.SimplexGaussQuadrature(dim - 1, degree)
     petsc_options, unused = _check_petsc_options(found, split, entry, ranks)
     prefixes = {}
     for model in found:
@@ -1122,6 +1146,7 @@ def precheck(doc, found, split, ranks=None):
         raise RealizeError("nothing realizes family %s yet (the table realizes %s)"
                            % (found.family, ", ".join(sorted(table.REALIZERS))))
     if found.family == "two_phase_level_set":
+        weak_states_refused(split)
         tank_sides(split)
         _two_phase_values(doc, split["dim"], found)
         _linear_solver(_entry(doc, found.discretization), ranks)
@@ -1248,6 +1273,14 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
         if flag in model.coefficients:
             problem.swe_parameters[flag] = model.coefficients[flag]
     problem.swe_parameters["SSPOrder"] = model.numerics["timeOrder"]
+    if model.numerics.get("quadrature_order") not in (None, 3):
+        # a degree the spec states: SWFlow's element and facet rules (its n modules read them from the problem's FESpace)
+        from proteus import FemTools as ft
+        problem.FESpace = dict(problem.FESpace)
+        problem.FESpace["elementQuadrature"] = ft.SimplexGaussQuadrature(dim, model.numerics["quadrature_order"])
+        problem.FESpace["elementBoundaryQuadrature"] = ft.SimplexGaussQuadrature(dim - 1,
+                                                                                 model.numerics["quadrature_order"])
+    problem.swe_parameters["cfl"] = found.system["runCFL"]
 
     # the p and n modules, as parun --SWEs loads them: they read the problem from Context
     case = types.ModuleType("ymf_" + name)
