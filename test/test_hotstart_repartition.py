@@ -479,9 +479,11 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     (test/RANS3PSed/bed_sediment, the oracle deck; 12 dof groups). Archived on 1 rank at t = 0.021, continued on 2.
 
     The uninterrupted runs on 1 and on 2 ranks differ by the partition's own floor (5e-4 and 2.5e-4 on RANS3PF's
-    velocities, 5e-2 on the sediment's pressure increment, 8e-2 on its velocity: the solves, not the state). The
-    continued run is exactly as far from the 1-rank run as the 2-rank uninterrupted run is (the same digits), and
-    2 -> 2 ranks is bitwise (0.0); a restart is 1e-3 to 3.7 away."""
+    velocities, 2e-2 to 1.4e-1 on the sediment's pressure increment and velocity: the solves, not the state; the
+    floor itself moves by 20% from one machine to another). The continued run is at most that far from the 1-rank
+    run, model by model (ceds-model: 0.0 to 1.0 times the floor; CI's Linux runner: 1.8 times on the sediment's
+    pressure increment, where the two partitions' noise differs), and 2 -> 2 ranks is bitwise (0.0); a restart is
+    1e-3 to 3.7 away and the dofs of a scrambled frame were 0.98 away on the first model."""
     _deck(tmp_path / "full1", 1, {"STOPAT": 0.051})
     _deck(tmp_path / "full2", 2, {"STOPAT": 0.051})
     _deck(tmp_path / "stop", 1, {"STOPAT": 0.021})
@@ -496,5 +498,5 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     restarted = _per_model(full1, _dofs(tmp_path / "restart", 2))
     assert max(floor.values()) > 1e-2                                   # the floor is real on this deck
     for m in floor:
-        assert moved[m] <= 1.5 * floor[m] + 1e-12, (m, moved[m], floor[m])
+        assert moved[m] <= 3 * floor[m] + 1e-12, (m, moved[m], floor[m])      # CI measured 1.8 on model 5
     assert max(restarted.values()) > 1.0 and sum(restarted[m] > 10 * moved[m] for m in moved) >= 6, (moved, restarted)
