@@ -21,6 +21,9 @@
 #define ADRH_MODULE_NAME adrh_gen
 template <int nS> using VOFFunctor = adrh::generated::VOFCoefficients<nS>;
 template <int nS> using NCLSFunctor = adrh::generated::NCLSCoefficients<nS>;
+// the same sub-problems with the shock-capturing viscosity not lagged (proteus evaluates it at the current iterate until its lag switches on)
+template <int nS> using VOFUnlaggedFunctor = adrh::generated::VofUnlaggedCoefficients<nS>;
+template <int nS> using NCLSUnlaggedFunctor = adrh::generated::NclsUnlaggedCoefficients<nS>;
 template <int nS> using PorousVOFFunctor = adrh::generated::PorousVOFCoefficients<nS>;
 template <int nS> using PorousNCLSFunctor = adrh::generated::PorousNCLSCoefficients<nS>;
 // constructed problems (generator/make_inputs.py): a state coefficient kappa(u) in the flux, free, lagged to the previous iterate,
@@ -214,6 +217,8 @@ py::object withGenerated(const std::string &kernel, F &&f)
 {
   if (kernel == "vof") return f(VOFFunctor<nS>{});
   if (kernel == "ncls") return f(NCLSFunctor<nS>{});
+  if (kernel == "vof_unlagged") return f(VOFUnlaggedFunctor<nS>{});
+  if (kernel == "ncls_unlagged") return f(NCLSUnlaggedFunctor<nS>{});
   if (kernel == "porous_vof") return f(PorousVOFFunctor<nS>{});
   if (kernel == "porous_ncls") return f(PorousNCLSFunctor<nS>{});
   if (kernel == "transport") return f(TransportFunctor<nS>{});

@@ -72,6 +72,18 @@ CONSTRUCTED = {"transport": "∂φ/∂t + ∇·(κ v φ) = 0"}
 SLOTS = {"reacdiff": "∂φ/∂t + ∇·(v φ) − ∇·(κ ∇φ) + κ φ = 0"}
 
 
+def shock_unlagged(doc, subproblem):
+    """The spec's sub-problem with the shock-capturing viscosity not lagged (`shock_capturing: {lagged: false}`): proteus evaluates it
+    at the current iterate until each model's lag switches on (the first calls of a run), so a run's every call has a functor."""
+    doc = copy.deepcopy(doc)
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    sub = next(s for s in entry["subproblems"] if s["name"] == subproblem)
+    stab = dict(sub.get("stabilization") or entry.get("stabilization"))
+    stab["shock_capturing"] = dict(stab["shock_capturing"], lagged=False)
+    sub["stabilization"] = stab
+    return doc
+
+
 def without_shock_capturing(doc, subproblem):
     """The spec's sub-problem with `shock_capturing: none` (nu = 0), so that the Jacobian of a nonlinear Hamiltonian can be checked
     against finite differences of the residual: the viscosity is not differentiated by the template (it is lagged, or proteus's)."""
@@ -164,6 +176,9 @@ def main(fixtures, only=None):
         split = split_problem(constructed(base, equation), DISCRETIZATION)
         sub = next(s for s in split["subproblems"] if s["name"] == "ncls")
         write("%s_2d" % name, kernel_input(split, sub, name.title()))
+    for name in ("vof", "ncls"):
+        split = split_problem(shock_unlagged(base, name), DISCRETIZATION)
+        write("%s_unlagged_2d" % name, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name), name.title() + "Unlagged"))
     split = split_problem(without_shock_capturing(base, "rdls"), DISCRETIZATION)
     write("rdls_nosc_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RdlsNosc"))
     if only == "variants":

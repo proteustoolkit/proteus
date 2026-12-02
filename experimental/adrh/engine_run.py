@@ -1,9 +1,11 @@
-"""A generated functor inside a real run: test/TwoPhaseFlow/damBreakLevelSet.py (RANS2P, VOF, NCLS, RDLS, MCorr; `pro run`'s own
-time loop, Newton solvers, step control, MCorr's mass correction, the conservative-flux postprocessing) with RANS2P's element and
-face kernels answered by the engine: the generated flow functor in vms.h's ASGS template for the element integrals (the spec's flow
-sub-problem with the non-conservative inertia form and proteus's viscosity law, generator/make_inputs.py) and the engine's exterior
-faces (rans2p.h, not generated). Everything else is proteus: the other four models, the assembly, the solves. engine_kernel.py does
-what the C++ kernel does to its output arrays.
+"""Generated functors inside a real run: test/TwoPhaseFlow/damBreakLevelSet.py (RANS2P, VOF, NCLS, RDLS, MCorr; `pro run`'s own
+time loop, Newton solvers, step control, MCorr's mass correction, the conservative-flux postprocessing) with the element and face
+kernels of RANS2P, VOF and NCLS answered by the engine: the generated flow functor in vms.h's ASGS template for RANS2P's element
+integrals (the spec's flow sub-problem with the non-conservative inertia form and proteus's viscosity law, generator/make_inputs.py)
+and the exterior faces of the same functor (vms_faces.h, generated from the boundary declaration: ENGINE_FACES=hand takes rans2p.h's
+hand-written ones), and the SUPG element template and face kernel of the generated `vof` and `ncls` functors (engine_scalar.py).
+ENGINE_MODELS (default rans2p,vof,ncls) picks which models the engine answers. Everything else is proteus: RDLS and MCorr, the
+assembly, the solves. engine_kernel.py and engine_scalar.py do what the C++ kernels do to their output arrays.
 
   ENGINE_RUN=<mode> [FI_PROVIDER=tcp PETSC_OPTIONS="-mat_partitioning_type current"] [mpiexec -n R] \\
       python engine_run.py OUT_PREFIX [he=0.05] [T=final time]
@@ -43,6 +45,11 @@ def compare(a, b):
         print('%s residual calls: %d and %d; norms of the first %d agree to %.2e (relative)'
               % (os.path.basename(fa), len(da['rnorm']), len(db['rnorm']), n,
                  np.abs(da['rnorm'][:n] - db['rnorm'][:n]).max() / np.abs(db['rnorm'][:n]).max()))
+        for key in ('vof_dof', 'ncls_dof'):
+            if key in da and key in db:
+                err = np.abs(da[key] - db[key]).max() / max(np.abs(db[key]).max(), 1e-300)
+                worst = max(worst, err)
+                print('%s %-6s max |diff| / max |ref| = %.2e   (max |ref| = %.3e)' % (os.path.basename(fa), key[:-4], err, np.abs(db[key]).max()))
         print('%s time %.6f vs %.6f, steps %d vs %d' % (os.path.basename(fa), float(da['t']), float(db['t']), int(da['nsteps']), int(db['nsteps'])))
     return worst
 
@@ -53,6 +60,7 @@ class Stop(Exception):
 
 def main(argv):
     mode = os.environ.get('ENGINE_RUN', 'engine')
+    models = set(os.environ.get('ENGINE_MODELS', 'rans2p,vof,ncls').split(','))
     out = os.path.abspath(argv[0])
     opts = dict(a.split('=', 1) for a in argv[1:])
     he = float(opts.get('he', 0.05))
@@ -74,6 +82,8 @@ def main(argv):
             super().__setitem__(key, value)
     cArgumentsDict.ArgumentsDict = Recording
     import proteus.kernels.RANS2P as R2
+    import proteus.kernels.VOF as VOFmod
+    import proteus.kernels.NCLS as NCLSmod
     import rans2p_test as rt
     import vms_test as vt
 
@@ -167,7 +177,93 @@ def main(argv):
 
     def factory(*a, **k):
         return Proxy(real_base(*a, **k))
-    R2.cRANS2P2D_base = factory
+    if 'rans2p' in models:
+        R2.cRANS2P2D_base = factory
+
+    # VOF and NCLS: their residual and Jacobian calls answered by the generated functors (engine_scalar.py), or checked against the C++
+    # kernel on copies of the outputs (mode check). state[name] holds the recorded arguments of the last residual call and the worst
+    # differences.
+    scalar_outputs = {'vof': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_flux'),
+                      'ncls': ('globalResidual', 'q_u', 'q_m', 'q_n', 'q_dH', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_grad_u', 'interface_locator')}
+    scalar_methods = {'vof': ('calculateResidualElementBased', 'calculateJacobian'), 'ncls': ('calculateResidual', 'calculateJacobian')}
+    engines = {}
+
+    def scalar_factory(name, real):
+        outs = scalar_outputs[name]
+        resid_name, jac_name = scalar_methods[name]
+        info = state.setdefault(name, {'calls': 0, 'worst': {}, 'abs_r': 0.0, 'max_r': 0.0, 'worst_j': 0.0, 'rseen': None, 'u': None, 'fallback': {}})
+
+        class ScalarProxy(object):
+            def __init__(self, *a, **k):
+                object.__setattr__(self, 'k', real(*a, **k))
+
+            def __getattr__(self, attr):
+                if attr == resid_name:
+                    return self.residual
+                if attr == jac_name:
+                    return self.jacobian
+                return getattr(self.k, attr)
+
+            def residual(self, args, *extra):
+                d = args.seen
+                good, why = engines[name][0].supported(d) if mode in ('engine', 'check') else (False, '')
+                if mode in ('engine', 'check') and not good:
+                    info['fallback'][why] = info['fallback'].get(why, 0) + 1
+                    mode_here = 'proteus'
+                else:
+                    mode_here = mode
+                if mode_here == 'check':
+                    pre = {k: np.array(d[k], copy=True) for k in outs}
+                    getattr(self.k, resid_name)(args, *extra)
+                    post = {k: np.array(d[k], copy=True) for k in outs}
+                    for k in outs:
+                        d[k][:] = pre[k]
+                    engines[name][0](d)
+                    info.setdefault('per', {})[info['calls']] = [bool(d['lag_shockCapturing']), 0.0, 0.0]
+                    for k in outs:
+                        err = np.abs(d[k] - post[k]).max() / max(np.abs(post[k]).max(), 1e-300)
+                        info['worst'][k] = max(err, info['worst'].get(k, 0.0))
+                        if k == 'q_numDiff_u':
+                            info['per'][info['calls']][1] = err
+                        if k == 'globalResidual':
+                            info['abs_r'] = max(np.abs(d[k] - post[k]).max(), info['abs_r'])
+                            info['max_r'] = max(np.abs(post[k]).max(), info['max_r'])
+                        d[k][:] = post[k]
+                elif mode_here == 'engine':
+                    engines[name][0](d)
+                else:
+                    getattr(self.k, resid_name)(args, *extra)
+                info['calls'] += 1
+                info['last_here'] = mode_here
+                info['rseen'] = d
+                info['u'] = np.array(d['u_dof'], copy=True)
+
+            def jacobian(self, args, *extra):
+                d = dict(info['rseen'])
+                d.update(args.seen)
+                mode_here = info['last_here'] if info['last_here'] == 'proteus' else mode     # the residual's call decides (same lag)
+                if mode_here == 'check':
+                    G = args.seen['globalJacobian']
+                    pre = np.array(G, copy=True)
+                    getattr(self.k, jac_name)(args, *extra)
+                    post = np.array(G, copy=True)
+                    G[:] = pre
+                    engines[name][1](d)
+                    ej = np.abs(G - post).max() / max(np.abs(post).max(), 1e-300)
+                    info['worst_j'] = max(ej, info['worst_j'])
+                    info.setdefault('per', {}).setdefault(info['calls'] - 1, [bool(d['lag_shockCapturing']), 0.0, 0.0])[2] = ej
+                    G[:] = post
+                elif mode_here == 'engine':
+                    engines[name][1](d)
+                else:
+                    getattr(self.k, jac_name)(args, *extra)
+        return ScalarProxy
+
+    if mode in ('engine', 'check', 'proteus'):          # proteus mode records the dofs of VOF and NCLS for the comparison
+        if 'vof' in models or mode == 'proteus':
+            VOFmod.cVOF_base = scalar_factory('vof', VOFmod.cVOF_base)
+        if 'ncls' in models or mode == 'proteus':
+            NCLSmod.cNCLS_base = scalar_factory('ncls', NCLSmod.cNCLS_base)
 
     def engine_residual(d):
         raise NotImplementedError
@@ -175,9 +271,14 @@ def main(argv):
     def engine_jacobian(d):
         raise NotImplementedError
 
-    if mode in ('engine', 'check', 'shadow'):
+    if mode in ('engine', 'check', 'shadow') and 'rans2p' in models:
         import engine_kernel
         engine_residual, engine_jacobian = engine_kernel.make(vt, rt, kernel)
+    if mode in ('engine', 'check'):
+        import engine_scalar
+        for name in ('vof', 'ncls'):
+            if name in models:
+                engines[name] = engine_scalar.make(rt.adrh, name)
 
     from proteus.cli import main as pro
     case = os.path.join(HERE, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet.py')
@@ -198,13 +299,37 @@ def main(argv):
     tl = os.path.join(wd, 'timeHistory.txt')
     nsteps = sum(1 for _ in open(tl)) if os.path.exists(tl) else -1
     if last is not None:
-        np.savez_compressed('%s.%d.npz' % (out, rank), rnorm=np.array(state['rnorm']), alpha=np.array(state['alpha']), t=np.array(final), nsteps=np.array(nsteps), **last)
+        extra = {name + '_dof': state[name]['u'] for name in ('vof', 'ncls') if name in state and state[name]['u'] is not None}
+        np.savez_compressed('%s.%d.npz' % (out, rank), rnorm=np.array(state['rnorm']), alpha=np.array(state['alpha']), t=np.array(final), nsteps=np.array(nsteps), **extra, **last)
     print('rank %d: status %s, %d residual calls' % (rank, status, state['calls']))
     if mode == 'shadow':
         print('arrays the C++ kernel changed that the engine does not write:', sorted(state['other']))
         for c, bad in state['shadow'][:20]:
             print(c, bad)
+    if mode in ('engine', 'check'):
+        for name in ('vof', 'ncls'):
+            if name in models and name in state:
+                print('rank %d: %s: %d residual calls, %s' % (rank, name, state[name]['calls'], 'calls left to proteus: ' + str(state[name]['fallback']) if state[name]['fallback'] else 'all answered by the engine'))
     if mode == 'check':
+        for name in ('vof', 'ncls'):
+            if name in models and name in state:
+                i = state[name]
+                print('rank %d: %s: %d calls; residual: largest |engine - proteus| %.2e, relative to the largest residual of the run (%.2e) %.2e; worst relative difference of the outputs %s, jacobian %.2e'
+                      % (rank, name, i['calls'], i['abs_r'], i['max_r'], i['abs_r'] / max(i['max_r'], 1e-300),
+                         {k: '%.1e' % v for k, v in i['worst'].items() if k != 'globalResidual'}, i['worst_j']))
+    if mode == 'check':
+        for name in ('vof', 'ncls'):
+            if name in models and name in state and state[name].get('per'):
+                per = state[name]['per']
+                top = sorted(per.items(), key=lambda kv: -kv[1][2])[:3]
+                print('rank %d: %s: the calls with the largest Jacobian difference (call, lag_shockCapturing, numDiff diff, Jacobian diff): %s'
+                      % (rank, name, ', '.join('(%d, %s, %.1e, %.1e)' % (c, v[0], v[1], v[2]) for c, v in top)))
+                lag = [v for v in per.values() if v[0]]
+                unl = [v for v in per.values() if not v[0]]
+                print('rank %d: %s: lagged calls %d (worst numDiff %.1e, Jacobian %.1e), not lagged %d (%.1e, %.1e)'
+                      % (rank, name, len(lag), max([v[1] for v in lag] or [0]), max([v[2] for v in lag] or [0]), len(unl),
+                         max([v[1] for v in unl] or [0]), max([v[2] for v in unl] or [0])))
+    if mode == 'check' and 'rans2p' in models:
         print('rank %d: residual: largest |engine - proteus| %.2e over all calls, relative to the largest residual of the run (%.2e) %.2e; relative to the call\'s own largest where that is above 1e-3 of the run\'s %.2e' % (rank, state['abs_r'], state['max_r'], state['abs_r'] / state['max_r'], state['min_own']))
         print('rank %d: worst relative difference over %d calls: residual/outputs %s, jacobian %.2e' % (rank, state['calls'], {k: '%.1e' % v for k, v in state['worst_r'].items()}, state['worst_j']))
     return 0

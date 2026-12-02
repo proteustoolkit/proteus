@@ -47,7 +47,9 @@ GENERATED = ['vof_2d', 'ncls_2d', 'porous_vof_2d', 'porous_vof_3d', 'porous_ncls
 GENERATED = ['vof_2d', 'ncls_2d', 'rdls_2d', 'mcorr_2d'] + GENERATED[2:6] + ['porous_mcorr_2d', 'porous_mcorr_3d', 'porous_rdls_3d'] + GENERATED[6:]
 # the flow sub-problem (ASGS, vms.h; vms_test.py checks it): as written, non-conservative inertia, proteus's viscosity law, unlagged
 GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'flow_alias_2d', 'flow_sc_alias_2d',
-              'flow_nc_3d', 'flow_proteus_3d', 'flow_unlagged_3d', 'flow_alias_3d', 'flow_sc_alias_3d']
+              'flow_nc_3d', 'flow_proteus_3d', 'flow_unlagged_3d', 'flow_alias_3d', 'flow_sc_alias_3d',
+              # the spec's boundary form / penalty (faces_test.py) and shock-capturing lag words (shock_lag_variants below)
+              'flow_nonsym_2d', 'flow_incomplete_2d', 'vof_unlagged_2d', 'ncls_unlagged_2d']
 
 
 def say(*a):
@@ -261,6 +263,24 @@ def lagged():
         dJ = np.abs(free[1] - prev_it[1]).max() / np.abs(free[1]).max()
         say('  %-70s %.2e' % ('Jacobian of the free problem vs the lagged one: d kappa / d u (must differ)', dJ))
         check('the lagged Jacobian drops the dependence of kappa on u', dJ > 1e-2)
+
+
+def shock_lag_variants():
+    """The spec's `shock_capturing: {lagged: false}` (make_inputs.shock_unlagged; proteus evaluates the viscosity at the current iterate
+    until its lag switches on): the unlagged functor's residual is the lagged one's with the viscosity it computes itself in place of
+    the last step's, and the other outputs (the next viscosity, cfl) are the same, for VOF and NCLS, 2D random states."""
+    rng = np.random.default_rng(11)
+    d = random_case(rng, 2)
+    for name in ('vof', 'ncls'):
+        args = (d['nd'], d['xn'], d['u'], d['qp'], d['qw'], d['v'])
+        unl = gen.generated_supg(name + '_unlagged', *args, d['beta'], d['nl'], d['h'], ALPHA, False)
+        lag = gen.generated_supg(name, *args, d['beta'], unl[2], d['h'], ALPHA, False)       # the unlagged viscosity as the "last" one
+        compare('%s: shock capturing not lagged = lagged with its own viscosity: R, numDiff, cfl' % name,
+                (unl[0], unl[2], unl[3]), (lag[0], lag[2], lag[3]), 1e-14)
+        stale = gen.generated_supg(name, *args, d['beta'], d['nl'], d['h'], ALPHA, False)
+        dR = np.abs(unl[0] - stale[0]).max() / np.abs(stale[0]).max()
+        say('  %-70s %.2e' % ('%s: not lagged vs lagged with the last step\'s viscosity (must differ)' % name, dR))
+        check('%s: the lag words are read' % name, dR > 1e-6)
 
 
 def finite_difference(name, d, fields, alpha, exact, eps=1e-6):
@@ -566,6 +586,8 @@ def main(argv):
         compare_case('(random, %dD, %d elements)' % (nd, r['xn'].shape[0]), r)
     say('3b. lagged coefficients (ymf round 5: previous_iterate, previous_step)')
     lagged()
+    say('3b2. the shock-capturing lag as a word of the spec (vof, ncls not lagged)')
+    shock_lag_variants()
     say('3c. slots: h per point, dr, diffusion, d(dH)/d(grad u)')
     slots()
     say('3d. RDLS and MCorr from their sub-problems')
