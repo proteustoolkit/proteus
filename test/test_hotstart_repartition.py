@@ -447,7 +447,11 @@ def _deck(cwd, ranks, extra):
     if ranks > 1:
         cmd = [MPIEXEC, "-n", str(ranks)] + cmd
     done = subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=1800, cwd=str(cwd))
-    assert done.returncode == 0, done.stdout[-1500:] + done.stderr[-2500:]
+    if done.returncode != 0:
+        # the first lines that say why (a solver failure and its retry come long before the abort the tail shows)
+        marks = ("failed", "Retrying", "retry", "diverge", "Traceback")
+        first = [l for l in (done.stdout + done.stderr).splitlines() if any(m in l for m in marks)][:25]
+        assert False, "\n".join(first) + "\n...\n" + done.stdout[-1500:] + done.stderr[-2500:]
     return done
 
 
