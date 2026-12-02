@@ -241,6 +241,18 @@ class VelocityPostProcessingAlgorithmBase(object):
         self._hdivVelocity = {}
         for ci in self.vtComponents:
             self.postprocess_component(ci,verbose=verbose)
+    @staticmethod
+    def _meshDigest(mesh):
+        """A digest of this rank's connectivity and node coordinates: what an H(div) space's dof map is built from
+        (not collective: every rank rebuilds when its own mesh changed, the dof numbering being that of the
+        connectivity, which a node motion leaves as it is)."""
+        import hashlib
+        h = hashlib.sha1()
+        for a in (mesh.elementNodesArray,mesh.nodeArray):
+            a = numpy.ascontiguousarray(a)
+            h.update(("%s%s" % (a.dtype.str,a.shape)).encode())
+            h.update(a.reshape(-1).view(numpy.uint8))
+        return h.digest()
     def velocityFunction(self,ci):
         """The post-processed velocity of component ci as a :class:`FemTools.FiniteElementFunction` of the
         H(div) space of the algorithm (RT0: one dof per face; BDM1: nd per face, ``Hdiv_AffineOnSimplex``),
@@ -248,15 +260,26 @@ class VelocityPostProcessingAlgorithmBase(object):
         pays nothing. Evaluate it with ``f.femSpace.evaluate(f.dof,xi)``; ``f.known`` marks the dofs an owned
         element gave a value to (all of them in serial; on a rank the faces seen only from ghost elements are 0).
         Returns None if the algorithm has no H(div) representation (BDM2, point values) or the mesh is not a
-        simplex mesh. The space is built once and assumes a fixed mesh.
+        simplex mesh.
+
+        The space (its dof map holds the face normals and signs of the mesh geometry it was built on) is kept
+        while the mesh's connectivity and node coordinates are the ones it was built on, and **rebuilt** when
+        either changed (a moving mesh, an adapted one): a function returned before a mesh change keeps the
+        geometry of that ``postprocess``, and the next ``postprocess`` gives a function of the mesh as it is
+        then. Nothing is refused; the cost is one dof map per change of the mesh, none for a fixed mesh. The
+        dof numbering stays that of the connectivity, so the archive (``archiveVelocityValues``) writes the
+        element-to-dof arrays once for a mesh that only moves and the dofs every step.
         """
         if self.hdivFamily is None or self.vt.mesh.nNodes_element != self.vt.nSpace_global+1:
             return None
         if not hasattr(self,'_hdivVelocity'):
             self._hdivVelocity = {}
         if ci not in self._hdivVelocity:
-            if not hasattr(self,'_hdivSpace'):
-                self._hdivSpace = FemTools.Hdiv_AffineOnSimplex(self.vt.mesh,self.vt.nSpace_global,self.hdivFamily)
+            mesh = self.vt.mesh
+            geometry = self._meshDigest(mesh)
+            if getattr(self,'_hdivSpaceMesh',None) != geometry:
+                self._hdivSpace = FemTools.Hdiv_AffineOnSimplex(mesh,self.vt.nSpace_global,self.hdivFamily)
+                self._hdivSpaceMesh = geometry
             space = self._hdivSpace
             owned = numpy.arange(getattr(self.vt.mesh,'nElements_owned',self.vt.mesh.nElements_global))
             samples = self.evaluateElementVelocityField(numpy.ascontiguousarray(space.dofMap.elementDofPoints),ci)
