@@ -23,8 +23,10 @@ What a frame carries
   step-size noise that a different partition adds to those estimates. A state that cannot be moved (a model's state
   with an array that fits none of those, or a mesh whose elements are not the archived ones) is refused with the
   array named, and the run restarts as before. For this the state also holds each rank's elements' keys and the
-  dofs once more, in element order: 9% (RANS2P) to 24% (MCorr) more state on damBreakLevelSet (2D, 2 ranks). A
-  state written before this reads as before, on the same partition only.
+  dofs once more, in element order: 9% (RANS2P) to 24% (MCorr) more state on damBreakLevelSet (2D, 2 ranks, before
+  the next sentence), and each model's dofs once, because the solution frame of another partition cannot be read
+  back by this one (the frame holds the writing run's node numbering) and the moved dofs are the ones the archived
+  step ended with. A state written before this reads as before, on the same partition only.
   It is some 20 times the size of one frame's solution (Torino S0H30 at 1,536 ranks: 34 GB, 19
   GB of it RANS2P's quadrature-point lags), so it is not written every frame.
 

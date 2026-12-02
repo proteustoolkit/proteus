@@ -141,15 +141,31 @@ class _SolverUnknowns(object):
     def __init__(self, model):
         self.model = model
 
+    def _dofs(self):
+        lm = self.model.levelModelList[-1]
+        return [lm.u[ci].dof for ci in range(lm.coefficients.nc)]
+
     def state(self):
-        return {"u": numpy.array(self.model.uList[-1], copy=True)}
+        # the dofs of every component too: a continue hot start on another partition cannot read the frame (the
+        # archive's node numbering is the writing run's partition, not this one's), and the moved dofs are the
+        # ones the archived step ended with (restoreArchivedDofs)
+        st = {"u": numpy.array(self.model.uList[-1], copy=True)}
+        for ci, dof in enumerate(self._dofs()):
+            st["dof%d" % ci] = numpy.array(dof, copy=True)
+        return st
 
     def state_spaces(self):
-        return {"u": "U"}
+        spaces = {"u": "U"}
+        for ci in range(len(self._dofs())):
+            spaces["dof%d" % ci] = "D%d" % ci
+        return spaces
 
     def set_state(self, state):
         if numpy.shape(state["u"]) == self.model.uList[-1].shape:
             self.model.uList[-1][:] = state["u"]
+        for ci, dof in enumerate(self._dofs()):
+            if numpy.shape(state.get("dof%d" % ci)) == dof.shape:
+                dof[:] = state["dof%d" % ci]
 
 
 class _SystemStep(object):
@@ -266,6 +282,8 @@ class NS_base(object):  # (HasTraits):
         self._solverStateRefused = []
         #what _solverStateUsable read, by model name, for _applySolverState
         self._solverStateRead = {}
+        #the models whose state was moved to this partition (continue hot start, M1)
+        self._solverStateMoved = set()
         if self.hotStartMode not in ('continue', 'restart'):
             raise ValueError("hotStartMode must be 'continue' or 'restart', not %r" % (self.hotStartMode,))
         from . import Comm
@@ -1964,6 +1982,7 @@ class NS_base(object):  # (HasTraits):
         """
         self._solverStateRefused = []
         self._solverStateRead = {}
+        self._solverStateMoved = set()
         usable = [self._solverStateUsable(m, index, tCount) for index, m in enumerate(self.modelList)]
         if not all(usable):
             self._solverStateRead = {}
@@ -1972,6 +1991,12 @@ class NS_base(object):  # (HasTraits):
             return False
         for index, m in enumerate(self.modelList):
             self._applySolverState(m, index)
+            if m.name in self._solverStateMoved and index in self._archivedDofs:
+                # moved to another partition: the frame was read through this partition's node numbering, which is
+                # not the writing run's; the dofs the state carried (put back just now) are the archived ones
+                lm = m.levelModelList[-1]
+                self._archivedDofs[index][len(m.levelModelList) - 1] = [lm.u[cj].dof.copy()
+                                                                       for cj in range(lm.coefficients.nc)]
         for index, m in enumerate(self.modelList):
             self.restoreArchivedDofs(m, index)
         return True
@@ -2033,6 +2058,7 @@ class NS_base(object):  # (HasTraits):
                                                                               self.SOLVER_STATE_RECORDS)), ar.size),
                              level=0)
                     self._solverStateRead[model.name] = moved
+                    self._solverStateMoved.add(model.name)
                     return True
                 m1_why = why
             if m1_why:
