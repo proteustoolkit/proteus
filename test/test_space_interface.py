@@ -60,6 +60,7 @@ NEW = {
     "poly3-bernstein": lambda m, nd: F.C0_AffinePolynomialOnSimplex(m, nd, 3, 'bernstein'),
     "rt0": lambda m, nd: F.Hdiv_AffineOnSimplex(m, nd, 'rt0'),
     "bdm1": lambda m, nd: F.Hdiv_AffineOnSimplex(m, nd, 'bdm1'),
+    "n0": lambda m, nd: F.Hcurl_AffineOnSimplex(m, nd, 'n0'),
 }
 
 
@@ -90,7 +91,7 @@ def test_the_interface_of_each_space(spaces):
             "NC": ("NC", "crouzeix-raviart", 1), "P1-bubble": ("C0", "p1-bubble", 1),
             "P1P0-bubble": ("C0", "p1p0-bubble", 1), "poly1": ("C0", "lagrange", 1), "poly2": ("C0", "lagrange", 2),
             "poly3": ("C0", "lagrange", 3), "poly3-bernstein": ("C0", "bernstein", 3), "rt0": ("Hdiv", "rt0", 0),
-            "bdm1": ("Hdiv", "bdm1", 1)}
+            "bdm1": ("Hdiv", "bdm1", 1), "n0": ("Hcurl", "n0", 0)}
     for name, (c, f, o) in want.items():
         s = spaces[name]
         assert (s.continuity, s.family, s.order) == (c, f, o), name
