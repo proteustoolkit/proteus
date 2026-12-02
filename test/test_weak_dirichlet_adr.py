@@ -73,6 +73,18 @@ def test_the_symmetric_flux_is_the_class_1x_uses():
     assert ADRProblem.describe(problem, n)["numerical_flux"] == "Diffusion_SIPG_exterior"
 
 
+def test_the_nonsymmetric_flux_is_the_class_of_numerical_flux():
+    """Diffusion_NIPG_exterior: the IIPG exterior flux with the boundary adjoint of sign -1 (ADRProblem used to build it here)."""
+    problem = poisson("weak", form="nonsymmetric")
+    n = ADRProblem.numerics(problem, SPACES, 4, quadrature_order=3)
+    assert n.numericalFluxType is NumericalFlux.Diffusion_NIPG_exterior
+    assert issubclass(NumericalFlux.Diffusion_NIPG_exterior, NumericalFlux.Diffusion_IIPG_exterior)
+    _, model, _ = ADRProblem.run(problem, SPACES, 8, quadrature=3)
+    assert ADRProblem.describe(problem, n, model)["weak_dirichlet"] == {"form": "nonsymmetric", "penalty": 2.0,
+                                                                        "boundary_adjoint_sign": -1.0}
+    assert model.numericalFlux.includeBoundaryAdjoint
+
+
 def test_the_degree_the_spec_states_is_the_degree_used():
     problem = poisson("weak", form="symmetric")
     n = ADRProblem.numerics(problem, SPACES, 4, quadrature_order=3)
@@ -138,7 +150,7 @@ def test_a_different_penalty_is_a_different_answer():
 @pytest.mark.parametrize("form, advective, base, adjoint", [
     ("symmetric", False, "Diffusion_SIPG_exterior", None),
     ("incomplete", False, "Diffusion_IIPG_exterior", None),
-    ("nonsymmetric", False, "Diffusion_IIPG_exterior", -1.0),    # no Diffusion_NIPG_exterior in NumericalFlux
+    ("nonsymmetric", False, "Diffusion_NIPG_exterior", None),
     ("symmetric", True, "Advection_DiagonalUpwind_Diffusion_SIPG_exterior", None),
     ("nonsymmetric", True, "Advection_DiagonalUpwind_Diffusion_NIPG_exterior", None),
     ("incomplete", True, "Advection_DiagonalUpwind_Diffusion_IIPG_exterior", None),
@@ -195,9 +207,9 @@ def test_emitted_files_carry_the_weak_flux(tmp_path):
             assert "numericalFluxType = NumericalFlux.Diffusion_SIPG_exterior" in text
         else:
             assert "class numericalFluxType(NumericalFlux.%s):" % (
-                "Diffusion_SIPG_exterior" if form == "symmetric" else "Diffusion_IIPG_exterior") in text
+                "Diffusion_SIPG_exterior" if form == "symmetric" else "Diffusion_NIPG_exterior") in text
             assert "self.penalty_constant = 10.0" in text
-            assert ("boundaryAdjoint_sigma = -1.0" in text) == (form == "nonsymmetric")
+            assert "boundaryAdjoint_sigma" not in text    # the sign is the class's (Diffusion_NIPG_exterior), not the file's
 
 
 def test_the_emitted_numerics_build_the_same_flux(tmp_path, monkeypatch):
@@ -209,7 +221,7 @@ def test_the_emitted_numerics_build_the_same_flux(tmp_path, monkeypatch):
     n = importlib.import_module("emitted_n")
     try:
         flux = n.numericalFluxType
-        assert issubclass(flux, NumericalFlux.Diffusion_IIPG_exterior)
+        assert issubclass(flux, NumericalFlux.Diffusion_NIPG_exterior)
         assert n.elementQuadrature.order == 3 and n.elementBoundaryQuadrature.order == 3
     finally:
         for module in ("emitted_n", "emitted_p"):
