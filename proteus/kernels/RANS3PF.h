@@ -2800,7 +2800,7 @@ namespace proteus
                     calculateTangentialGradient(unit_normal,
                                                 &vel_grad_trial[i_nSpace],
                                                 vel_tgrad_test_i);
-                    phisErrorElement[i]+=std::abs(phisError[eN_k_nSpace+0])*p_test_dV[i];
+                    phisErrorElement[i]+=std::abs(phisError[eN_k])*p_test_dV[i];
                     /* std::cout<<"elemRes_mesh "<<mesh_vel[0]<<'\t'<<mesh_vel[2]<<'\t'<<p_test_dV[i]<<'\t'<<(q_dV_last[eN_k]/dV)<<'\t'<<dV<<std::endl; */
                     /* elementResidual_mesh[i] += ck.Reaction_weak(1.0,p_test_dV[i]) - */
                     /*   ck.Reaction_weak(1.0,p_test_dV[i]*q_dV_last[eN_k]/dV) - */
