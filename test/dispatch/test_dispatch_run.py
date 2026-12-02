@@ -152,8 +152,12 @@ CASES = {
     "wet_well_balancing": ("SWFlow", "wet_well_balancing.py", "--SWEs", "sw_model=1 final_time=1.0 dt_output=0.2 cfl=0.33",
                            "wet_well_balancing.ymf", "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV",
                            "h_t6"),                     # still water: the depth is what there is to compare
-    # case B (which_case=1, the smaller wave) with the deck's eight point gauges on the depth (want_gauges), 12 s on 40 x 40
-    # cells: the wave reaches the wall x = 25 (the test checks the depth there has moved)
+    # a longer run (12 s on 40 x 40 cells) in which the wave reaches the walls: the discharge's states are exercised, not
+    # only read (the test checks the depth at the wall x = 25 has moved); and case B (which_case=1, the smaller wave),
+    # with the deck's eight point gauges on the depth (want_gauges)
+    "conical_island_long": ("SWFlow", "conical_island.py", "--SWEs",
+                            "sw_model=1 final_time=12.0 dt_output=2.4 refinement=3", "conical_island_long.ymf",
+                            "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
     "conical_island_case_b": ("SWFlow", "conical_island.py", "--SWEs",
                               "sw_model=1 final_time=12.0 dt_output=2.4 refinement=3 which_case=1 want_gauges=True",
                               "conical_island_case_b.ymf",
@@ -174,7 +178,7 @@ CASES = {
 
 
 #: how far the moving field must move, where the case's is a small wave (the solitary wave's discharge)
-MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01,
+MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01, "conical_island_long": 0.01,
          "conical_island_case_b": 0.01}
 
 
@@ -182,11 +186,11 @@ MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01,
 #: constants and simplifies it (a bed 0.1 (0.5 + atan(x/0.075)/pi) is evaluated as 0.1 atan(13.33 x)/pi + 0.05), so its
 #: values differ from the deck's expression in the last digit or two, which the solution carries
 TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13), "conical_island": (1e-9, 1e-13),
-             "conical_island_case_b": (1e-9, 1e-13)}
+             "conical_island_long": (1e-9, 1e-13), "conical_island_case_b": (1e-9, 1e-13)}
 
 
 #: the cases whose wave reaches a wall (the dataset of the nodes' coordinates names the wall: the largest x)
-WALL_REACHED = {"conical_island_case_b": ("nodesSpatial_Domain0",)}
+WALL_REACHED = {"conical_island_long": ("nodesSpatial_Domain0",), "conical_island_case_b": ("nodesSpatial_Domain0",)}
 
 #: gauge files by case: (name, the time the deck's gauge starts at). The deck's gauge is active from t = 0.01 (its
 #: `activeTime`), the spec's has no word for a window (ymf's gauge has `sample_rate` and `file`): it writes the t = 0 rows too
