@@ -46,7 +46,7 @@ def problem(natural=True, part=True):
     }
 
 
-def one_x(cells, order):
+def one_x(cells, order, model=False):
     """The hand-written 1.x setup: getDBC on the part, the natural condition (None) elsewhere, no ADRProblem."""
     p = defaults.Physics_base(nd=2, name="ref1x")
     p.domain = None
@@ -88,8 +88,11 @@ def one_x(cells, order):
     so.tnList = [0.0, 1.0]
     ns = NumericalSolution.NS_base(so, [p], [n], so.sList, runtime.RunOptions())
     ns.calculateSolution("ref1x")
-    qd = ns.modelList[0].levelModelList[-1].q
-    owned = ns.modelList[0].levelModelList[-1].mesh.nElements_owned
+    level = ns.modelList[0].levelModelList[-1]
+    if model:
+        return level
+    qd = level.q
+    owned = level.mesh.nElements_owned
     return Norms.L2errorSFEMvsAF(Exact(), qd['x'][:owned], qd[('dV_u', 0)][:owned], qd[('u', 0)][:owned], 1.0)
 
 

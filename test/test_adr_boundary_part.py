@@ -34,7 +34,10 @@ launch_output = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(launch_output)
 HELPER = os.path.join(HERE, "adr_boundary_part_run.py")
 
-#: the hand-written 1.x setup's L2 errors, 10, 20, 40 cells
+#: how far another platform's last-digit rounding moves a pinned error (7e-10 measured for P2 on 40 cells on Linux x86)
+PLATFORM = 1e-6
+
+#: the hand-written 1.x setup's L2 errors on the Mac, 10, 20, 40 cells
 ONE_X = {1: [1.5922163185477994e-02, 3.975824314206134e-03, 1.0067722572527852e-03],
          2: [2.87131982526963e-04, 3.52336179299392e-05, 4.409592502539246e-06]}
 
@@ -74,10 +77,16 @@ def _rate(errors):
 
 @pytest.mark.parametrize("order", [1, 2])
 def test_the_value_on_part_of_a_side_gives_the_1x_errors_to_rounding(tmp_path, order):
+    """The two paths are the same solve: run in one process on this platform, the solution (every dof) is bitwise equal
+    and the errors differ only by the evaluator of the exact solution (scalar per point in 1.x, vectorized in ADRProblem),
+    <= 3e-15 relative. The pinned numbers are the Mac's: another platform's libm and BLAS round the assembled system
+    differently in the last digits, which the error (a difference of numbers of order 1, 4e-6 for P2 on 40 cells) shows
+    as 7e-10 relative on Linux x86 (measured 2026-12-02 on ceds-model: the two paths still bitwise equal there), so a
+    pin is compared to 1e-6: a different quadrature, penalty, part or space moves the error by 1e-3 or more."""
     found = _run(tmp_path, MODE="adr", ORDER=order)
-    assert numpy.allclose(found, ONE_X[order], rtol=1e-11, atol=0.0), (found, ONE_X[order])
-    # and the 1.x setup run in the same process agrees with what is pinned
-    assert numpy.allclose(_run(tmp_path, MODE="1x", ORDER=order), ONE_X[order], rtol=1e-11, atol=0.0)
+    one_x = _run(tmp_path, MODE="1x", ORDER=order)
+    assert numpy.allclose(found, one_x, rtol=1e-11, atol=0.0), (found, one_x)
+    assert numpy.allclose(found, ONE_X[order], rtol=PLATFORM, atol=0.0), (found, ONE_X[order])
 
 
 @pytest.mark.parametrize("order,expected", [(1, 2.0), (2, 3.0)])
@@ -247,4 +256,6 @@ def test_the_spec_solves_to_the_1x_errors(tmp_path):
     pro(["run", str(spec), "--outdir", str(tmp_path)])
     doc, outputs, _ = closure.load(str(tmp_path / "part.archive.ymf"), check_state=False)
     found = [outputs[k]["verification"]["l2_errors"]["u"] for k, _, _ in closure.planned_outputs(doc)]
-    assert numpy.allclose(found, ONE_X[1], rtol=1e-11, atol=0.0), (found, ONE_X[1])
+    assert numpy.allclose(found, ONE_X[1], rtol=PLATFORM, atol=0.0), (found, ONE_X[1])
+    one_x = _run(tmp_path, MODE="1x", ORDER=1)            # the same platform's 1.x solve
+    assert numpy.allclose(found, one_x, rtol=1e-11, atol=0.0), (found, one_x)
