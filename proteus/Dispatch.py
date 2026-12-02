@@ -569,6 +569,19 @@ def _subproblems(entry, model):
     return [sub]
 
 
+def _stated_quadrature(entry):
+    """The quadrature degree a discretization states (``quadrature: {degree}``, ymf 0.3.4), or None: the apps' own
+    (``table.QUADRATURE_ORDER``)."""
+    block = entry.get("quadrature")
+    if block is None:
+        return None
+    degree = block.get("degree") if isinstance(block, dict) else None
+    if isinstance(degree, bool) or not isinstance(degree, int) or degree < 1:
+        raise DispatchError("discretization %s quadrature: give degree: a positive integer (the degree the rule "
+                            "integrates exactly)" % entry.get("name", "?"))
+    return degree
+
+
 def dispatch(doc, discretization=None):
     """Dispatch one discretization of a ymf spec (``doc``, composed; closed or not: it is closed here, which is
     idempotent). Returns a :class:`Dispatch`; raises :class:`DispatchError` for what the table does not cover."""
@@ -604,9 +617,16 @@ def dispatch(doc, discretization=None):
     # quadrature: from the highest order of the discretization's spaces, or cut-cell integration
     order = max(space[1] for m in result.models for space in m.spaces.values())
     exact = any(m.coefficients.get("useExact") for m in result.models)
+    degree = _stated_quadrature(entry)
+    if degree is not None and exact and degree != table.QUADRATURE_ORDER_EXACT:
+        raise DispatchError("discretization %s states quadrature degree %d, and cut-cell integration (useExact) "
+                            "integrates with degree %d: state %d, or drop the quadrature"
+                            % (entry["name"], degree, table.QUADRATURE_ORDER_EXACT, table.QUADRATURE_ORDER_EXACT))
     for m in result.models:
+        # the degree the spec states, else the table's (what the apps use: 2k + 1 for the highest space order k, 6 cut-cell)
         _set(m, m.numerics, "quadrature_order",
-             table.QUADRATURE_ORDER_EXACT if exact else table.QUADRATURE_ORDER[order], "spec")
+             degree if degree is not None else table.QUADRATURE_ORDER_EXACT if exact else table.QUADRATURE_ORDER[order],
+             "spec")
 
     # the system
     control = entry.get("step_control") or {}
