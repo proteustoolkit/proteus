@@ -402,7 +402,7 @@ def test_flcbdf_continues_on_three_ranks_what_two_ranks_began(tmp_path):
     u, vof = _difference(full, cont, 7)
     assert u < 1e-3 and vof < 3e-3, (u, vof)                      # measured 9.1e-5 / 2.9e-4
     ru, rvof = _difference(full, rest, 7)
-    assert ru > 1e-1 and rvof > 1e-1, (ru, rvof)                  # the restart fallback: 5.3e-1 / 1.16
+    assert ru > 1e-2 and rvof > 1e-1, (ru, rvof)                  # restart: 3.2e-2 / 3.2e-1 (5.3e-1 / 1.16 read through the wrong numbering)
     # the step is the same step: the first sub-step after the restart has the step size of the run it continues
     assert u * 100 < ru and vof * 100 < rvof
 
@@ -416,7 +416,8 @@ def test_backward_euler_continues_on_one_rank_what_two_ranks_began(tmp_path):
     u, vof = _difference(full, cont, 7)
     assert u < 1e-4 and vof < 1e-4, (u, vof)                      # measured 1.0e-6 / 1.3e-6
     ru, rvof = _difference(full, rest, 7)
-    assert ru > 1e-1 and rvof > 1e-1, (ru, rvof)                  # restart: 1.3 / 1.1
+    assert ru > 1e-3 and rvof > 1e-2, (ru, rvof)                  # restart: 1.9e-3 / 2.1e-2 (1.3 / 1.1 read through the wrong numbering)
+    assert u * 100 < ru and vof * 100 < rvof
 
 
 @needs_mpi
@@ -491,6 +492,8 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     shutil.copytree(str(tmp_path / "stop"), str(tmp_path / "restart"))
     cont = _deck(tmp_path / "continue", 2, {"STOPAT": 0.051, "HOTSTART": 0.021})
     _deck(tmp_path / "restart", 2, {"STOPAT": 0.051, "HOTSTART": 0.021, "HOTSTARTMODE": "restart"})
+    shutil.copytree(str(tmp_path / "stop"), str(tmp_path / "restart1"))
+    _deck(tmp_path / "restart1", 1, {"STOPAT": 0.051, "HOTSTART": 0.021, "HOTSTARTMODE": "restart"})
     assert "RuntimeWarning: hot start (continue)" not in cont.stderr, cont.stderr[-3000:]
     full1, full2 = _dofs(tmp_path / "full1", 1), _dofs(tmp_path / "full2", 2)
     floor = _per_model(full1, full2)
@@ -499,4 +502,10 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     assert max(floor.values()) > 1e-2                                   # the floor is real on this deck
     for m in floor:
         assert moved[m] <= 3 * floor[m] + 1e-12, (m, moved[m], floor[m])      # CI measured 1.8 on model 5
+    # a restart on 2 ranks from the 1-rank frame starts from the frame's solution, on the right nodes: it is the
+    # restart on 1 rank to the partition's floor (the frame was read through the new partition's numbering, onto
+    # the wrong nodes, until C14 round 3: 0.98 on model 0, and an SSP stage assert on some platforms)
+    restart_floor = _per_model(_dofs(tmp_path / "restart1", 1), _dofs(tmp_path / "restart", 2))
+    for m in floor:
+        assert restart_floor[m] <= 3 * floor[m] + 1e-12, (m, restart_floor[m], floor[m])   # ceds-model: 0.0-1.3x
     assert max(restarted.values()) > 1.0 and sum(restarted[m] > 10 * moved[m] for m in moved) >= 6, (moved, restarted)

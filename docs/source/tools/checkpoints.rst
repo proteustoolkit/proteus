@@ -10,7 +10,9 @@ What a frame carries
 * **The solution** (every frame): the dofs, and the fields the deck asks to archive. A hot start from a frame
   restarts from this solution as an initial condition: the history the time integrators, shock capturing and
   subgrid error keep from step to step is rebuilt from it, so the run differs slightly from the uninterrupted one
-  (``--hotStartMode restart`` is that, by request).
+  (``--hotStartMode restart`` is that, by request). On another number of ranks or another partition the frame is
+  read by node coordinates (a frame is in the writing run's global node numbering, which another partition does not
+  share); a mesh that moved during the archived run is read through the numbering, so on the same partition only.
 * **The solver state** (some frames): that history itself, written in place, one copy for the whole archive,
   stamped with the frame it belongs to. A hot start from the frame it is stamped with
   (``--hotStartMode continue``, the default) is the uninterrupted run bit for bit, on the same number of ranks and
