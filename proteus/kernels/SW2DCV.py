@@ -10,6 +10,7 @@ from proteus.Transport import Quadrature, logEvent, memory, BackwardEuler
 from proteus.Transport import FluxBoundaryConditions, Comm, DOFBoundaryConditions
 from proteus.Transport import cfemIntegrals, globalMax, SparseMat
 from proteus import cArgumentsDict
+from proteus import BoundaryKinds
 import proteus.NumericalFlux
 import proteus.TimeIntegration
 import proteus.Transport
@@ -591,6 +592,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         yield ArchiveField("eta", self.b.dof + lm.u[0].dof)
 
 class LevelModel(proteus.Transport.OneLevelTransport):
+    # per-face boundary kinds (BoundaryKinds): strong and none only; the edge based kernel never reads isDOFBoundary
+    implementsBoundaryKinds = True
     nCalls = 0
 
     def __init__(self,
@@ -1039,9 +1042,16 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         if self.mesh.nodeVelocityArray is None:
             self.mesh.nodeVelocityArray = np.zeros(self.mesh.nodeArray.shape, 'd')
         # cek/ido todo replace python loops in modules with optimized code if possible/necessary
+        # forceStrongConditions (default True here) makes every Dirichlet face strong. A declared setter says per face
+        # instead (BoundaryKinds): its 'strong' faces have their rows replaced, the declared-open ones have no condition;
+        # a weak face is refused (the kernel has no weak term)
         self.forceStrongConditions = self.coefficients.forceStrongConditions
         self.dirichletConditionsForceDOF = {}
-        if self.forceStrongConditions:
+        declaredRows = BoundaryKinds.strongOnlyRows(self, dofBoundaryConditionsSetterDict, list(range(self.nc)), 'SW2DCV')
+        if declaredRows is not None:
+            self.dirichletConditionsForceDOF = declaredRows
+            self.forceStrongConditions = True
+        elif self.forceStrongConditions:
             for cj in range(self.nc):
                 self.dirichletConditionsForceDOF[cj] = DOFBoundaryConditions(
                     self.u[cj].femSpace, dofBoundaryConditionsSetterDict[cj], weakDirichletConditions=False)
