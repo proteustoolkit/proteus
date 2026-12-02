@@ -133,6 +133,15 @@ def _symbolic():
     return pytest.importorskip("ymf.symbolic")
 
 
+def _pin_threads(monkeypatch):
+    """Pin the BLAS threads for ``pro run``. ymf's runner does ``os.environ.setdefault`` once, when it is first imported; a
+    ``monkeypatch.setenv`` made before that import is undone at teardown, deleting what the import set, and a later ``pro run``
+    in the same worker dies on ``KeyError`` (seen in test_weak_dirichlet_adr on a CI worker). Import first, then pin."""
+    import proteus.cli.ymfrun  # noqa: F401
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        monkeypatch.setenv(var, "1")
+
+
 def _knows_nonlinear_potentials(symbolic):
     space = symbolic.Space(1, {"u": 0})
     try:
@@ -176,8 +185,7 @@ def test_a_problem_runs_through_pro_run_and_reproduces(tmp_path, monkeypatch):
     """Linear, so any ymf[symbolic] runs it: -Δu = 2π² sin(πx) sin(πy), u = sin(πx) sin(πy)."""
     _symbolic()
     monkeypatch.chdir(tmp_path)
-    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-        monkeypatch.setenv(var, "1")
+    _pin_threads(monkeypatch)
     u = Unknown("u")
     problem = Problem("Poisson", Box((0, 1), (0, 1)), unknowns=[u])
     problem.equation(-lap(u) == 2*pi**2*sin(pi*x)*sin(pi*y))
@@ -197,8 +205,7 @@ def test_pro_run_prints_paths_in_the_working_directory_relative_to_it(tmp_path, 
     _symbolic()
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
-    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-        monkeypatch.setenv(var, "1")
+    _pin_threads(monkeypatch)
     u = Unknown("u")
     problem = Problem("Poisson", Box((0, 1), (0, 1)), unknowns=[u])
     problem.equation(-lap(u) == 2*pi**2*sin(pi*x)*sin(pi*y))

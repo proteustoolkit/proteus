@@ -445,8 +445,10 @@ inline
             max_a = fmax(max_a, a[m]);
             fluxJacobian -= (a[m] * grad_v[colind[m]] + da[m] * v * grad_psi[colind[m]]) * n[I];
         }
-            fluxJacobian += max_a * penalty * v;
         }
+        // once, with the largest a of every row: the residual's penalty is max_a*penalty*(u - bc) (it was added inside the
+        // loop over I, nSpace times and with the running maximum)
+        fluxJacobian += max_a * penalty * v;
     }
     else
     {
@@ -3809,9 +3811,12 @@ inline
                                                + diffJacobian_ext;
                         fluxJacobian_u_u[i][j] += difffluxjacobian_ext*u_test_dS[i];
                       }//j
+                }//kb
 
               //
-              //update the global Jacobian from the flux Jacobian
+              //update the global Jacobian from the flux Jacobian, once per face: fluxJacobian_u_u sums over the quadrature
+              //points, so loading it inside the kb loop added the running partial sum after every point (c0 + (c0+c1) +
+              //(c0+c1+c2) = 3 c0 + 2 c1 + c2 for 3 points) and the weak-face Jacobian was not the derivative of the residual
               //
               for (int i=0;i<nDOF_test_element;i++)
                 {
@@ -3820,10 +3825,8 @@ inline
                     {
                       proteus_index_t ebN_i_j = ebN*4*nDOF_test_X_trial_element + i*nDOF_trial_element + j;
                       globalJacobian.data()[csrRowIndeces_u_u.data()[eN_i] + csrColumnOffsets_eb_u_u.data()[ebN_i_j]] += fluxJacobian_u_u[i][j];
-//                                                                                                                         
                     }//j
                 }//i
-              }//kb
             }//ebNE
         }//VMS and Galerkin
     }//computeJacobian

@@ -2576,6 +2576,20 @@ class Diffusion_SIPG_exterior(Diffusion_IIPG_exterior):
         self.includeBoundaryAdjoint=True
         self.boundaryAdjoint_sigma=1.0
 
+class Diffusion_NIPG_exterior(Diffusion_IIPG_exterior):
+    """The nonsymmetric Nitsche form of the weak Dirichlet condition for a pure diffusion equation: the IIPG exterior flux
+    with the boundary adjoint term of sign -1 (SIPG is +1, IIPG has none)."""
+    def __init__(self,vt,getPointwiseBoundaryConditions,
+                 getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,
+                 getPeriodicBoundaryConditions=None):
+        Diffusion_IIPG_exterior.__init__(self,vt,getPointwiseBoundaryConditions,
+                                         getAdvectiveFluxBoundaryConditions,
+                                         getDiffusiveFluxBoundaryConditions,
+                                         getPeriodicBoundaryConditions)
+        self.includeBoundaryAdjoint=True
+        self.boundaryAdjoint_sigma=-1.0
+
 class DarcySplitPressure_IIPG_exterior(NF_base):
     """
     weak dirichlet boundary conditions for Twophase_split_pressure class
@@ -5385,7 +5399,8 @@ class Richards_IIPG_exterior(NF_base):
             points = list(self.DOFBoundaryPointDictList[ci].values())
             for (ebNE, k), g, x in zip(keys, funs, points):
                 self.ebqe[('u', ci)][ebNE, k] = g(x, self.vt.timeIntegration.t)
-                self.isDOFBoundary[ci][ebNE, k] = 1  # CHANGED: flag for ci (not hardcoded 0)
+                if not self.isStrongBoundary[ci][ebNE, k]:   # a face declared strong gets no weak term (BoundaryKinds)
+                    self.isDOFBoundary[ci][ebNE, k] = 1  # CHANGED: flag for ci (not hardcoded 0)
 
         # --- periodic BC mapping stays the same but do it per component (UNCHANGED LOGIC) ---
         for ci in range(self.nc):
@@ -5413,7 +5428,8 @@ class Richards_IIPG_exterior(NF_base):
                                 list(self.DOFBoundaryConditionsDictList[0].values()),
                                 list(self.DOFBoundaryPointDictList[0].values())):
             self.ebqe[('u',0)][ebNE,k]=g(x,self.vt.timeIntegration.t)
-            self.isDOFBoundary[0][ebNE,k] = 1#this will get turned off if on the seepage boundary and flow is inward
+            if not self.isStrongBoundary[0][ebNE,k]:   # a face declared strong gets no weak term (BoundaryKinds)
+                self.isDOFBoundary[0][ebNE,k] = 1#this will get turned off if on the seepage boundary and flow is inward
         self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
         self.ebqe[('da',0,0,0)].flat[:]=0.0
         self.ebqe[('df',0,0)].flat[:]=0.0

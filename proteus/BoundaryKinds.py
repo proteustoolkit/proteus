@@ -176,3 +176,33 @@ def strongRowsFromDeclared(model, setterDict, components, refuseLegacyFlag=None)
         else:
             rows[cj] = DOFBoundaryConditions(fs, None, weakDirichletConditions=True)
     return rows
+
+
+def strongOnlyRows(model, setterDict, components, kernelName):
+    """:func:`strongRowsFromDeclared` for a model whose kernel has no weak Dirichlet term at all (the shallow water
+    kernels: edge based, they never read ``isDOFBoundary`` nor the boundary data, so a Dirichlet condition has only ever been
+    imposed by replacing the rows of its dofs). ``None`` when no component's setter is declared (the model's legacy path
+    stands: every Dirichlet face strong through ``forceStrongConditions``).
+
+    A declared setter must declare every component (an undeclared one would silently lose its legacy strong faces), and none
+    of its faces may be weak, a bare function included (the kernel would ignore it): say ``strong(g)`` or ``OPEN``. Both
+    refusals are collective (the weak points are summed over the ranks), so a rank without a weak face does not go on
+    to hang the others in a collective call."""
+    declared = {cj: declaresKinds(setterDict.get(cj)) for cj in components}
+    if not any(declared.values()):
+        return None
+    if not all(declared.values()):
+        raise ValueError("%s: component(s) %s declare per-face boundary kinds and %s do not; declare them all (an undeclared "
+                         "component would lose its strong Dirichlet faces)" % (
+                             kernelName, [cj for cj in components if declared[cj]], [cj for cj in components if not declared[cj]]))
+    nf = getattr(model, 'numericalFlux', None)
+    if nf is None:
+        raise ValueError("%s: declared boundary kinds need a numerical flux (they are read from it)" % kernelName)
+    from proteus import Comm
+    import numpy
+    nWeak = Comm.get().globalSum(sum(int(numpy.count_nonzero(nf.isDOFBoundary[cj])) for cj in components))
+    if nWeak:
+        raise ValueError("%s has no weak Dirichlet term (its kernel never reads isDOFBoundary: a weak face would be ignored); "
+                         "%d face points are weak, a bare function in a declared setter included: declare them "
+                         "BoundaryKinds.strong(g) or BoundaryKinds.OPEN" % (kernelName, int(nWeak)))
+    return strongRowsFromDeclared(model, setterDict, components)
