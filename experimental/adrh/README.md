@@ -849,4 +849,25 @@ conservative spec is rewritten to the non-conservative inertia form (`rho (v_t +
   with a varying `rho` is "not of the form c dt(e)" in ymf's ADR form); the three SGE switches (`MOMENTUM_SGE`, `PRESSURE_SGE`, `VELOCITY_SGE`)
   and `Ct`, `Cd` (4, 36) are template constants; the lag delay (proteus aliases the subgrid velocity and the viscosity to the current iterate
   until each switches to lagging, independently: four variants `flow_proteus` (both lagged), `flow_unlagged`, `flow_alias`, `flow_sc_alias`);
-  the faces are not generated (`navierStokesExteriorFace`).
+  the faces are generated since the faces round (below).
+
+## Faces generated, and VOF and NCLS in the same run (`vms_faces.h`, `faces_test.py`, `engine_scalar.py`; C19 faces round, 2026-12-02)
+
+`vms_faces.h` is the exterior-face template of the flow system, over the same slots the element template reads (`evaluate` at the face point over
+dual numbers; the Jacobian is the exact derivative, the upwinded inflow differentiates the normal speed too). The model-specific part is the
+non-conservative inflow flux `(g_c - u_c) s` for `s < 0` (`s` the convective speed of the subgrid linearization, `rho v . n`); the pressure
+Dirichlet term `(A[c][p] . n)(p_bc - p)`, the prescribed mass / advective / diffusive fluxes and the Nitsche terms (penalty `max(a) C_b / h_n`
+and the adjoint term with the transposed diffusion block) are generic. The generator reads, from the boundary declaration: `form` of the weak
+Dirichlet conditions (`symmetric` +1, `nonsymmetric` -1, `incomplete` 0; unstated = symmetric) as `adjointSigma`, `penalty` if stated (else the
+driver's `C_b`), and the stored entries of the diffusion tensors. A spec the template cannot take (the conservative inertia form, weak conditions
+of different forms or penalties, a diffusion term on the pressure) gets `facesAvailable = false` with the reason in `generated.h`; its elements are
+still generated. Per face point the engine supplies the boundary data (which components have a Dirichlet value or a prescribed flux, the values:
+`VMSFaceFields`), as proteus's kernel is handed them; proteus tests the row's own component's diffusive-flux flag for the adjoint term, and so does
+the template. `faces_test.py` (ctest `gen_faces_test`): per face against the hand-written faces and the assembled elements + faces against proteus's
+global arrays on the fixture, every flag combination (random flags, values and states), the `form`/`penalty` variants (`flow_nonsym`,
+`flow_incomplete`), 3D, and the generator's statements.
+
+`engine_scalar.py` answers VOF's and NCLS's kernel calls from the generated `vof` and `ncls` functors in the same run (`ENGINE_MODELS`, default
+`rans2p,vof,ncls`). proteus evaluates the shock-capturing viscosity at the current iterate until its lag switches on (the first calls of each
+model), which the spec states as `shock_capturing: {lagged: false}`: `make_inputs.py` writes those two variants (`vof_unlagged`, `ncls_unlagged`)
+and the driver takes the functor whose stated lag is the deck's; a call with no such variant stays proteus's and is reported.

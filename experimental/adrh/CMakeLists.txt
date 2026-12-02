@@ -117,6 +117,10 @@ adrh_test(proto_rans2p_test adrh_proto rans2p_test.py)
 # RANS2P generated: the flow sub-problem's functor (ASGS, vms.h) against proteus's RANS2P2D kernel on the same fixture, per element, per
 # block and assembled with the engine's faces; the spec's own viscosity law; subgrid lagging (lagged / unlagged Newton convergence)
 adrh_test(gen_vms_test adrh_gen vms_test.py)
+# RANS2P's exterior faces generated: one template over the functor's slots and the spec's boundary words (vms_faces.h) against the
+# hand-written faces and proteus's global arrays on the same fixture, every flag combination, `form`/`penalty` variants, 3D, and what
+# the generator says where it cannot generate them
+adrh_test(gen_faces_test adrh_gen faces_test.py)
 if(tests_kokkos)
   # the Kokkos kernels reproduce the host kernels' bits (golden.py's inputs are fixed)
   adrh_test(kokkos_matches_host adrh_proto golden.py against adrh_kokkos)

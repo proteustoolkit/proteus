@@ -73,6 +73,37 @@ def vms(d, kernel, dofs=None, params=None, **kw):
     return R, J, qv, qnd, qcfl
 
 
+def face_fields(d, sel=slice(None), clamp=True):
+    """The generated faces' per-point inputs on the fixture's exterior faces (vms_faces.h's VMSFaceFields): the functor's reads (chi_h,
+    bounded to [0, 1] as proteus's kernel does), then the boundary data in the order isDOF_p, isAdvFlux_p, bc_p, bc_flux_mass and, per
+    velocity component, isDOF, isAdvFlux, isDiffFlux, bc, bc_flux_adv, bc_flux_diff."""
+    vf = d['ebqe_vf_ext'][sel]
+    cols = [np.clip(vf, 0.0, 1.0) if clamp else vf, d['isDOFBoundary_p'][sel], d['isAdvectiveFluxBoundary_p'][sel], d['ebqe_bc_p_ext'][sel],
+            d['ebqe_bc_flux_mass_ext'][sel]]
+    comps = 'uv'
+    for key in ('isDOFBoundary_%s', 'isAdvectiveFluxBoundary_%s', 'isDiffusiveFluxBoundary_%s', 'ebqe_bc_%s_ext', 'ebqe_bc_flux_mom_%s_adv_ext',
+                'ebqe_bc_flux_%s_diff_ext'):
+        cols += [d[key % c][sel] for c in comps]
+    return np.ascontiguousarray(np.stack([np.asarray(c, dtype=float) for c in cols], axis=-1))
+
+
+def faces(d, kernel, ebN=None, dofs=None, ff=None, C_b=None):
+    """The generated exterior faces (vms_faces.h) of the faces `ebN` (default: the fixture's exterior faces) in the order (p, u, v)
+    of proteus: eN, R (nF, 3, nD), J (nF, 3, nD, 3, nD), the mass flux (nF, nQf) and the face velocity (nF, nQf, nS)."""
+    l2g, nodes = d['mesh_l2g'], d['mesh_dof']
+    nS = l2g.shape[1] - 1
+    ebN = d['exteriorElementBoundariesArray'] if ebN is None else ebN
+    dofs = (d['p_dof'], d['u_dof'], d['v_dof']) if dofs is None else dofs
+    eN = d['elementBoundaryElementsArray'][ebN, 0]
+    k = np.ascontiguousarray(d['elementBoundaryLocalElementBoundariesArray'][ebN, 0], dtype=np.int32)
+    ue = np.ascontiguousarray(np.stack([x[l2g[eN]] for x in dofs], axis=1)[:, [1, 2, 0]])
+    xi = np.ascontiguousarray(d['vel_trial_trace_ref'][:, :, 1:])
+    ff = face_fields(d) if ff is None else ff
+    R, J, flux, vel = adrh.vms_faces(kernel, nS, nodes[l2g[eN]], ue, k, xi, d['dS_ref'], ff,
+                                     np.array([float(d['C_b']) if C_b is None else C_b]))
+    return eN, R[:, PERM], J[:, PERM][:, :, :, PERM], flux, vel
+
+
 def blocks(a, b, scale=None):
     """The largest difference of each (row component, column component) block of J (nE, nc, nD, nc, nD), relative to that block's
     largest entry of b (and the whole matrix's largest: `scale`)."""
