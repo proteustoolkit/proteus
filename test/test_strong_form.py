@@ -285,3 +285,15 @@ def test_the_nonlinear_potential_converges_at_second_order_with_an_exact_jacobia
     assert numpy.log2(errors[0]/errors[1]) > 1.9
     ns, _, _ = ADRProblem.run(kirchhoff_problem(), {"u": ("CG", 1)}, 8, name="newton", tolerance=1e-12)
     assert ns.modelList[0].solver.solverList[-1].its <= 4
+
+
+def test_the_run_record_survives_a_thread_variable_removed_after_import(monkeypatch):
+    """ymfrun pins the threads once, at import.  A test that imported it under its own monkeypatch.setenv leaves
+    the variable removed at teardown; the next ``pro run`` in that worker records it as unset instead of failing
+    with a KeyError (macOS CI on cekees/proteus#378)."""
+    _symbolic()
+    from proteus.cli import ymfrun
+    monkeypatch.delenv("VECLIB_MAXIMUM_THREADS", raising=False)
+    threads = ymfrun.software()["threads"]
+    assert threads["VECLIB_MAXIMUM_THREADS"] is None
+    assert set(threads) == set(ymfrun.THREADS)
