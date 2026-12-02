@@ -152,6 +152,12 @@ CASES = {
     "wet_well_balancing": ("SWFlow", "wet_well_balancing.py", "--SWEs", "sw_model=1 final_time=1.0 dt_output=0.2 cfl=0.33",
                            "wet_well_balancing.ymf", "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV",
                            "h_t6"),                     # still water: the depth is what there is to compare
+    # case B (which_case=1, the smaller wave) with the deck's eight point gauges on the depth (want_gauges), 12 s on 40 x 40
+    # cells: the wave reaches the wall x = 25 (the test checks the depth there has moved)
+    "conical_island_case_b": ("SWFlow", "conical_island.py", "--SWEs",
+                              "sw_model=1 final_time=12.0 dt_output=2.4 refinement=3 which_case=1 want_gauges=True",
+                              "conical_island_case_b.ymf",
+                              "relaxed_convex_limited -- split, dispatched to gn GN_SW2DCV", "h_u_t6"),
     # a state on a region of mesh tags (`tags: [left]`) of a stored mesh, the outflow on the other three tags: the mesh of the
     # deck's own run, read with genMesh off, the deck's x = 0 against the tag's nodes
     "box_inflow_stored": ("dispatch", "box_inflow.py", "--SWEs", "final_time=1.0 dt_output=0.2 he=4.0",
@@ -168,13 +174,37 @@ CASES = {
 
 
 #: how far the moving field must move, where the case's is a small wave (the solitary wave's discharge)
-MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01}
+MOVED = {"santos_step": 0.01, "santos_step_dispersive": 0.01,
+         "conical_island_case_b": 0.01}
 
 
 #: the cases whose spec and deck agree to rounding, not bitwise, and how closely (rtol, atol): ymf folds the spec's
 #: constants and simplifies it (a bed 0.1 (0.5 + atan(x/0.075)/pi) is evaluated as 0.1 atan(13.33 x)/pi + 0.05), so its
 #: values differ from the deck's expression in the last digit or two, which the solution carries
-TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13), "conical_island": (1e-9, 1e-13)}
+TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-13), "conical_island": (1e-9, 1e-13),
+             "conical_island_case_b": (1e-9, 1e-13)}
+
+
+#: the cases whose wave reaches a wall (the dataset of the nodes' coordinates names the wall: the largest x)
+WALL_REACHED = {"conical_island_case_b": ("nodesSpatial_Domain0",)}
+
+#: gauge files by case: (name, the time the deck's gauge starts at). The deck's gauge is active from t = 0.01 (its
+#: `activeTime`), the spec's has no word for a window (ymf's gauge has `sample_rate` and `file`): it writes the t = 0 rows too
+GAUGE_FILES = {"conical_island_case_b": ("island_wave_gauges.csv", 0.01)}
+
+
+def _same_gauge_rows(theirs, ours, start, rtol=1e-9, atol=1e-13):
+    """The gauge file of the spec equals the deck's (to the tolerance the case's arrays do), less the rows before the
+    deck's window opens: the same steps, the same times, the depths at the same points."""
+    their_lines, our_lines = theirs.read_text().splitlines(), ours.read_text().splitlines()
+    assert len(their_lines) > 100
+    assert their_lines[0] == our_lines[0]                           # the header: the gauges' positions
+    rows = [[float(v) for v in line.split(",")] for line in our_lines[1:]]
+    kept = numpy.array([row for row in rows if row[0] >= start])
+    assert len(kept) < len(rows)                                    # the window dropped the rows before t = 0.01
+    expected = numpy.array([[float(v) for v in line.split(",")] for line in their_lines[1:]])
+    assert kept.shape == expected.shape
+    assert numpy.allclose(kept, expected, rtol=rtol, atol=atol)
 
 
 #: the prefix of the mesh files a deck's own run writes, for the cases that read it (`*_stored`)
@@ -243,6 +273,13 @@ def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
             theirs, ours = (deck / gauge_file).read_text(), (spec / gauge_file).read_text()
             assert theirs.count("\n") > 3, gauge_file
             assert ours == theirs, gauge_file
+    if case in WALL_REACHED:
+        # the wave reached the wall: the depth on its nodes is not what it was at t = 0 (so the states there were applied)
+        wall = found[WALL_REACHED[case][0]][:, 0] == found[WALL_REACHED[case][0]][:, 0].max()
+        first, last = found["h_t0"][wall], found["h_t6"][wall]
+        assert float(numpy.abs(last - first).max()) > 1e-3
+    if case in GAUGE_FILES:
+        _same_gauge_rows(deck / GAUGE_FILES[case][0], spec / GAUGE_FILES[case][0], GAUGE_FILES[case][1])
     if case in TOLERANCE:
         rtol, atol = TOLERANCE[case]
         # (the solver state is a pickled record of the same floats: bytes, which a tolerance cannot compare)

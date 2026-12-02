@@ -1,0 +1,35 @@
+# conical_island.ymf at Briggs's case B (the deck's which_case=1): the smaller solitary wave, height 0.091 d0, its crest at
+# xs = 6.81474 m, with the deck's eight point gauges on the depth (want_gauges): four along the crest's line x = xs,
+# three along y = 13.8 and one 2.58 m south of the island's centre. Refinement 3 (40 x 40 cells), twelve seconds: the wave
+# crosses the island and reaches the wall x = 25 (c = 1.85 m/s), so the discharge's states there are exercised.
+extends: conical_island.ymf
+
+model:
+  name: "Solitary wave on a conical island, 25 m × 30 m (conical_island case B, sw_model 1), structured 40 × 40"
+  strong_form:
+    domain: "Ω = [0, 25] × [0, 30],  t ∈ (0, 12]"
+    coefficients:
+      A: {formula: "0.091 d0"}
+      xs: {value: 6.81474}
+  gauges:
+    - name: island_wave
+      kind: point
+      fields: [h]
+      file: island_wave_gauges.csv
+      points: [[6.81474, 16.05], [6.81474, 14.55], [6.81474, 13.05], [6.81474, 11.55],
+               [9.36, 13.80], [10.36, 13.80], [12.96, 11.22], [15.56, 13.80]]
+
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: relaxed_convex_limited
+      mesh: {cells: {x: 40, y: 40}}
+      step_control: {type: min_cfl, cfl: 0.25}
+      discretization: {outputs: 5}
+      subproblems:
+        - name: gn
+          dispersion:
+            auxiliaries:
+              - {name: hη, role: relaxed_depth, units: m2}
+              - {name: hw, role: relaxed_divergence, units: m2/s, initial: "2 h² c d0 A r tanh(r (x − xs))/(H² cosh(r (x − xs))²)"}
+              - {name: hβ, role: relaxed_bed_flux, units: m2/s}

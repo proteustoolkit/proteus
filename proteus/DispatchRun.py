@@ -1258,8 +1258,10 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
     n = defaults.load_numerics(models["n"], path=path)
     p.name = models["p"]
     check_built(found, [(model, p, n)], dim)
-    gauges = gauge_objects(doc, _gauge_owners(found, {model.subproblem: sub},
-                                              lambda m: list(p.coefficients.variableNames)))
+    # a gauge on the model's unknowns samples the depth and the discharge's components (the first three variables); the
+    # dispersive family's relaxation auxiliaries (h eta, ...) are the spec's unknowns' too only by their Proteus names
+    names = list(p.coefficients.variableNames)
+    gauges = gauge_objects(doc, {model.subproblem: (sub, list(zip(components + names[len(components):], names)))})
     if gauges:
         n.auxiliaryVariables = gauges[model.subproblem]
     petsc_options, unused = _check_petsc_options(found, split, entry, ranks)
