@@ -158,22 +158,40 @@ def test_a_restart_that_rebuilds_the_history_differs(tmp_path):
     assert _worst(full, hot) > 1e-3
 
 
-def test_a_continue_on_another_partition_warns_once(tmp_path):
-    """A continue hot start whose archived solver state another partition wrote (the global mesh path with an
-    unpinned graph partitioner) goes on as a restart. It said so per model in the log only; now one
-    RuntimeWarning on the first rank names the models and the reason."""
-    dtout, t, ft = CASES["lagged"]
-    _run(tmp_path / "hot", FT=t, DTOUT=dtout)
-    env = dict(os.environ, OMP_NUM_THREADS="1", DECK="damBreakLevelSet.py", FT=str(ft), DTOUT=str(dtout),
-               HOTSTART=str(t), OTHERPARTITION="1")
+def _hot_start_stderr(cwd, **overrides):
+    env = dict(os.environ, OMP_NUM_THREADS="1", DECK="damBreakLevelSet.py")
     env.setdefault("FI_PROVIDER", "tcp")
     env["PYTHONPATH"] = os.pathsep.join([p for p in sys.path if p] + [env.get("PYTHONPATH", "")]).strip(os.pathsep)
-    out = subprocess.run([sys.executable, HELPER], capture_output=True, text=True, timeout=1800, env=env,
-                         cwd=str(tmp_path / "hot"))
+    env.update({k: str(v) for k, v in overrides.items()})
+    out = subprocess.run([sys.executable, HELPER], capture_output=True, text=True, timeout=1800, env=env, cwd=str(cwd))
     assert out.returncode == 0, out.stderr[-2000:]
-    warned = [line for line in out.stderr.splitlines() if "RuntimeWarning: hot start (continue)" in line]
-    assert len(warned) == 1, out.stderr[-3000:]
-    assert "different partition" in warned[0] and all(m in warned[0] for m in ("rans2p", "vof", "mcorr"))
+    return out.stderr
+
+
+def test_a_continue_that_cannot_be_moved_to_another_partition_warns_once(tmp_path):
+    """A continue hot start whose archived solver state another partition wrote goes on as a restart when the
+    state cannot be moved (C14 M1: here BackwardEuler also carries an array that is one row per nothing, 7 rows:
+    UNMOVABLE=1). One RuntimeWarning on the first rank names the models, the array and the reason; the archive of a
+    state that can be moved is moved (next test)."""
+    dtout, t, ft = CASES["lagged"]
+    _run(tmp_path / "hot", FT=t, DTOUT=dtout, UNMOVABLE=1)
+    err = _hot_start_stderr(tmp_path / "hot", FT=ft, DTOUT=dtout, HOTSTART=t, OTHERPARTITION=1, UNMOVABLE=1)
+    warned = [line for line in err.splitlines() if "RuntimeWarning: hot start (continue)" in line]
+    assert len(warned) == 1, err[-3000:]
+    assert "cannot be moved to another partition" in warned[0] and "odd_history: an array of shape (7,)" in warned[0]
+    assert all(m in warned[0] for m in ("vof", "mcorr"))
+
+
+def test_a_continue_on_what_looks_like_another_partition_moves_the_state(tmp_path):
+    """The same archive with a fingerprint of other pieces of the mesh (the global mesh path with an unpinned graph
+    partitioner writes such): the state is moved through the elements' vertex coordinates, with no warning, and the
+    run is the uninterrupted one (here the partition is in fact the same, so every row is found: 0.0)."""
+    dtout, t, ft = CASES["lagged"]
+    full = _run(tmp_path / "full", FT=ft, DTOUT=dtout)
+    _run(tmp_path / "hot", FT=t, DTOUT=dtout)
+    err = _hot_start_stderr(tmp_path / "hot", FT=ft, DTOUT=dtout, HOTSTART=t, OTHERPARTITION=1)
+    assert "RuntimeWarning: hot start (continue)" not in err, err[-3000:]
+    assert _worst(full, numpy.loadtxt(str(tmp_path / "hot" / "u.csv"), delimiter=",", skiprows=1)) < 1e-12
 
 
 def _mpiexec():
@@ -195,26 +213,45 @@ def _run_ranks(cwd, ranks, **overrides):
     return out
 
 
+def _gather_ranks(cwd, ranks):
+    """Every rank's dofs (u.csv, u<rank>.csv) as one table: (key, x, y, z) -> value, a dof held by two ranks once."""
+    rows = {}
+    for rank in range(ranks):
+        name = "u.csv" if ranks == 1 else "u%d.csv" % rank
+        for row in numpy.loadtxt(os.path.join(str(cwd), name), delimiter=",", skiprows=1):
+            rows.setdefault(tuple(row[:4]), row[4])
+    keys = sorted(rows)
+    return keys, numpy.array([rows[k] for k in keys])
+
+
+def _worst_gathered(a, b):
+    (ka, va), (kb, vb) = a, b
+    assert ka == kb
+    return max(numpy.abs(va[[x[0] == k for x in ka]] - vb[[x[0] == k for x in ka]]).max()
+               / (numpy.abs(va[[x[0] == k for x in ka]]).max() + 1e-300) for k in sorted({x[0] for x in ka}))
+
+
 @pytest.mark.skipif(_mpiexec() is None, reason="needs mpiexec")
-def test_a_hot_start_on_another_number_of_ranks_is_a_restart(tmp_path):
-    """Decided by cekees 2026-11-05: a hot start on another partition is legitimate; with the solution archived
-    through MPI-IO and a global mesh it restarts from the archived step's solution, without the solver state.
-    Archived on 2 ranks, hot-started (continue) on 3: the same as --hotStartMode restart on 3 ranks (and one warning
-    saying so), to the run-to-run noise of 3 ranks (0.0 and 9.9e-14 in two runs; C7.1 saw 2.1e-12 on vortex2D). Measured against a serial restart from the same step: 8.2e-9 (rank count), where
-    the uninterrupted run differs from a restart by 3.6e-1, so it restarts from 0.04, not from the initial state."""
+@pytest.mark.parametrize("ranks", [(2, 3), (3, 2)], ids=["2to3", "3to2"])
+def test_a_hot_start_on_another_number_of_ranks_continues_the_run(tmp_path, ranks):
+    """C14 round 3 (M1), replacing the decision of 2026-11-05 that another number of ranks is a restart (the state is
+    now moved through the elements' vertex coordinates, proteus/StateRepartition.py). Archived on 2 ranks,
+    hot-started (continue) on 3, and the reverse, with no warning: the uninterrupted run on the archived partition
+    to 5.0e-14 (RANS2P, VOF, NCLS, RDLS, MCorr; the largest over each model's dofs, MCorr's the largest), and also
+    1 -> 2 ranks 3.2e-14. A restart (--hotStartMode restart) on the new partition is 5.2e-1 from it (MCorr; the
+    others 4e-3 to 7e-2), so it cannot pass by restarting. macOS arm64, ymf 0.3.4."""
+    old, new = ranks
     dtout, t, ft = CASES["lagged"]
-    _run_ranks(tmp_path / "stop", 2, FT=t, DTOUT=dtout)
+    _run_ranks(tmp_path / "full", old, FT=ft, DTOUT=dtout)
+    _run_ranks(tmp_path / "stop", old, FT=t, DTOUT=dtout)
     shutil.copytree(str(tmp_path / "stop"), str(tmp_path / "continue"))
     shutil.copytree(str(tmp_path / "stop"), str(tmp_path / "restart"))
-    out = _run_ranks(tmp_path / "continue", 3, FT=ft, DTOUT=dtout, HOTSTART=t)
-    _run_ranks(tmp_path / "restart", 3, FT=ft, DTOUT=dtout, HOTSTART=t, HOTSTARTMODE="restart")
-    assert sum("RuntimeWarning: hot start (continue)" in line for line in out.stderr.splitlines()) == 1
-    numpy.testing.assert_array_equal(numpy.loadtxt(str(tmp_path / "continue" / "accepted.txt")),
-                                     numpy.loadtxt(str(tmp_path / "restart" / "accepted.txt")))
-    for rank in range(3):
-        a, b = (numpy.loadtxt(str(tmp_path / d / ("u%d.csv" % rank)), delimiter=",", skiprows=1)
-                for d in ("restart", "continue"))
-        assert _worst(a, b) < 1e-10
+    out = _run_ranks(tmp_path / "continue", new, FT=ft, DTOUT=dtout, HOTSTART=t)
+    _run_ranks(tmp_path / "restart", new, FT=ft, DTOUT=dtout, HOTSTART=t, HOTSTARTMODE="restart")
+    assert "RuntimeWarning: hot start (continue)" not in out.stderr, out.stderr[-3000:]
+    full = _gather_ranks(tmp_path / "full", old)
+    assert _worst_gathered(full, _gather_ranks(tmp_path / "continue", new)) < 1e-10
+    assert _worst_gathered(full, _gather_ranks(tmp_path / "restart", new)) > 1e-1
 
 
 @pytest.mark.skipif(_mpiexec() is None, reason="needs mpiexec")
