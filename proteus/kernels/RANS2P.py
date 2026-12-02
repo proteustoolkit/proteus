@@ -1016,6 +1016,11 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             st["ebqe_eddy_viscosity_last"] = m.ebqe['eddy_viscosity_last'].copy()
         return st
 
+    def state_spaces(self):
+        #the particle solver's arrays have one row per particle, the same on every rank (zero rows without particles)
+        return {"coef_" + name: "S" for name, v in vars(self).items()
+                if name.startswith("ball_") and isinstance(v, np.ndarray) and v.dtype.kind == "f"}
+
     def set_state(self, state):
         m = self.model
         if "dt_last" in state:

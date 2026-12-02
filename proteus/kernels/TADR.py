@@ -853,6 +853,10 @@ class Coefficients(TC_base):
                 out["carried_M"] = np.array([carried[t] for t in times], dtype='d')
         return out
 
+    def state_spaces(self):
+        #the carried masses are a history: one row per carried time, the dofs along the second axis
+        return {"carried_t": "S", "carried_M": "D0#1"}
+
     def set_state(self, state):
         m = self.model
         for k in self._state_arrays:

@@ -125,12 +125,32 @@ def infer(lm, key, value):
     return found.pop() if len(found) == 1 and "D?" not in found else None
 
 
+def _ci_axis(space):
+    """(component, axis of the dofs) of a ``D<ci>`` or ``D<ci>#<axis>`` space: the axis is 0 unless the array is a
+    history of dof vectors (``D0#1``: the dofs of component 0 along axis 1)."""
+    head, _, axis = space[1:].partition("#")
+    return int(head), int(axis or 0)
+
+
 def _layout(lm, space, value):
-    """The array in a layout keyed by element (rows: the elements; for X the exterior faces), or None for S and E/X."""
+    """The array in a layout keyed by element (axis 0: the elements; the dofs of an element along the axis the
+    dofs were on, for ``D``), or None for the spaces that need none."""
     if space.startswith("D"):
-        l2g = numpy.asarray(lm.u[int(space[1:])].femSpace.dofMap.l2g)
-        return value[l2g]
+        ci, axis = _ci_axis(space)
+        l2g = numpy.asarray(lm.u[ci].femSpace.dofMap.l2g)
+        return numpy.moveaxis(numpy.take(value, l2g, axis=axis), axis, 0)
     return None
+
+
+def _from_layout(lm, space, rows):
+    """The inverse of ``_layout``: the dof array of component ``ci`` from its rows by element."""
+    ci, axis = _ci_axis(space)
+    l2g = numpy.asarray(lm.u[ci].femSpace.dofMap.l2g)
+    rows = numpy.moveaxis(rows, 0, axis)
+    shape = rows.shape[:axis] + (lm.u[ci].dof.shape[0],) + rows.shape[axis + 2:]
+    dof = numpy.zeros(shape, dtype=rows.dtype)
+    dof[(slice(None),) * axis + (l2g,)] = rows
+    return dof
 
 
 def classify(lm, states, hints_of):
@@ -163,8 +183,10 @@ def classify(lm, states, hints_of):
                 if value.size % nE:
                     raise Ineligible("%s: %d values are not a whole number of rows per element" % (item, value.size))
             elif space.startswith("D"):
-                if value.shape[0] != lm.u[int(space[1:])].dof.shape[0]:
-                    raise Ineligible("%s: declared dofs of component %s, shape %s" % (item, space[1:], tuple(value.shape)))
+                ci, axis = _ci_axis(space)
+                if value.ndim <= axis or value.shape[axis] != lm.u[ci].dof.shape[0]:
+                    raise Ineligible("%s: declared dofs of component %s along axis %d, shape %s"
+                                     % (item, ci, axis, tuple(value.shape)))
                 layouts[LAYOUT_PREFIX + item] = _layout(lm, space, value)
     return spaces, layouts
 
@@ -323,11 +345,7 @@ def redistribute(lm, n_old, read, spaces, free_template, elements_new):
                 start += width
             out[item] = _dofs_to_unknowns(lm, dofs, free_template)
         else:
-            ci = int(space[1:])
-            l2g = numpy.asarray(lm.u[ci].femSpace.dofMap.l2g)
-            dof = numpy.zeros((lm.u[ci].dof.shape[0],) + rows.shape[2:], dtype=rows.dtype)
-            dof[l2g] = rows
-            out[item] = dof
+            out[item] = _from_layout(lm, space, rows)
     for item, space in spaces.items():
         if space == "Qflat":
             out[item] = out[item].reshape(-1)

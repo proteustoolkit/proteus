@@ -1744,6 +1744,9 @@ class VBDF(TI_base):
                 st["m_history_%d_%d" % (n,ci)] = self.m_history[n][ci].copy()
                 st["mt_history_%d_%d" % (n,ci)] = self.mt_history[n][ci].copy()
         return st
+    def state_spaces(self):
+        #the step sizes are the same on every rank; the histories are element quadrature arrays (inferred)
+        return {"dt_history": "S"}
     def set_state(self,st):
         self.nUpdatesTimeHistoryCalled = int(st["nUpdatesTimeHistoryCalled"])
         self.dt_history[:] = st["dt_history"]
