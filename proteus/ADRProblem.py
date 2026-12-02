@@ -215,22 +215,39 @@ def _selector(entry):
     A region found by position carries ``where``, boolean code over the
     point (None: the whole boundary); a region found by the mesh's boundary
     tags carries ``flags`` instead, and no ``where``, and claims the points
-    whose boundary flag is one of them.
+    whose boundary flag is one of them. Within its region a condition holds
+    where its ``part`` (boolean code) does, or, with none, where none of the
+    parts in its ``excluding`` do (ymf's "applies each entry as written"):
+    the parts other conditions on the same variable claim.
     """
     if "flags" in entry:
         flags = frozenset(int(f) for f in entry["flags"])
-        return lambda ns, flag: flag in flags
-    if entry["where"] is None:
-        return lambda ns, flag: True
-    code = _compile(entry["where"])
-    return lambda ns, flag: bool(eval(code, _GLOBALS, ns))
+        region = lambda ns, flag: flag in flags
+    elif entry["where"] is None:
+        region = lambda ns, flag: True
+    else:
+        code = _compile(entry["where"])
+        region = lambda ns, flag: bool(eval(code, _GLOBALS, ns))
+    if entry.get("part") is not None:
+        part = _compile(entry["part"])
+        return lambda ns, flag: region(ns, flag) and bool(eval(part, _GLOBALS, ns))
+    if entry.get("excluding"):
+        carved = [_compile(c) for c in entry["excluding"]]
+        return lambda ns, flag: region(ns, flag) and not any(bool(eval(c, _GLOBALS, ns)) for c in carved)
+    return region
 
 
 def _test_text(entry):
     """The same test as Python source, for :func:`emit_pn`'s files."""
     if "flags" in entry:
-        return "flag in %r" % (sorted(int(f) for f in entry["flags"]),)
-    return "True" if entry["where"] is None else entry["where"]
+        text = "flag in %r" % (sorted(int(f) for f in entry["flags"]),)
+    else:
+        text = "True" if entry["where"] is None else entry["where"]
+    if entry.get("part") is not None:
+        text = "(%s) and %s" % (text, entry["part"])
+    elif entry.get("excluding"):
+        text = "(%s) and not (%s)" % (text, " or ".join(entry["excluding"]))
+    return text
 
 
 def _dirichlet(entries, dim, tol):
