@@ -141,6 +141,18 @@ if os.environ.get("OTHERPARTITION"):
         return f
     NS.NS_base._solver_state_fingerprint = _other_partition
 
+if os.environ.get("UNMOVABLE"):
+    # BackwardEuler also carries an array that is one row per nothing (7 rows: no element, face or dof count), so the
+    # state of every model that steps with it cannot be moved to another partition (C14 M1)
+    from proteus import TimeIntegration as _TI
+    _be_state, _be_set = _TI.BackwardEuler.state, _TI.BackwardEuler.set_state
+    def _be_state_odd(self):
+        st = _be_state(self)
+        if st is not None:
+            st["odd_history"] = np.zeros(7)
+        return st
+    _TI.BackwardEuler.state = _be_state_odd
+
 if os.environ.get("NORESTORE"):
     NS.NS_base.restoreSystemStepState = lambda self: None
 
