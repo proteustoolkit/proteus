@@ -402,7 +402,7 @@ def test_flcbdf_continues_on_three_ranks_what_two_ranks_began(tmp_path):
     u, vof = _difference(full, cont, 7)
     assert u < 1e-3 and vof < 3e-3, (u, vof)                      # measured 9.1e-5 / 2.9e-4
     ru, rvof = _difference(full, rest, 7)
-    assert ru > 1e-1 and rvof > 1e-1, (ru, rvof)                  # the restart fallback: 5.3e-1 / 1.16
+    assert ru > 1e-2 and rvof > 1e-1, (ru, rvof)                  # restart: 3.2e-2 / 3.2e-1 (5.3e-1 / 1.16 read through the wrong numbering)
     # the step is the same step: the first sub-step after the restart has the step size of the run it continues
     assert u * 100 < ru and vof * 100 < rvof
 
@@ -416,7 +416,8 @@ def test_backward_euler_continues_on_one_rank_what_two_ranks_began(tmp_path):
     u, vof = _difference(full, cont, 7)
     assert u < 1e-4 and vof < 1e-4, (u, vof)                      # measured 1.0e-6 / 1.3e-6
     ru, rvof = _difference(full, rest, 7)
-    assert ru > 1e-1 and rvof > 1e-1, (ru, rvof)                  # restart: 1.3 / 1.1
+    assert ru > 1e-3 and rvof > 1e-2, (ru, rvof)                  # restart: 1.9e-3 / 2.1e-2 (1.3 / 1.1 read through the wrong numbering)
+    assert u * 100 < ru and vof * 100 < rvof
 
 
 @needs_mpi
@@ -479,9 +480,11 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     (test/RANS3PSed/bed_sediment, the oracle deck; 12 dof groups). Archived on 1 rank at t = 0.021, continued on 2.
 
     The uninterrupted runs on 1 and on 2 ranks differ by the partition's own floor (5e-4 and 2.5e-4 on RANS3PF's
-    velocities, 5e-2 on the sediment's pressure increment, 8e-2 on its velocity: the solves, not the state). The
-    continued run is exactly as far from the 1-rank run as the 2-rank uninterrupted run is (the same digits), and
-    2 -> 2 ranks is bitwise (0.0); a restart is 1e-3 to 3.7 away."""
+    velocities, 2e-2 to 1.4e-1 on the sediment's pressure increment and velocity: the solves, not the state; the
+    floor itself moves by 20% from one machine to another). The continued run is at most that far from the 1-rank
+    run, model by model (ceds-model: 0.0 to 1.0 times the floor; CI's Linux runner: 1.8 times on the sediment's
+    pressure increment, where the two partitions' noise differs), and 2 -> 2 ranks is bitwise (0.0); a restart is
+    1e-3 to 3.7 away and the dofs of a scrambled frame were 0.98 away on the first model."""
     _deck(tmp_path / "full1", 1, {"STOPAT": 0.051})
     _deck(tmp_path / "full2", 2, {"STOPAT": 0.051})
     _deck(tmp_path / "stop", 1, {"STOPAT": 0.021})
@@ -489,12 +492,26 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     shutil.copytree(str(tmp_path / "stop"), str(tmp_path / "restart"))
     cont = _deck(tmp_path / "continue", 2, {"STOPAT": 0.051, "HOTSTART": 0.021})
     _deck(tmp_path / "restart", 2, {"STOPAT": 0.051, "HOTSTART": 0.021, "HOTSTARTMODE": "restart"})
+    shutil.copytree(str(tmp_path / "stop"), str(tmp_path / "restart1"))
+    _deck(tmp_path / "restart1", 1, {"STOPAT": 0.051, "HOTSTART": 0.021, "HOTSTARTMODE": "restart"})
     assert "RuntimeWarning: hot start (continue)" not in cont.stderr, cont.stderr[-3000:]
     full1, full2 = _dofs(tmp_path / "full1", 1), _dofs(tmp_path / "full2", 2)
     floor = _per_model(full1, full2)
     moved = _per_model(full1, _dofs(tmp_path / "continue", 2))
     restarted = _per_model(full1, _dofs(tmp_path / "restart", 2))
     assert max(floor.values()) > 1e-2                                   # the floor is real on this deck
+    # A floor above 1e-2 is last-bit noise amplified by the deck (the sediment's pressure increment and velocity):
+    # CI's floor on model 5 was 2.2e-2 and 2.9e-2 in two runs of the same code on the same runner, and the continued
+    # run 1.8x and 3.9x its floor; ceds-model repeats bitwise (0.0 between reruns). Those models get 8x, the others 3x;
+    # the defects this test is for are an order of magnitude beyond either (the scrambled frame: 0.98 on model 0,
+    # whose floor is 7e-9; the restarts: 0.36 to 0.96 on the noisy models).
+    bound = lambda m: (8 if floor[m] > 1e-2 else 3) * floor[m] + 1e-12
     for m in floor:
-        assert moved[m] <= 1.5 * floor[m] + 1e-12, (m, moved[m], floor[m])
+        assert moved[m] <= bound(m), (m, moved[m], floor[m])
+    # a restart on 2 ranks from the 1-rank frame starts from the frame's solution, on the right nodes: it is the
+    # restart on 1 rank to the partition's floor (the frame was read through the new partition's numbering, onto
+    # the wrong nodes, until C14 round 3: 0.98 on model 0, and an SSP stage assert on some platforms)
+    restart_floor = _per_model(_dofs(tmp_path / "restart1", 1), _dofs(tmp_path / "restart", 2))
+    for m in floor:
+        assert restart_floor[m] <= bound(m), (m, restart_floor[m], floor[m])   # ceds-model: 0.0-1.3x
     assert max(restarted.values()) > 1.0 and sum(restarted[m] > 10 * moved[m] for m in moved) >= 6, (moved, restarted)

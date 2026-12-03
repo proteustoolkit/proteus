@@ -4665,7 +4665,12 @@ class C0_AffineLinearOnSimplexWithNodalBasis(ParametricFiniteElementSpace):
         if ar.global_sync:
             #Read only this subdomain's nodes out of the global array. Slower
             #than pulling the whole array in, but it scales with memory.
-            numbering = self.mesh.globalMesh.nodeNumbering_subdomain2global
+            #the rows of this rank's nodes in the frame: the frame is in the writing run's node numbering, which
+            #another partition does not share (Archiver.frame_node_rows)
+            numbering = ar.frame_node_rows(self.mesh, tCount)
+            if numbering is None:
+                numbering = self.mesh.globalMesh.nodeNumbering_subdomain2global
+            numbering = np.asarray(numbering)
             permute = np.argsort(numbering)
             u.dof[permute] = dataset[numbering[permute].tolist()]
         else:

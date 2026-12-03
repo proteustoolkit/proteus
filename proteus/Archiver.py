@@ -1631,6 +1631,49 @@ class AR_base(object):
                 % (tCount, archived[0], archived[1], "" if self.global_sync else " on rank %d" % self.rank,
                    grid["topology"]["data_item"].get("data", "?"), expected[0], expected[1]))
 
+    def frame_node_rows(self, mesh, tCount, name="Spatial_Domain"):
+        """The rows of the frame's global node arrays that hold this rank's mesh nodes, or None (global_sync).
+
+        A field is archived in the writing run's global node numbering, one row per node, and the grid's geometry
+        (the node coordinates) in that same numbering. A run on another number of ranks or another partition
+        numbers the same nodes differently, so reading the field through ``nodeNumbering_subdomain2global`` puts
+        the values on the wrong nodes (a scrambled initial condition that the solver may fail on, intermittently,
+        by platform). The rows are therefore checked against the coordinates: if the rows this partition's
+        numbering names hold this rank's node coordinates the numbering is returned as it is (the same partition:
+        the read costs what it did), else every node is looked up in the frame's geometry by its coordinates (the
+        whole array is read, so this costs memory in proportion to the global node count, once). A node that
+        is not found exactly once (a moved mesh, whose frame holds the moved coordinates) falls back to the
+        numbering for the whole rank, as before this method. Not collective."""
+        if not self.global_sync or not self.writesDatasets:
+            return None
+        try:
+            domain = self.load_archived_domain()
+            collections = [c for c in archive_collections(domain) if c.get("name") == "Mesh " + name]
+            grids = collections[0]["data"][tCount].get("spatial_collection", [collections[0]["data"][tCount]])
+            ref = grids[0]["geometry"]["data_item"]["data"]
+            geometry = self.hdfFile["/" + ref.split(":/", 1)[1]]
+        except (AttributeError, IndexError, KeyError, TypeError):
+            return None
+        g = mesh.globalMesh
+        numbering = numpy.asarray(g.nodeNumbering_subdomain2global)
+        x = numpy.asarray(mesh.nodeArray)
+        if geometry.shape != (g.nNodes_global, 3) or len(numbering) != len(x):
+            return None
+        order = numpy.argsort(numbering)
+        rows = geometry[numbering[order].tolist()]
+        if numpy.array_equal(rows, x[order]):
+            return numbering
+        frame = numpy.ascontiguousarray(geometry[:], dtype=float)
+        key = lambda a: numpy.ascontiguousarray(numpy.asarray(a, dtype=float) + 0.0).view(numpy.dtype((numpy.void, 24))).ravel()
+        keys = key(frame)
+        sort = numpy.argsort(keys)
+        sk = keys[sort]
+        mine = key(x)
+        lo, hi = numpy.searchsorted(sk, mine, "left"), numpy.searchsorted(sk, mine, "right")
+        if not numpy.all(hi - lo == 1):
+            return numpy.asarray(numbering)
+        return sort[lo]
+
     def mesh_step_of(self, key, tCount):
         """The step whose dataset holds ``key`` at ``tCount``, for a grid that names another writer's array
         (the spaces that reuse the spatial mesh's datasets) right after that writer's ``mesh_step``."""
