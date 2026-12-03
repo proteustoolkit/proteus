@@ -500,12 +500,18 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     moved = _per_model(full1, _dofs(tmp_path / "continue", 2))
     restarted = _per_model(full1, _dofs(tmp_path / "restart", 2))
     assert max(floor.values()) > 1e-2                                   # the floor is real on this deck
+    # A floor above 1e-2 is last-bit noise amplified by the deck (the sediment's pressure increment and velocity):
+    # CI's floor on model 5 was 2.2e-2 and 2.9e-2 in two runs of the same code on the same runner, and the continued
+    # run 1.8x and 3.9x its floor; ceds-model repeats bitwise (0.0 between reruns). Those models get 8x, the others 3x;
+    # the defects this test is for are an order of magnitude beyond either (the scrambled frame: 0.98 on model 0,
+    # whose floor is 7e-9; the restarts: 0.36 to 0.96 on the noisy models).
+    bound = lambda m: (8 if floor[m] > 1e-2 else 3) * floor[m] + 1e-12
     for m in floor:
-        assert moved[m] <= 3 * floor[m] + 1e-12, (m, moved[m], floor[m])      # CI measured 1.8 on model 5
+        assert moved[m] <= bound(m), (m, moved[m], floor[m])
     # a restart on 2 ranks from the 1-rank frame starts from the frame's solution, on the right nodes: it is the
     # restart on 1 rank to the partition's floor (the frame was read through the new partition's numbering, onto
     # the wrong nodes, until C14 round 3: 0.98 on model 0, and an SSP stage assert on some platforms)
     restart_floor = _per_model(_dofs(tmp_path / "restart1", 1), _dofs(tmp_path / "restart", 2))
     for m in floor:
-        assert restart_floor[m] <= 3 * floor[m] + 1e-12, (m, restart_floor[m], floor[m])   # ceds-model: 0.0-1.3x
+        assert restart_floor[m] <= bound(m), (m, restart_floor[m], floor[m])   # ceds-model: 0.0-1.3x
     assert max(restarted.values()) > 1.0 and sum(restarted[m] > 10 * moved[m] for m in moved) >= 6, (moved, restarted)
