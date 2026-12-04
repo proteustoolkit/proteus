@@ -173,3 +173,27 @@ def test_tadr_two_ranks_give_the_serial_solution(run):
     s, r = _tadr(run, **case), _tadr(run, ranks=2, **case)
     assert r["ranks"] == 2
     assert r["rms"] == pytest.approx(s["rms"], rel=1.0e-9) and r["linf"] == pytest.approx(s["linf"], rel=1.0e-9)
+
+
+# --- TADR's weak-face Jacobian is the derivative of its residual (C0 round 20) -----------------------------------------------
+# The kernel loaded the face Jacobian into the global matrix inside the loop over the face's quadrature points, with the
+# running sum over the points (3 c0 + 2 c1 + c2 for three points), and added the penalty term of the diffusive flux Jacobian once
+# per space dimension: Newton converged linearly on a linear problem (0.74 per iteration; 49-150 iterations per implicit step,
+# some failing and cutting the step). Now: one iteration per step to round-off, and the Jacobian equals central differences of
+# the residual to 1e-9 (relative), on weak, strong-and-weak, and natural-outflow faces.
+
+WEAK_BOTH = dict(DECLARE=0, KINDS="left=bare,right=bare")
+STRONG_LEFT = dict(KINDS="left=strong,right=weak,top=none,bottom=none")
+OPEN_RIGHT = dict(DECLARE=0, KINDS="left=bare")
+
+
+@pytest.mark.parametrize("case", [WEAK_BOTH, STRONG_LEFT, OPEN_RIGHT], ids=["all weak", "left strong, right weak", "right open"])
+def test_tadr_jacobian_is_the_derivative_of_the_residual(run, case):
+    r = _tadr(run, NN=16, FD=1, **case)
+    assert r["jacFdErr"] < 1.0e-8, r["jacFdErr"]
+
+
+@pytest.mark.parametrize("case", [WEAK_BOTH, STRONG_LEFT], ids=["all weak", "left strong, right weak"])
+def test_tadr_newton_takes_one_iteration_on_a_linear_problem(run, case):
+    r = _tadr(run, NN=41, MAXITS=5, **case)
+    assert r["maxNewtonIts"] <= 2 and r["maxFinalResidual"] < 1.0e-9, (r["maxNewtonIts"], r["maxFinalResidual"])

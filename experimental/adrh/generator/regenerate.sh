@@ -14,4 +14,5 @@ python generate.py ../generated.h inputs/vof_2d.json inputs/ncls_2d.json inputs/
   inputs/reacdiff_2d.json inputs/rdls_nosc_2d.json \
   inputs/flow_2d.json inputs/flow_nc_2d.json inputs/flow_proteus_2d.json inputs/flow_unlagged_2d.json inputs/flow_alias_2d.json \
   inputs/flow_sc_alias_2d.json inputs/flow_nc_3d.json inputs/flow_proteus_3d.json inputs/flow_unlagged_3d.json \
-  inputs/flow_alias_3d.json inputs/flow_sc_alias_3d.json
+  inputs/flow_alias_3d.json inputs/flow_sc_alias_3d.json inputs/flow_nonsym_2d.json inputs/flow_incomplete_2d.json \
+  inputs/vof_unlagged_2d.json inputs/ncls_unlagged_2d.json

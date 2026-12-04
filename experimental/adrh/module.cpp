@@ -12,6 +12,7 @@
 #include "mcorr.h"
 #include "rans2p.h"
 #include "vms.h"
+#include "vms_faces.h"
 // With -DADRH_GENERATED the VOF and NCLS functors are the ones generator/generate.py emitted from the porous dam break's spec
 // (generated.h, ymf's sub-problems `vof` and `ncls`), and the module is adrh_gen; without it, the hand-written vof.h/ncls.h
 // ones, adrh_proto. A generated functor exists for the dimensions the spec was read in (`available`).
@@ -20,6 +21,9 @@
 #define ADRH_MODULE_NAME adrh_gen
 template <int nS> using VOFFunctor = adrh::generated::VOFCoefficients<nS>;
 template <int nS> using NCLSFunctor = adrh::generated::NCLSCoefficients<nS>;
+// the same sub-problems with the shock-capturing viscosity not lagged (proteus evaluates it at the current iterate until its lag switches on)
+template <int nS> using VOFUnlaggedFunctor = adrh::generated::VofUnlaggedCoefficients<nS>;
+template <int nS> using NCLSUnlaggedFunctor = adrh::generated::NclsUnlaggedCoefficients<nS>;
 template <int nS> using PorousVOFFunctor = adrh::generated::PorousVOFCoefficients<nS>;
 template <int nS> using PorousNCLSFunctor = adrh::generated::PorousNCLSCoefficients<nS>;
 // constructed problems (generator/make_inputs.py): a state coefficient kappa(u) in the flux, free, lagged to the previous iterate,
@@ -44,6 +48,9 @@ template <int nS> using FlowProteus = adrh::generated::FlowProteusCoefficients<n
 template <int nS> using FlowUnlagged = adrh::generated::FlowUnlaggedCoefficients<nS>;
 template <int nS> using FlowAlias = adrh::generated::FlowAliasCoefficients<nS>;          // subgrid velocity and shock-capturing viscosity not lagged
 template <int nS> using FlowScAlias = adrh::generated::FlowScAliasCoefficients<nS>;    // subgrid velocity lagged, shock-capturing viscosity not
+// the weak Dirichlet words the generated faces read: form nonsymmetric (adjoint sign -1); form incomplete and a stated penalty
+template <int nS> using FlowNonsym = adrh::generated::FlowNonsymCoefficients<nS>;
+template <int nS> using FlowIncomplete = adrh::generated::FlowIncompleteCoefficients<nS>;
 #else
 #define ADRH_MODULE_NAME adrh_proto
 template <int nS> using VOFFunctor = adrh::VOFCoefficients<nS>;
@@ -210,6 +217,8 @@ py::object withGenerated(const std::string &kernel, F &&f)
 {
   if (kernel == "vof") return f(VOFFunctor<nS>{});
   if (kernel == "ncls") return f(NCLSFunctor<nS>{});
+  if (kernel == "vof_unlagged") return f(VOFUnlaggedFunctor<nS>{});
+  if (kernel == "ncls_unlagged") return f(NCLSUnlaggedFunctor<nS>{});
   if (kernel == "porous_vof") return f(PorousVOFFunctor<nS>{});
   if (kernel == "porous_ncls") return f(PorousNCLSFunctor<nS>{});
   if (kernel == "transport") return f(TransportFunctor<nS>{});
@@ -852,6 +861,56 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       if (kernel == "flow_unlagged") return run(FlowUnlagged<nS>{});
       if (kernel == "flow_alias") return run(FlowAlias<nS>{});
       if (kernel == "flow_sc_alias") return run(FlowScAlias<nS>{});
+      if (kernel == "flow_nonsym") return run(FlowNonsym<nS>{});
+      if (kernel == "flow_incomplete") return run(FlowIncomplete<nS>{});
+      throw std::invalid_argument("no generated flow kernel " + kernel);
+    });
+  });
+  // The exterior faces of the generated flow functor (vms_faces.h): xn (nF, nD, 3) and u (nF, nc, nD) of each face's element (the
+  // functor's component order), faceLocal (nF), xi (nFaces_ref, nQf, nS), qwf (nQf), ff (nF, nQf, VMSFaceFields::nFields: the functor's
+  // reads, then the boundary data), params = (C_b). Returns R (nF, nc, nD), J (nF, nc, nD, nc, nD), the mass flux (nF, nQf) and the
+  // face velocity (nF, nQf, nS).
+  m.def("vms_faces", [](const std::string &kernel, int nd, Arr xn, Arr u, IArrV faceLocal, Arr xi, Arr qwf, Arr ff, Arr params) {
+    return dispatchSpace(nd, "p1", [&](auto spaceTag) -> py::object {
+      using S = decltype(spaceTag);
+      constexpr int nS = S::nS, nD = S::nDOF, nc = 1 + nS;
+      const int nF = xn.shape(0), nQf = qwf.shape(0);
+      if (params.shape(0) != 1) throw std::invalid_argument("vms_faces: 1 param (C_b)");
+      const adrh::VMSFaceParams P{params.data()[0]};
+      auto run = [&](const auto &coef) -> py::object {
+        using Co = std::decay_t<decltype(coef)>;
+        if constexpr (!adrh::Available<Co>::value)
+          throw std::invalid_argument("vms_faces: no generated flow functor of this name in " + std::to_string(nS) + "D");
+        else if constexpr (!Co::facesAvailable)
+          throw std::invalid_argument("vms_faces: the spec's faces are not generated for this functor (see generated.h)");
+        else
+        {
+          constexpr int nFF = adrh::VMSFaceFields<nS, Co::nFields>::nFields;
+          if (u.ndim() != 3 || u.shape(0) != nF || u.shape(1) != nc || u.shape(2) != nD)
+            throw std::invalid_argument("vms_faces: u must be (nF, nc, nD)");
+          if (ff.ndim() != 3 || ff.shape(0) != nF || ff.shape(1) != nQf || ff.shape(2) != nFF)
+            throw std::invalid_argument("vms_faces: ff must be (nF, nQf, " + std::to_string(nFF) + ")");
+          py::array_t<double> R({nF, nc, nD}), J({nF, nc, nD, nc, nD}), flux({nF, nQf}), vel({nF, nQf, nS});
+          const int *fl = faceLocal.data();
+          {
+            py::gil_scoped_release release;
+            for (int f = 0; f < nF; ++f)
+              adrh::vmsExteriorFace<Co, S>(coef, P, xn.data() + f * nD * 3, u.data() + f * nc * nD, fl[f], nQf,
+                                           xi.data() + fl[f] * nQf * nS, qwf.data(), ff.data() + f * nQf * nFF,
+                                           R.mutable_data() + f * nc * nD, J.mutable_data() + f * nc * nD * nc * nD,
+                                           flux.mutable_data() + f * nQf, vel.mutable_data() + f * nQf * nS);
+          }
+          return py::make_tuple(R, J, flux, vel);
+        }
+      };
+      if (kernel == "flow") return run(FlowAsWritten<nS>{});
+      if (kernel == "flow_nc") return run(FlowNC<nS>{});
+      if (kernel == "flow_proteus") return run(FlowProteus<nS>{});
+      if (kernel == "flow_unlagged") return run(FlowUnlagged<nS>{});
+      if (kernel == "flow_alias") return run(FlowAlias<nS>{});
+      if (kernel == "flow_sc_alias") return run(FlowScAlias<nS>{});
+      if (kernel == "flow_nonsym") return run(FlowNonsym<nS>{});
+      if (kernel == "flow_incomplete") return run(FlowIncomplete<nS>{});
       throw std::invalid_argument("no generated flow kernel " + kernel);
     });
   });

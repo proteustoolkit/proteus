@@ -133,6 +133,15 @@ def _symbolic():
     return pytest.importorskip("ymf.symbolic")
 
 
+def _pin_threads(monkeypatch):
+    """Pin the BLAS threads for ``pro run``. ymf's runner does ``os.environ.setdefault`` once, when it is first imported; a
+    ``monkeypatch.setenv`` made before that import is undone at teardown, deleting what the import set, and a later ``pro run``
+    in the same worker dies on ``KeyError`` (seen in test_weak_dirichlet_adr on a CI worker). Import first, then pin."""
+    import proteus.cli.ymfrun  # noqa: F401
+    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
+        monkeypatch.setenv(var, "1")
+
+
 def _knows_nonlinear_potentials(symbolic):
     space = symbolic.Space(1, {"u": 0})
     try:
@@ -176,8 +185,7 @@ def test_a_problem_runs_through_pro_run_and_reproduces(tmp_path, monkeypatch):
     """Linear, so any ymf[symbolic] runs it: -Δu = 2π² sin(πx) sin(πy), u = sin(πx) sin(πy)."""
     _symbolic()
     monkeypatch.chdir(tmp_path)
-    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-        monkeypatch.setenv(var, "1")
+    _pin_threads(monkeypatch)
     u = Unknown("u")
     problem = Problem("Poisson", Box((0, 1), (0, 1)), unknowns=[u])
     problem.equation(-lap(u) == 2*pi**2*sin(pi*x)*sin(pi*y))
@@ -197,8 +205,7 @@ def test_pro_run_prints_paths_in_the_working_directory_relative_to_it(tmp_path, 
     _symbolic()
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
-    for var in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "VECLIB_MAXIMUM_THREADS"):
-        monkeypatch.setenv(var, "1")
+    _pin_threads(monkeypatch)
     u = Unknown("u")
     problem = Problem("Poisson", Box((0, 1), (0, 1)), unknowns=[u])
     problem.equation(-lap(u) == 2*pi**2*sin(pi*x)*sin(pi*y))
@@ -285,3 +292,15 @@ def test_the_nonlinear_potential_converges_at_second_order_with_an_exact_jacobia
     assert numpy.log2(errors[0]/errors[1]) > 1.9
     ns, _, _ = ADRProblem.run(kirchhoff_problem(), {"u": ("CG", 1)}, 8, name="newton", tolerance=1e-12)
     assert ns.modelList[0].solver.solverList[-1].its <= 4
+
+
+def test_the_run_record_survives_a_thread_variable_removed_after_import(monkeypatch):
+    """ymfrun pins the threads once, at import.  A test that imported it under its own monkeypatch.setenv leaves
+    the variable removed at teardown; the next ``pro run`` in that worker records it as unset instead of failing
+    with a KeyError (macOS CI on cekees/proteus#378)."""
+    _symbolic()
+    from proteus.cli import ymfrun
+    monkeypatch.delenv("VECLIB_MAXIMUM_THREADS", raising=False)
+    threads = ymfrun.software()["threads"]
+    assert threads["VECLIB_MAXIMUM_THREADS"] is None
+    assert set(threads) == set(ymfrun.THREADS)

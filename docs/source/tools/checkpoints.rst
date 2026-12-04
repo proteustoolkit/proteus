@@ -10,11 +10,29 @@ What a frame carries
 * **The solution** (every frame): the dofs, and the fields the deck asks to archive. A hot start from a frame
   restarts from this solution as an initial condition: the history the time integrators, shock capturing and
   subgrid error keep from step to step is rebuilt from it, so the run differs slightly from the uninterrupted one
-  (``--hotStartMode restart`` is that, by request).
+  (``--hotStartMode restart`` is that, by request). On another number of ranks or another partition the frame is
+  read by node coordinates (a frame is in the writing run's global node numbering, which another partition does not
+  share); a mesh that moved during the archived run is read through the numbering, so on the same partition only.
 * **The solver state** (some frames): that history itself, written in place, one copy for the whole archive,
   stamped with the frame it belongs to. A hot start from the frame it is stamped with
   (``--hotStartMode continue``, the default) is the uninterrupted run bit for bit, on the same number of ranks and
-  the same partition. It is some 20 times the size of one frame's solution (Torino S0H30 at 1,536 ranks: 34 GB, 19
+  the same partition. On **another number of ranks or another partition of the same mesh** it moves the state to the
+  new partition: each array is recorded with the kind of entity it has one row per (element quadrature point,
+  exterior face, dof, or one global value), the elements are named by their vertex coordinates, and a rank takes the
+  rows of its own elements from the ranks that wrote them. The continued run is then the uninterrupted run to what
+  the new partition's solves allow (RANS2P with VOF, NCLS, RDLS and MCorr, 2 to 3 ranks and back, 1 to 2: 5e-14; a
+  restart is 1e-2 to 5e-1 away), and, for an integrator that picks its steps from error estimates (FLCBDF), to the
+  step-size noise that a different partition adds to those estimates. Every array is moved bit for bit but one: FLCBDF's
+  predictor derivative (``ynprime``) is rebuilt by the first step from the history it carries, as every step does, and
+  where a BLAS ``axpy`` with FMA (OpenBLAS's Haswell and Zen kernels) meets another vector layout it differs in the last
+  bit (1 ulp, measured). A state that cannot be moved (a model's state
+  with an array that fits none of those, or a mesh whose elements are not the archived ones) is refused with the
+  array named, and the run restarts as before. For this the state also holds each rank's elements' keys and the
+  dofs once more, in element order: 9% (RANS2P) to 24% (MCorr) more state on damBreakLevelSet (2D, 2 ranks, before
+  the next sentence), and each model's dofs once, because the solution frame of another partition cannot be read
+  back by this one (the frame holds the writing run's node numbering) and the moved dofs are the ones the archived
+  step ended with. A state written before this reads as before, on the same partition only.
+  It is some 20 times the size of one frame's solution (Torino S0H30 at 1,536 ranks: 34 GB, 19
   GB of it RANS2P's quadrature-point lags), so it is not written every frame.
 
 The solver state is written

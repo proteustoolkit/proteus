@@ -153,7 +153,7 @@ jobs:
           environment-file: environment-ci.yml
           activate-environment: proteus-dev
 
-      # ymf comes from PyPI at the floor the environment files state (ymf >=0.3.1).
+      # ymf comes from PyPI at the floor the environment files state (their "ymf >=" pip entry).
       # It used to come from "git+https://github.com/proteustoolkit/ymf.git@main", a
       # moving branch resolved at run time, so the same proteus commit passed or
       # failed depending on when it ran relative to an ymf merge: cekees/proteus#46
