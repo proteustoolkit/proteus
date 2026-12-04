@@ -599,20 +599,23 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     restarted = _per_model(full1, _dofs(tmp_path / "restart", 2))
     assert max(floor.values()) > 1e-2                                   # the floor is real on this deck
     # Three dof groups are last-bit noise amplified by the deck: the conservative level set correction (key 400) and
-    # the sediment's pressure increment and velocity (500, 501). The floor
-    # of those is not a number but a draw: between partitions of one machine (ceds-model, same code, uninterrupted
-    # runs against the 1-rank run) key 500 is 2.6e-2 on 2 ranks, 7.4e-2 on 6, 2.1e-1 on 4, 2.3e-1 on 3; key 400 is
-    # 1.7e-2 to 3.7e-2; key 501 is 0.14 to 0.19. Between machines it moves with the BLAS and the last bit: CI's Linux
-    # runner drew 2.2e-2 and 2.9e-2 on key 500 in two runs of the same code, the continued run 1.8x and 3.9x its
-    # floor; its macOS runner drew 8.0e-3 and the continued run 2.50e-2, 3.1x, over the 3x that the old cut (8x only
-    # where the floor drawn is above 1e-2) gave it. The continued run itself sits at 2.5e-2 from the 1-rank run on
-    # both (ceds-model: 2.59e-2), i.e. at the noise of that deck, not at its draw of the floor. So these groups are
-    # named, not detected by the floor they drew, and the floor the bound scales is at least the 2-rank noise those
-    # groups have (2.5e-2); the others stay at 3x. The defects this test is for are an order of magnitude beyond
-    # either (the scrambled frame: 0.98 on model 0, whose floor is 7e-9; the restarts: 0.36 to 0.96 on the noisy
-    # groups, and the last assertion below).
+    # the sediment's pressure increment and velocity (500, 501). The floor of those is not a number but a draw:
+    # between partitions of one machine (ceds-model, same code, uninterrupted runs against the 1-rank run) key 500 is
+    # 2.6e-2 on 2 ranks, 7.4e-2 on 6, 2.1e-1 on 4, 2.3e-1 on 3; key 400 is 1.7e-2 to 3.7e-2; key 501 is 0.14 to 0.19.
+    # Between machines it moves with the last bit: the 2-rank floor on key 500 was 2.2e-2 and 2.9e-2 on CI's Linux
+    # runner (two runs of the same code) and 8.0e-3 on its macOS runner. The continued run does not follow the
+    # draw: 2.59e-2 on ceds-model, 2.50e-2 on macOS, 3.9e-2 and 0.114 on the Linux runner, i.e. 1.0, 1.0, 1.6 and
+    # 3.9 times max(floor, 2.5e-2), where 2.5e-2 is the 2-rank noise of the deck. So these groups are named (a floor
+    # drawn below 1e-2 does not make a group quiet), and the bound is 5 times that larger number: key 500 on the
+    # Linux runner forces at least 4 (3.9 measured), 5 leaves 1.3x on it and 5x on the other draws. The other groups
+    # stay at 3 times the floor drawn.
+    # Margin to the defect the test is for, measured on ceds-model (the restart from the same frame, which reads the
+    # solution and not the history, is the continued run's wrong answer): 0.36 on key 400 (bound 0.125: 2.9x), 0.96
+    # on key 500 (0.129: 7.4x); key 501 does not discriminate (restart 0.42 under a bound of 0.70, as its floor is
+    # 0.14), the quiet groups carry the check there (key 0: restart 2.5e-2 against a bound of 2.2e-8, the scrambled
+    # frame 0.98), and the last assertion below is unchanged.
     noisy = (400, 500, 501)
-    bound = lambda m: (8 * max(floor[m], 2.5e-2) if m in noisy or floor[m] > 1e-2 else 3 * floor[m]) + 1e-12
+    bound = lambda m: (5 * max(floor[m], 2.5e-2) if m in noisy or floor[m] > 1e-2 else 3 * floor[m]) + 1e-12
     for m in floor:
         assert moved[m] <= bound(m), (m, moved[m], floor[m])
     # a restart on 2 ranks from the 1-rank frame starts from the frame's solution, on the right nodes: it is the
