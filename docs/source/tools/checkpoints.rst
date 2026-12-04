@@ -22,7 +22,10 @@ What a frame carries
   rows of its own elements from the ranks that wrote them. The continued run is then the uninterrupted run to what
   the new partition's solves allow (RANS2P with VOF, NCLS, RDLS and MCorr, 2 to 3 ranks and back, 1 to 2: 5e-14; a
   restart is 1e-2 to 5e-1 away), and, for an integrator that picks its steps from error estimates (FLCBDF), to the
-  step-size noise that a different partition adds to those estimates. A state that cannot be moved (a model's state
+  step-size noise that a different partition adds to those estimates. Every array is moved bit for bit but one: FLCBDF's
+  predictor derivative (``ynprime``) is rebuilt by the first step from the history it carries, as every step does, and
+  where a BLAS ``axpy`` with FMA (OpenBLAS's Haswell and Zen kernels) meets another vector layout it differs in the last
+  bit (1 ulp, measured). A state that cannot be moved (a model's state
   with an array that fits none of those, or a mesh whose elements are not the archived ones) is refused with the
   array named, and the run restarts as before. For this the state also holds each rank's elements' keys and the
   dofs once more, in element order: 9% (RANS2P) to 24% (MCorr) more state on damBreakLevelSet (2D, 2 ranks, before
