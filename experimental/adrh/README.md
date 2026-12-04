@@ -892,7 +892,7 @@ residual and a Jacobian with `.supported(...)` and a `clock`), the way `engine_s
 * **What the spec still cannot state** (asks for ymf/C42): the RDLS background diffusion `0.01 h_e` and its band; the pin as a constraint (a "pinned dofs"
   word); the `1e-12` proteus adds to RDLS's `|grad phi|` denominator (ymf's derivative has none, which is the whole of the ~1e-12 relative agreement
   below: the earlier 1e-14 of VOF/NCLS is rounding, this is a stated difference).
-* **Tolerances** (`engine_level_test.py`, ctest `gen_engine_level_test`): RDLS residual, numDiff and cfl 1e-9, Jacobian 1e-11, the face trace bitwise, a Newton step and
+* **Tolerances** (`engine_level_test.py`, ctest `gen_engine_level_test`): RDLS residual, numDiff and cfl 1e-9, Jacobian 1e-11, the face trace 1e-15 (one ulp: the fixture was written by an FMA-contracted proteus build, the module is not contracted), a Newton step and
   the next-iterate residual; MCorr 1e-12; the refusals and assertions; the point binding on random states. `generator_test.py` compares `rdls_proteus` against the
   hand-written functor with the same background (fixture 1.6e-11, random 2D 3.9e-13).
 * **In the run** (`engine_run.py compare e p`, `damBreakLevelSet`, T = 1 s, 128 steps, 1/2/3 ranks, pinned partition, Mac): the engine's RDLS and MCorr
