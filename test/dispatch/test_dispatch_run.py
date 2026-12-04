@@ -78,6 +78,11 @@ CASES = {
                          "final_time=0.03 dt_output=0.01 he=0.08 genMesh=True", "dambreak_short.ymf",
                          "level_set_five -- split, dispatched to flow RANS2P, vof VOF, ncls NCLS, rdls RDLS, "
                          "mcorr MCorr", "velocity_t4"),
+    # the deck's eb_penalty_constant 1e6 as the weak velocity condition's `penalty` (no proteus: hint): C5 part 7
+    "damBreakLevelSet_weak_penalty": ("TwoPhaseFlow", "damBreakLevelSet.py", "--TwoPhaseFlow",
+                                      "final_time=0.03 dt_output=0.01 he=0.08 genMesh=True", "dambreak_short_weak.ymf",
+                                      "level_set_five -- split, dispatched to flow RANS2P, vof VOF, ncls NCLS, rdls "
+                                      "RDLS, mcorr MCorr", "velocity_t4"),
     # the same deck with interface=1: RANS2P and CLSVOF. The spec's atmosphere (p = 0, no flux, φ signed + where flow
     # enters) is setAtmosphere, which sets no CLSVOF data; the deck has the same boundary
     "damBreakLevelSet_clsvof": ("TwoPhaseFlow", "damBreakLevelSet.py", "--TwoPhaseFlow",
@@ -746,6 +751,87 @@ def test_a_quadrature_degree_that_is_not_a_positive_integer_is_refused():
         _entry_of(doc, "convex_limited")["quadrature"] = {"degree": bad}
         with pytest.raises(DispatchError, match="degree: a positive integer"):
             dispatch(doc, "convex_limited")
+
+
+def _flow_velocity_conditions(split, kind=None):
+    return [c for sub in split["subproblems"] for c in sub["boundary_conditions"]
+            if sub["name"] == "flow" and c["variable"] == "v" and c["type"] == "dirichlet" and
+            (kind is None or c.get("kind") == kind)]
+
+
+def test_a_weak_velocity_conditions_penalty_is_the_apps_nitsche_constant():
+    """RANS2P/RANS3PF impose velocity data by a Nitsche penalty eb_penalty_constant / h: a weak velocity condition's
+    `penalty` is that constant (what the weak spec states in place of the proteus: hint), and what disagrees is refused."""
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    from proteus.Dispatch import dispatch
+    from proteus.DispatchRun import RealizeError, weak_penalties
+
+    def parts(name):
+        doc, _, _ = load(os.path.join(HERE, name))
+        doc = plain(doc)
+        return dispatch(doc, "level_set_five"), split_problem(doc, "level_set_five")
+    # stated on the condition, no hint: the default (100) is not what the condition says
+    found, split = parts("dambreak_short_weak.ymf")
+    assert found.models[0].coefficients["eb_penalty_constant"] == 100.0
+    assert [c["penalty"] for c in _flow_velocity_conditions(split, "weak")] == [1.0e6]
+    assert weak_penalties(split, found) == {"flow": 1.0e6}
+    # the hint of dambreak.ymf (1e6) and a condition that states the same number agree; another does not
+    found, split = parts("dambreak_short.ymf")
+    assert found.models[0].sources["eb_penalty_constant"] == "hint"
+    (velocity,) = _flow_velocity_conditions(split)
+    assert weak_penalties(split, found) == {}                               # strong: nothing states a penalty
+    velocity.update(kind="weak")
+    assert weak_penalties(split, found) == {}                               # weak without a penalty: the app's own
+    velocity.update(penalty=1.0e6)
+    assert weak_penalties(split, found) == {"flow": 1.0e6}
+    velocity.update(penalty=10.0)
+    with pytest.raises(RealizeError, match=r"flow: the condition on v .* states penalty 10, and the proteus: hint of "
+                                           r"flow sets eb_penalty_constant 1e\+06"):
+        weak_penalties(split, found)
+    # two weak velocity conditions with different penalties, a penalty that is not positive, and a form the app lacks
+    velocity.update(penalty=1.0e6)
+    second = dict(velocity, penalty=2.0e6, region="elsewhere")
+    split["subproblems"][0]["boundary_conditions"].append(second)
+    with pytest.raises(RealizeError, match=r"states penalty 2e\+06, and another weak velocity condition of flow states "
+                                           r"1e\+06"):
+        weak_penalties(split, found)
+    second.update(penalty=1.0e6, form="nonsymmetric")
+    with pytest.raises(RealizeError, match="in the nonsymmetric form: .*imposes its velocity data in the symmetric"):
+        weak_penalties(split, found)
+    second.update(form="symmetric", penalty=-1.0)
+    with pytest.raises(RealizeError, match="states penalty -1: a positive constant"):
+        weak_penalties(split, found)
+    # weak on what the setters own (the level set's inflow, the velocity's natural condition) is refused by name
+    for variable, kind in (("χ", "dirichlet"), ("v", "neumann")):
+        found, split = parts("dambreak_short.ymf")
+        owned = next(c for sub in split["subproblems"] for c in sub["boundary_conditions"]
+                     if c["variable"] == variable and c["type"] == kind)
+        owned.update(kind="weak")
+        with pytest.raises(RealizeError, match=r"the condition on %s \(%s on .*\) is imposed weakly" % (variable, kind)):
+            weak_penalties(split, found)
+
+
+def test_the_weak_penalty_is_the_one_the_run_uses(tmp_path):
+    """The deck's eb_penalty_constant 1e6 (the case damBreakLevelSet_weak_penalty) against 1e3 on the same condition:
+    the answer moves (the penalty reaches the kernel), and the archive says where the constant came from."""
+    runs = {}
+    for penalty in ("1.0e6", "1.0e3"):
+        folder = tmp_path / penalty
+        folder.mkdir()
+        for name in os.listdir(HERE):
+            if name.endswith(".ymf"):
+                shutil.copy(os.path.join(HERE, name), str(folder / name))
+        text = (folder / "dambreak_short_weak.ymf").read_text()
+        (folder / "dambreak_short_weak.ymf").write_text(text.replace("penalty: 1.0e6", "penalty: " + penalty))
+        ran = _run([sys.executable, "-m", "proteus.cli", "run", str(folder / "dambreak_short_weak.ymf"),
+                    "--outdir", str(folder)], folder, 1)
+        assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
+        (archive,) = [f for f in os.listdir(str(folder)) if f.endswith(".h5")]
+        runs[penalty] = _arrays(folder / archive, archive[:-3])["velocity_t4"]
+        (record,) = [f for f in os.listdir(str(folder)) if f.endswith(".archive.ymf")]
+        assert "eb_penalty_constant: weak velocity condition" in (folder / record).read_text()
+    assert float(numpy.abs(runs["1.0e6"] - runs["1.0e3"]).max()) > 1e-3          # measured 9.9e-3 of a max 0.74
 
 
 def test_a_weakly_imposed_state_is_refused_by_name_where_the_app_imposes_it_strongly():

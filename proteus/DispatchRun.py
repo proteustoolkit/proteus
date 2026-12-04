@@ -755,20 +755,52 @@ def _gauge_owners(model_list, subs, variables_of):
     return owners
 
 
-def weak_states_refused(split):
-    """Refuse a boundary condition the spec says is imposed weakly (``imposed: weak``, ymf's ``kind`` ``weak``, with its
-    ``penalty`` and ``form``): the two-phase tank's boundary setters (setFreeSlip, setAtmosphere, ...) choose how each
-    face is imposed, so a spec's Nitsche penalty has nothing to act on (strong and none are the defaults of the types
-    and are what the setters do). The condition is named."""
+def weak_penalties(split, found):
+    """{sub-problem: penalty} the spec's weakly imposed velocity conditions state (ymf's ``kind: weak`` with a
+    ``penalty``), and the refusals of every weak condition the apps cannot take as stated.
+
+    RANS2P and RANS3PF impose a velocity Dirichlet datum by a Nitsche penalty ``eb_penalty_constant / h`` (symmetric
+    form; the setters' own default 100, or a ``proteus:`` hint): a weak velocity condition's ``penalty`` is that
+    constant, and a weak one that states none runs at the hint's or the default. The penalty is one number per
+    sub-problem, so conditions that state different ones, or a penalty that disagrees with a hint's
+    ``eb_penalty_constant``, are refused. Refused by name: a weak condition on anything else (the pressure's datum, the
+    interface's carriers' inflow flux, a Neumann condition: their setters decide how a face is imposed and none takes a
+    penalty), and a ``form`` other than ``symmetric``."""
+    owners = {m.subproblem: m for m in found if "eb_penalty_constant" in m.coefficients and "velocity" in m.components}
+    out = {}
     for sub in split["subproblems"]:
         for c in sub.get("boundary_conditions") or []:
-            if c.get("kind") == "weak":
+            if c.get("kind") != "weak":
+                continue
+            where = c.get("part") or c.get("region")
+            what = "%s: the condition on %s (%s on %s)" % (sub["name"], c["variable"], c["type"], where)
+            model = owners.get(sub["name"])
+            vector = len((sub.get("unknowns") or {}).get(c["variable"]) or []) > 1
+            if model is None or c["type"] != "dirichlet" or not vector:
                 raise RealizeError(
-                    "%s: the condition on %s (%s on %s) is imposed weakly (imposed: weak%s): the two-phase "
-                    "tank's boundary setters decide how each face is imposed, and none takes a stated Nitsche "
-                    "penalty; state it strong (the default) or leave the kind out" % (
-                        sub["name"], c["variable"], c["type"], c.get("part") or c.get("region"),
-                        ", penalty %g" % c["penalty"] if c.get("penalty") is not None else ""))
+                    "%s is imposed weakly (imposed: weak%s): the two-phase tank's boundary setters decide how each "
+                    "face is imposed, and only the velocity's Dirichlet data take a stated Nitsche penalty "
+                    "(RANS2P/RANS3PF eb_penalty_constant); state it strong (the default) or leave the kind out" % (
+                        what, ", penalty %g" % c["penalty"] if c.get("penalty") is not None else ""))
+            if c.get("form") not in (None, "symmetric"):
+                raise RealizeError("%s is imposed weakly in the %s form: %s imposes its velocity data in the "
+                                   "symmetric Nitsche form only" % (what, c["form"], model.module))
+            if c.get("penalty") is None:
+                continue
+            penalty = float(c["penalty"])
+            if penalty <= 0.0:
+                raise RealizeError("%s states penalty %g: a positive constant (it is over h)" % (what, penalty))
+            if sub["name"] in out and out[sub["name"]] != penalty:
+                raise RealizeError("%s states penalty %g, and another weak velocity condition of %s states %g: %s has "
+                                   "one eb_penalty_constant" % (what, penalty, sub["name"], out[sub["name"]],
+                                                               model.module))
+            if model.sources.get("eb_penalty_constant") == "hint" and \
+                    float(model.coefficients["eb_penalty_constant"]) != penalty:
+                raise RealizeError("%s states penalty %g, and the proteus: hint of %s sets eb_penalty_constant %g: "
+                                   "one of them" % (what, penalty, sub["name"],
+                                                    float(model.coefficients["eb_penalty_constant"])))
+            out[sub["name"]] = penalty
+    return out
 
 
 def two_phase(doc, found, split, realization, name, outdir, ranks=1):
@@ -814,6 +846,12 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
         "triangle, h = %g" % he,
         "final_time": final_time, "outputs": outputs, "linear_solver": "%s (%s)" % (solver, direct),
         **{k: values[k] for k in ("rho_0", "nu_0", "rho_1", "nu_1", "gravity", "surface_tension")}}}
+    penalties = weak_penalties(split, found)
+    for model in found:
+        if model.subproblem in penalties:
+            # the dispatch says what is built (check_built compares it, the archive records it)
+            model.coefficients["eb_penalty_constant"] = penalties[model.subproblem]
+            model.sources["eb_penalty_constant"] = "weak velocity condition"
     for model in found:
         param = physics.modelDict[model.subproblem]
         for flag, value in model.coefficients.items():
@@ -1153,7 +1191,7 @@ def precheck(doc, found, split, ranks=None):
         raise RealizeError("nothing realizes family %s yet (the table realizes %s)"
                            % (found.family, ", ".join(sorted(table.REALIZERS))))
     if found.family == "two_phase_level_set":
-        weak_states_refused(split)
+        weak_penalties(split, found)
         tank_sides(split)
         _two_phase_values(doc, split["dim"], found)
         _linear_solver(_entry(doc, found.discretization), ranks)
