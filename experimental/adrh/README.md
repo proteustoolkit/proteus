@@ -871,3 +871,42 @@ global arrays on the fixture, every flag combination (random flags, values and s
 `rans2p,vof,ncls`). proteus evaluates the shock-capturing viscosity at the current iterate until its lag switches on (the first calls of each
 model), which the spec states as `shock_capturing: {lagged: false}`: `make_inputs.py` writes those two variants (`vof_unlagged`, `ncls_unlagged`)
 and the driver takes the functor whose stated lag is the deck's; a call with no such variant stays proteus's and is reported.
+
+## RDLS and MCorr generated, in the same run (`engine_level.py`, `engine_level_test.py`; C19 RDLS/MCorr round, 2026-12-04)
+
+`engine_run.py` now answers RDLS's and MCorr's kernel calls too (`ENGINE_MODELS`, default `rans2p,vof,ncls,rdls,mcorr`), so in `damBreakLevelSet`
+all five models of the two-phase step run on generated functors. `engine_level.py` holds the two drivers (`make(adrh, "rdls" | "mcorr")` returns a
+residual and a Jacobian with `.supported(...)` and a `clock`), the way `engine_scalar.py` does for VOF and NCLS.
+
+* **RDLS** is the scalar SUPG template with a diffusion slot. proteus's redistancing adds `0.01 h_e` of background diffusion outside the band
+  `|phi_s| > 2 * 0.75 h`, which the spec (`ls_redistance`) does not state: `make_inputs.py` writes the variant `rdls_proteus` (the spec plus that
+  diffusion term and an `h_e` symbol; `inputs/rdls_proteus_2d.json`, `RdlsProteusCoefficients<2>` in `generated.h`). The pin of the dofs within
+  `eps_fact * h_phi` of the interface (`rdlsPinElement`) is a row operation, not a weak-form term (G9), and stays a numpy step of the driver; eps uses the
+  element's last quadrature point, as proteus does. `supported` refuses what the generated path does not cover (`useExact`, elliptic redistancing,
+  `freezeLevelSet != 1`, time integration, a lagged shock capturing, `useMetrics != 1`, 3D); `check_configuration` asserts the deck's `shockCapturingDiffusion`,
+  `epsFact_redist` and `backgroundDiffusionFactor` against the spec. Exterior faces: `generated_faces`.
+* **MCorr** is the existing `mcorr` functor (Galerkin form, Heaviside and Dirac of width 1.5 h, diffusion 10 h; constants parsed from the spec and
+  asserted against the deck). The driver writes `q_u`, `q_r` and `q_n` through the new binding `generated_galerkin_points(kernel, nd, xn, u, qp, fields)`
+  (u, r and grad u at points, for any Galerkin functor) and the exterior-face trace from `rdls_faces`. What stays proteus's, in `MCorr.py`: the
+  `isActive*` masks (the engine sets them to 1), the mass sum and the write-back of the correction.
+* **What the spec still cannot state** (asks for ymf/C42): the RDLS background diffusion `0.01 h_e` and its band; the pin as a constraint (a "pinned dofs"
+  word); the `1e-12` proteus adds to RDLS's `|grad phi|` denominator (ymf's derivative has none, which is the whole of the ~1e-12 relative agreement
+  below: the earlier 1e-14 of VOF/NCLS is rounding, this is a stated difference).
+* **Tolerances** (`engine_level_test.py`, ctest `gen_engine_level_test`): RDLS residual, numDiff and cfl 1e-9, Jacobian 1e-11, the face trace bitwise, a Newton step and
+  the next-iterate residual; MCorr 1e-12; the refusals and assertions; the point binding on random states. `generator_test.py` compares `rdls_proteus` against the
+  hand-written functor with the same background (fixture 1.6e-11, random 2D 3.9e-13).
+* **In the run** (`engine_run.py compare e p`, `damBreakLevelSet`, T = 1 s, 128 steps, 1/2/3 ranks, pinned partition, Mac): the engine's RDLS and MCorr
+  were asked for every residual call (RDLS 697, MCorr 467 of 702 at T = 2) and answered them. Per field, per step, worst `max|diff| / max|ref|` of that step: RDLS
+  1.7e-12 (largest absolute 2.5e-12, field max 2.4), NCLS 1.7e-12 (the RDLS output feeds it), VOF 2.0e-12, RANS2P at most 5e-12 (T = 2); MCorr 3.4e-10 *relative*,
+  which is an absolute 1.4e-14 on a correction of size 2e-3 (rounding). Final-step differences are at most 3e-12 for every field at every rank count.
+  The engine run and the proteus run at the same rank count were compared; the serial = N-ranks check is that proteus's own partitioned runs agree with
+  the pinned partition. These ran on the Mac, not on ceds-model.
+* **Time** (one rank, T = 2 s, 231 steps, seconds in the kernel calls of the whole run, proteus kernels vs engine): RDLS 0.106 vs 0.235 (the generated functor itself
+  0.113), MCorr 0.052 vs 0.111 (functor 0.042), VOF 0.092 vs 0.150, NCLS 0.102 vs 0.272; whole run 4.4 s vs 7.4 s. The functors cost what proteus's kernels cost; the rest is
+  the numpy glue and the proxy (assembly through `bincount`, the pin, the fields), which a C++ driver would take. A finer mesh (5816 nodes instead of 407, T = 0.2 s, 54 steps)
+  gives RDLS 0.33 vs 0.63, MCorr 0.15 vs 0.29, wall 22.9 vs 31.5 s, with RDLS at 3.7e-13 and MCorr at an absolute 2.8e-15 (field max 2.9e-4).
+* **Stabilization terms, for C51 round 2.** The generator takes them as words of the sub-problem and as template constants, not as slots: `stabilization.method`
+  (ASGS for the flow system) and `tau`'s metric form are in `vms.h`; the scalar SUPG template takes `tauForm` (0 = element size, 1 = metric), the shock-capturing
+  factor, exponent (`scBeta`) and reference, and its lag (`shock_capturing.lagged`, which the spec states and `make_inputs.py` writes as `*_unlagged`
+  variants); the scalar SUPG `lagged` word waits on cekees's decision. Background diffusion that proteus adds outside the spec (RDLS) is a diffusion
+  entry of a constructed variant.
