@@ -45,6 +45,11 @@ MPIEXEC = _find_mpiexec()
 needs_mpi = pytest.mark.skipif(MPIEXEC is None, reason="needs mpiexec")
 
 
+def _pythonpath():
+    """The child runs the parent's proteus (its build): the parent's sys.path, not a guess at the checkout."""
+    return os.pathsep.join([p for p in sys.path if p] + [os.environ.get("PYTHONPATH", "")]).strip(os.pathsep)
+
+
 def _run(tmp, name, ranks=1, extra=None):
     """One run of the deck in tmp/name: ``extra`` are environment variables (STOPAT, HOTSTART, PREDICTOR...); the
     harness leaves its.txt (model t dt its rank per accepted step) and u.csv (u<rank>.csv in parallel)."""
@@ -52,7 +57,7 @@ def _run(tmp, name, ranks=1, extra=None):
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ, OMP_NUM_THREADS="1", PYTHONHASHSEED="1", ITSLOG="its.txt", DIR=DECK,
                SO="re_vgm_sand_10m_1d_p.py re_vgm_sand_1d_predictor_n.py", OPTS="STABILIZATION_TYPE=0 FCT=False",
-               PYTHONPATH=os.pathsep.join([os.path.dirname(HERE), os.environ.get("PYTHONPATH", "")]))
+               PYTHONPATH=_pythonpath())
     env.update(extra or {})
     cmd = [sys.executable, HARNESS]
     if ranks > 1:

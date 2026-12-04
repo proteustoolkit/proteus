@@ -40,12 +40,17 @@ MPIEXEC = _find_mpiexec()
 needs_mpi = pytest.mark.skipif(MPIEXEC is None, reason="needs mpiexec")
 
 
+def _pythonpath():
+    """The child runs the parent's proteus (its build): the parent's sys.path, not a guess at the checkout."""
+    return os.pathsep.join([p for p in sys.path if p] + [os.environ.get("PYTHONPATH", "")]).strip(os.pathsep)
+
+
 def _run(tmp, name, ranks=1, extra=None, check=True):
     out = os.path.join(str(tmp), name)
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ, OMP_NUM_THREADS="1", PYTHONHASHSEED="1", ITSLOG="its.txt", DIR=DECK, STEPEXACT="1",
                SO="la_gauss_2d_p.py la_gauss_2d_dgp1_rk_n.py", OPTS="",
-               PYTHONPATH=os.pathsep.join([os.path.dirname(HERE), os.environ.get("PYTHONPATH", "")]))
+               PYTHONPATH=_pythonpath())
     env.update(extra or {})
     cmd = [sys.executable, HARNESS]
     if ranks > 1:
@@ -116,7 +121,7 @@ def test_a_hot_start_that_cannot_read_the_frame_needs_the_state_and_says_so(tmp_
 
 def test_the_kernel_level_models_say_why_they_cannot_take_the_rk_integrator(tmp_path):
     env = dict(os.environ, HS_TI_LS="rk", OMP_NUM_THREADS="1",
-               PYTHONPATH=os.pathsep.join([os.path.dirname(HERE), HERE, os.environ.get("PYTHONPATH", "")]))
+               PYTHONPATH=_pythonpath()+os.pathsep+HERE)
     done = subprocess.run([sys.executable, os.path.join(HERE, "hotstart_measure", "run_case.py"), str(tmp_path), "be", "1",
                            "full"], env=env, capture_output=True, text=True, timeout=300)
     assert done.returncode != 0

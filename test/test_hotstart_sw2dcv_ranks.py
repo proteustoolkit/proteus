@@ -34,13 +34,18 @@ MPIEXEC = _find_mpiexec()
 pytestmark = pytest.mark.skipif(MPIEXEC is None, reason="needs mpiexec")
 
 
+def _pythonpath():
+    """The child runs the parent's proteus (its build): the parent's sys.path, not a guess at the checkout."""
+    return os.pathsep.join([p for p in sys.path if p] + [os.environ.get("PYTHONPATH", "")]).strip(os.pathsep)
+
+
 def _run(tmp, name, ranks, extra=None):
     out = os.path.join(str(tmp), name)
     os.makedirs(out, exist_ok=True)
     env = dict(os.environ, OMP_NUM_THREADS="1", PYTHONHASHSEED="1", ITSLOG="its.txt", STEPEXACT="1",
                DIR=os.path.join(HERE, "SWFlow"), SO="--SWEs circular_damBreak.py",
                OPTS="sw_model=0 final_time=0.3 dt_output=0.1", PETSC_OPTIONS="-mat_partitioning_type current",
-               PYTHONPATH=os.pathsep.join([os.path.dirname(HERE), os.environ.get("PYTHONPATH", "")]))
+               PYTHONPATH=_pythonpath())
     env.update(extra or {})
     cmd = [sys.executable, HARNESS]
     if ranks > 1:
