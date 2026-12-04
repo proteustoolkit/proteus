@@ -68,6 +68,10 @@ class RunOptions:
     #: write the solver state with every N-th archived frame (--state-every); 0
     #: writes it at the final step and at a checkpoint only
     stateEvery: int = 0
+    #: what the solver state holds (--state-mode): "full" every lagged array of the models (the default);
+    #: "dofs" leaves out the coupled fields at the quadrature points that a hot start rebuilds from the restored
+    #: solution (NumericalSolution._CoupledFields), where they were measured to be rebuilt exactly
+    stateMode: str = "full"
     #: stop at a step boundary with a checkpoint before this much wall time has
     #: passed ("HH:MM:SS", or "scheduler"); None: no limit (--wall-limit)
     wallLimit: str = None

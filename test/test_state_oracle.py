@@ -59,11 +59,11 @@ DECKS = {
 }
 
 
-def _run(tmp_path, deck, mode="continue"):
+def _run(tmp_path, deck, mode="continue", state_mode="full"):
     deckenv, times = DECKS[deck][:2]
     if len(DECKS[deck]) > 2:
         shutil.copytree(os.path.join(here, DECKS[deck][2]), str(tmp_path / os.path.basename(DECKS[deck][2])))
-    env = dict(os.environ, DECKENV=deckenv, HEAD="1")
+    env = dict(os.environ, DECKENV=deckenv, HEAD="1", STATEMODE=state_mode)
     subprocess.run(["sh", SCRIPT, str(tmp_path), times, mode], env=env, check=True, capture_output=True, text=True,
                    timeout=1800)
     last = len(times.split(",")) - 1
@@ -75,9 +75,26 @@ def _is_dof(path):
     return ".u[" in path and ".dof" in path and not path.endswith("dof_last_last")
 
 
+#: the decks whose state a ``--state-mode dofs`` archive is measured on (_CoupledFields._REBUILT_BY_MODULE lists a kernel
+#: only where it is bitwise here): RANS2P, VOF, NCLS, RDLS, MCorr, and RANS3PSed, RANS3PF, Pres, PresInit, PresInc,
+#: VOS3P, VOF3P, NCLS3P, MCorr3P
+DOFS_DECKS = ["damBreakLevelSet", "bed_sediment"]
+
+
 @pytest.mark.parametrize("deck", sorted(DECKS))
 def test_a_hot_start_leaves_only_the_accepted_differences(tmp_path, deck):
-    true, hot = _run(tmp_path, deck)
+    _check_accepted(tmp_path, deck, "full")
+
+
+@pytest.mark.parametrize("deck", DOFS_DECKS)
+def test_a_dofs_state_hot_start_leaves_only_the_accepted_differences(tmp_path, deck):
+    """The archive written with ``--state-mode dofs`` (the coupled fields a hot start rebuilds left out) continues
+    exactly what the full one does: the same accepted differences, no more, the dofs bitwise."""
+    _check_accepted(tmp_path, deck, "dofs")
+
+
+def _check_accepted(tmp_path, deck, state_mode):
+    true, hot = _run(tmp_path, deck, state_mode=state_mode)
     differences = state_oracle.diff(true, hot)
     allowlist = state_oracle.read_allowlist()
     gaps = [r for r in allowlist if r[0] == deck and r[2] == "gap"]
