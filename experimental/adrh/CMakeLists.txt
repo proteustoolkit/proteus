@@ -121,6 +121,9 @@ adrh_test(gen_vms_test adrh_gen vms_test.py)
 # hand-written faces and proteus's global arrays on the same fixture, every flag combination, `form`/`penalty` variants, 3D, and what
 # the generator says where it cannot generate them
 adrh_test(gen_faces_test adrh_gen faces_test.py)
+# RDLS and MCorr generated in the real run: engine_level.py's residual and Jacobian calls (the generated rdls_proteus functor + the pin,
+# the generated mcorr functor + its point outputs) against proteus's kernels on the RDLS and MCorr fixtures, and what the engine refuses
+adrh_test(gen_engine_level_test adrh_gen engine_level_test.py)
 if(tests_kokkos)
   # the Kokkos kernels reproduce the host kernels' bits (golden.py's inputs are fixed)
   adrh_test(kokkos_matches_host adrh_proto golden.py against adrh_kokkos)
