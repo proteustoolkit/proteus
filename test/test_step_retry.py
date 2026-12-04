@@ -103,6 +103,13 @@ CASES = {
     "beam_channel-rans2p_ib-flexible": dict(DIR="rans2p_ib", SO="beam_channel_p.py beam_channel_n.py",
                                             OPTS="beamRigid=False", PETSC_OPTIONS=_LU, FAILMODEL="beam_channel",
                                             FAILAT=3),
+    # the deck whose restart tripped the VOS3P stage-counter assert (test_hotstart_repartition): the sediment model's
+    # SSP integrator (VOS3P.RKEV) steps first, and a later model that fails sends it round again with the counter at
+    # the end of its stage (assert lstage <= timeOrder); a failure of the sediment model itself retries it as well
+    "bed_sediment-twp-after-vos3p": dict(DIR="RANS3PSed/bed_sediment", SO="tank_so.py", STEPEXACT=1,
+                                         OPTS="duration=0.06 dtout=0.01 refinement=10", FAILMODEL="twp", FAILSTEP=3),
+    "bed_sediment-vos3p": dict(DIR="RANS3PSed/bed_sediment", SO="tank_so.py", STEPEXACT=1,
+                               OPTS="duration=0.06 dtout=0.01 refinement=10", FAILMODEL="vos", FAILSTEP=3),
     "circular_damBreak-sw2dcv": dict(DIR="SWFlow", SO="--SWEs circular_damBreak.py",
                                      OPTS="sw_model=0 final_time=0.1 dt_output=0.1", FAILMODEL="sw", FAILAT=6),
     "circular_damBreak-gn_sw2dcv": dict(DIR="SWFlow", SO="--SWEs circular_damBreak.py",

@@ -93,7 +93,10 @@ class ThetaScheme(TimeIntegration.BackwardEuler):
         if t.use_rho_nodal:
             t.rho_nodal_old[:] = t.rho_nodal
             t.use_rho_nodal_old = 1
-class RKEV(TimeIntegration.SSP):
+from proteus.kernels.SSPStages import SSPStageState
+
+
+class RKEV(SSPStageState, TimeIntegration.SSP):
     from proteus import TimeIntegration
     """
     Wrapper for SSPRK time integration using EV

@@ -100,7 +100,10 @@ class NumericalFlux(
                                                                                         getDiffusiveFluxBoundaryConditions)
 
 
-class RKEV(proteus.TimeIntegration.SSP):
+from proteus.kernels.SSPStages import SSPStageState
+
+
+class RKEV(SSPStageState, proteus.TimeIntegration.SSP):
     from proteus import TimeIntegration
     """
     Wrapper for SSPRK time integration using EV

@@ -127,7 +127,10 @@ class NumericalFlux(Advection_DiagonalUpwind_Diffusion_IIPG_exterior):
             getDiffusiveFluxBoundaryConditions)#,
             #getPeriodicBoundaryConditions)#
   
-class RKEV(TimeIntegration.SSP):
+from proteus.kernels.SSPStages import SSPStageState
+
+
+class RKEV(SSPStageState, TimeIntegration.SSP):
     """
     Wrapper for SSPRK time integration using EV
 
