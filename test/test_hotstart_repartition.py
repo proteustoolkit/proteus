@@ -320,7 +320,8 @@ def _log(path):
 def _compare_dumps(directory, model):
     """Every array the new ranks put back, against the old ranks' (the owner's row of each element, through the
     element keys): ``(number of arrays compared, {name: largest difference})`` for the arrays that are not
-    bitwise equal. Faces the partition cut are not compared."""
+    bitwise equal. Faces the partition cut are not compared. ``detail`` names, for the worst row of each such array,
+    the new rank and row, the old owner's row, every other old copy (ghosts) of that element, and the values."""
     olds = [numpy.load(f) for f in sorted(glob.glob(os.path.join(directory, "old_%s_r*.npz" % model)))]
     where, face = {}, {}
     for r, old in enumerate(olds):
@@ -332,7 +333,11 @@ def _compare_dumps(directory, model):
         for i, k in enumerate(ox[:, 0] * 16 + ox[:, 1]):
             if int(k) not in face or nowned[i]:
                 face[int(k)] = (r, i)
-    items, bad = 0, {}
+    items, bad, detail = 0, {}, {}
+    copies = {}
+    for r, old in enumerate(olds):
+        for i, k in enumerate(old["elements"]):
+            copies.setdefault(int(k), []).append((r, i))
     for path in sorted(glob.glob(os.path.join(directory, "new_%s_r*.npz" % model))):
         new = numpy.load(path)
         rows = [where[int(k)] for k in new["elements"]]
@@ -352,11 +357,18 @@ def _compare_dumps(directory, model):
                 a = olds[0][key]
                 d = numpy.abs(a.astype(float) - b.astype(float)).max() if a.shape == b.shape else numpy.inf
             else:
-                d = numpy.abs(old_rows(rows).astype(float) - b.astype(float)).max() if b.size else 0.0
+                diff = numpy.abs(old_rows(rows).astype(float) - b.astype(float)) if b.size else numpy.zeros(1)
+                d = diff.max()
+                if d != 0 and float(d) > bad.get(key, 0.0):
+                    row = int(numpy.unravel_index(diff.argmax(), diff.shape)[0])
+                    k = int(new["elements"][row])
+                    detail[key] = {"new": (os.path.basename(path), row), "owner": rows[row], "old copies": [
+                        (r, i, i < int(olds[r]["nOwned"][0]), olds[r][key][i].tolist()) for r, i in copies[k]],
+                        "new value": b[row].tolist()}
             items += 1
             if d != 0:
                 bad[key] = max(bad.get(key, 0.0), float(d))
-    return items, bad
+    return items, bad, detail
 
 
 @needs_mpi
@@ -373,8 +385,8 @@ def test_every_array_of_the_state_moves_bitwise(tmp_path, ranks):
     assert len(models) == 4
     total = 0
     for model in models:
-        items, bad = _compare_dumps(str(tmp_path), model)
-        assert not bad, (model, bad)
+        items, bad, detail = _compare_dumps(str(tmp_path), model)
+        assert not bad, (model, bad, detail)
         total += items
     assert total > 80
 

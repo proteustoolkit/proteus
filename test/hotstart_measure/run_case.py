@@ -23,6 +23,16 @@ outdir, ti, torder, mode = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[
 N = int(sys.argv[5]) if len(sys.argv) > 5 else 40
 os.makedirs(outdir, exist_ok=True)
 os.chdir(outdir)
+# One log, written by rank 0. This harness never opens the log, so every event is buffered and, at exit,
+# Profiling.ProfilingDtor opens proteus_default.log for writing on EVERY rank and replays that rank's buffer: the ranks
+# truncate and overwrite each other's lines, and which lines survive depends on the timing (a test that looked for a
+# line of the log failed 14 of 140 runs of three ranks on four shared cores). The ranks other than 0 are made to look
+# initialized, as in a parun run, so that only rank 0 writes (this runs before ProfilingDtor: atexit is last in, first out).
+import atexit  # noqa: E402
+from mpi4py import MPI  # noqa: E402
+from proteus import Profiling  # noqa: E402
+if MPI.COMM_WORLD.rank:
+    atexit.register(lambda: setattr(Profiling, "procID", MPI.COMM_WORLD.rank))
 sys.path.insert(0, vortex)
 
 sys.path.insert(0, here)
