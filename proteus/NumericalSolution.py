@@ -1544,6 +1544,10 @@ class NS_base(object):  # (HasTraits):
             obj = getattr(lm, owner, None)
             if obj is not None and hasattr(obj, "state"):
                 yield owner, obj
+        controller = getattr(model, "stepController", None)
+        if controller is not None and hasattr(controller, "state"):
+            # the model's step controller: the linear initial-guess predictor's history (C14 round 4)
+            yield "stepController", controller
         if model is self.modelList[0]:
             # one system step for all the models: kept with the first
             yield "systemStep", _SystemStep(self.systemStepController)

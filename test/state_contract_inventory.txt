@@ -138,8 +138,8 @@ SO SplitOperator Sequential_NonUniformFixedStep unmeasured
 SO SplitOperator Sequential_tnList unmeasured
 STEP StepControl FLCBDF_controller follows
 STEP StepControl FLCBDF_controller_sys follows
-STEP StepControl GustafssonFullNewton_dt_controller unmeasured
-STEP StepControl HeuristicNL_dt_controller unmeasured
+STEP StepControl GustafssonFullNewton_dt_controller state
+STEP StepControl HeuristicNL_dt_controller state
 STEP StepControl Min_dt_RKcontroller unmeasured
 STEP StepControl Min_dt_cfl_controller rebuilt
 STEP StepControl Min_dt_controller rebuilt
