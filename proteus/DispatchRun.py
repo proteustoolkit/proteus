@@ -700,6 +700,13 @@ def gauge_objects(doc, owners):
         (sub, variables), = chosen.items()
         common = {"sampleRate": float(gauge.get("sample_rate") or 0.0),
                   "fileName": gauge.get("file") or "%s.csv" % name}
+        window = gauge.get("active_time")
+        if window is not None:
+            # a deck's activeTime=(t0, t1): ymf's `active_time`, two numbers with t0 < t1 (checked on load; a plain
+            # document that skips the load is checked here)
+            if len(window) != 2 or not float(window[0]) < float(window[1]):
+                raise RealizeError("gauge %s: active_time is a window [t0, t1] with t0 < t1, not %r" % (name, window))
+            common["activeTime"] = (float(window[0]), float(window[1]))
         if kind == "point":
             if not gauge.get("points"):
                 raise RealizeError("gauge %s: a point gauge needs points" % name)

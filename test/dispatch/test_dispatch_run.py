@@ -192,23 +192,29 @@ TOLERANCE = {"santos_step": (1e-9, 1e-13), "santos_step_dispersive": (1e-9, 1e-1
 #: the cases whose wave reaches a wall (the dataset of the nodes' coordinates names the wall: the largest x)
 WALL_REACHED = {"conical_island_long": ("nodesSpatial_Domain0",), "conical_island_case_b": ("nodesSpatial_Domain0",)}
 
-#: gauge files by case: (name, the time the deck's gauge starts at). The deck's gauge is active from t = 0.01 (its
-#: `activeTime`), the spec's has no word for a window (ymf's gauge has `sample_rate` and `file`): it writes the t = 0 rows too
-GAUGE_FILES = {"conical_island_case_b": ("island_wave_gauges.csv", 0.01)}
+#: gauge files by case. The deck's gauge is active in (0.01, T) (its `activeTime`), and so is the spec's (ymf's gauge
+#: `active_time`): the two files are compared whole, the rows before t = 0.01 are in neither
+GAUGE_FILES = {"conical_island_case_b": "island_wave_gauges.csv"}
 
 
-def _same_gauge_rows(theirs, ours, start, rtol=1e-9, atol=1e-13):
-    """The gauge file of the spec equals the deck's (to the tolerance the case's arrays do), less the rows before the
-    deck's window opens: the same steps, the same times, the depths at the same points."""
+def _ymf_has_gauge_window():
+    """ymf with a gauge's `active_time` (ymf after 0.3.5)."""
+    import ymf.schema
+    with open(ymf.schema.__file__, encoding="utf-8") as f:
+        return "active_time" in f.read()
+
+
+def _same_gauge_rows(theirs, ours, rtol=1e-9, atol=1e-13):
+    """The gauge file of the spec equals the deck's (to the tolerance the case's arrays do), whole: the same header (the
+    gauges' positions), the same steps and times, the depths at the same points."""
     their_lines, our_lines = theirs.read_text().splitlines(), ours.read_text().splitlines()
     assert len(their_lines) > 100
-    assert their_lines[0] == our_lines[0]                           # the header: the gauges' positions
-    rows = [[float(v) for v in line.split(",")] for line in our_lines[1:]]
-    kept = numpy.array([row for row in rows if row[0] >= start])
-    assert len(kept) < len(rows)                                    # the window dropped the rows before t = 0.01
+    assert their_lines[0] == our_lines[0]
+    assert len(their_lines) == len(our_lines)
+    ours_rows = numpy.array([[float(v) for v in line.split(",")] for line in our_lines[1:]])
     expected = numpy.array([[float(v) for v in line.split(",")] for line in their_lines[1:]])
-    assert kept.shape == expected.shape
-    assert numpy.allclose(kept, expected, rtol=rtol, atol=atol)
+    assert ours_rows[0, 0] >= 0.01                                  # the window opened at t = 0.01: no earlier row
+    assert numpy.allclose(ours_rows, expected, rtol=rtol, atol=atol)
 
 
 #: the prefix of the mesh files a deck's own run writes, for the cases that read it (`*_stored`)
@@ -223,6 +229,8 @@ def _params():
 def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
     if ranks > 1 and MPIEXEC is None:
         pytest.skip("mpiexec not available")
+    if case in GAUGE_FILES and not _ymf_has_gauge_window():
+        pytest.skip("this ymf has no gauge active_time (ymf after 0.3.5)")
     folder, script, flag, options, spec_file, banner, moving = CASES[case]
     deck, spec = tmp_path / "deck", tmp_path / "spec"
     deck.mkdir()
@@ -283,7 +291,7 @@ def test_the_spec_runs_the_deck_bitwise(tmp_path, case, ranks):
         first, last = found["h_t0"][wall], found["h_t6"][wall]
         assert float(numpy.abs(last - first).max()) > 1e-3
     if case in GAUGE_FILES:
-        _same_gauge_rows(deck / GAUGE_FILES[case][0], spec / GAUGE_FILES[case][0], GAUGE_FILES[case][1])
+        _same_gauge_rows(deck / GAUGE_FILES[case], spec / GAUGE_FILES[case])
     if case in TOLERANCE:
         rtol, atol = TOLERANCE[case]
         # (the solver state is a pickled record of the same floats: bytes, which a tolerance cannot compare)
@@ -463,6 +471,16 @@ def test_gauges_are_built_for_the_model_that_solves_their_fields_and_refused_oth
     (gauge,) = built["flow"]
     assert gauge.fileName == "p.csv" and sorted(gauge.fields) == ["u", "v"]
     assert list(gauge.points) == [(1.0, 2.0, 0.0)]            # padded to three coordinates
+    # ymf's `active_time` is the deck's activeTime (a line and a line integral too); none is the whole run
+    assert gauge.activeTime is None
+    (windowed,) = gauge_objects(doc(dict(point, active_time=[0.01, 12])), owners)["flow"]
+    assert windowed.activeTime == (0.01, 12.0)
+    line = {"name": "l", "kind": "line", "fields": ["φ"], "lines": [[[0.0, 0.0], [1.0, 0.0]]], "active_time": [1, 2]}
+    (lined,) = gauge_objects(doc(line), owners)["clsvof"]
+    assert lined.activeTime == (1.0, 2.0)
+    for bad in ([1.0], [2.0, 1.0], [1.0, 1.0], [0, 1, 2]):
+        with pytest.raises(RealizeError, match=r"gauge p: active_time is a window \[t0, t1\] with t0 < t1"):
+            gauge_objects(doc(dict(point, active_time=bad)), owners)
     with pytest.raises(RealizeError, match="boundary_integral kind is not run through dispatch"):
         gauge_objects(doc({"name": "f", "kind": "boundary_integral", "tags": ["a"], "quantities": ["force"]}), owners)
     with pytest.raises(RealizeError, match="no sub-problem solves T"):
