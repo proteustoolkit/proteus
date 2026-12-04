@@ -120,6 +120,65 @@ def test_the_state_of_two_ranks_moves_to_one_and_every_row_is_the_owners():
     numpy.testing.assert_array_equal(moved["owner/a.ebqe"], expected["ebqe"])
 
 
+def _random_bits(rng, *shape):
+    """Finite doubles with random bit patterns (random sign, exponent and mantissa): values that no arithmetic path
+    returns unchanged, so a copy and a recomputation cannot be mistaken for each other."""
+    bits = rng.integers(0, 2 ** 64, size=shape, dtype=numpy.uint64)
+    exponent = rng.integers(1, 2047, size=shape, dtype=numpy.uint64)
+    return ((bits & numpy.uint64(0x800FFFFFFFFFFFFF)) | (exponent << numpy.uint64(52))).view('d')
+
+
+def test_the_mover_copies_bytes_whatever_the_bit_pattern():
+    """A row the mover takes from its owner is the owner's bytes. Random bit patterns (not values that round-trip
+    through some arithmetic) for every kind of array, the ghosts' copies different from the owners' (and random as
+    well), 2 ranks to 1 and 1 to 2: the moved arrays are byte-identical to the owners'."""
+    rng = numpy.random.default_rng(20261204)
+    elem = {e: _random_bits(rng, 2) for e in range(6)}              # q: two values per element
+    face = {(e, k): _random_bits(rng, 1) for e in range(6) for k in range(2)}
+    node = {n: _random_bits(rng, 1)[0] for n in range(7)}
+
+    def fill(lm, elements, nodes_global, stale=()):
+        mesh = lm.mesh
+        q = numpy.array([elem[e] for e in elements])
+        for i, e in enumerate(elements):
+            if e in stale:                  # this rank's copy of an element it does not own: not the owner's bytes
+                q[i] = _random_bits(rng, 2)
+        eb = mesh.exteriorElementBoundariesArray[:mesh.nExteriorElementBoundaries_global]
+        ebqe = numpy.array([face[(elements[mesh.elementBoundaryElementsArray[f, 0]],
+                                  mesh.elementBoundaryLocalElementBoundariesArray[f, 0])] for f in eb])
+        lm.u[0].dof[:] = [node[n] for n in nodes_global]
+        return {"q": q, "ebqe": ebqe, "dofs": lm.u[0].dof.copy(), "step": numpy.array([3.0, 5.0])}
+
+    def move(pieces, new_elements):
+        old, spaces = [], None
+        for elements, owned, cut, stale in pieces:
+            lm, nodes = _piece(elements, owned, cut)
+            spaces, items = _records(lm, fill(lm, elements, nodes, stale))
+            old.append(items)
+        new, nodes = _piece(new_elements, len(new_elements), [])
+        moved = SR.redistribute(new, len(old), lambda r, keys: {k: old[r][k] for k in keys}, spaces, None,
+                                SR.input_elements(new))
+        expected = fill(new, new_elements, nodes)
+        return moved, expected
+
+    # 2 -> 1: elements 2 and 3 are in both pieces (a ghost copy in each), element 2 is owned by rank 0, 3 by rank 1
+    moved, expected = move([([0, 1, 2, 3], 3, [4], (3,)), ([3, 4, 5, 2], 3, [2], (2,))], list(range(6)))
+    for key in ("q", "dofs", "ebqe"):
+        assert moved["owner/a." + key].tobytes() == expected[key].tobytes(), key
+    # 1 -> 2: rank 0 owns 0..2 and holds 3 as a ghost, rank 1 owns 3, 4, 5 and holds 2 (the face the cut makes is not read)
+    whole, nodes = _piece(list(range(6)), 6, [])
+    spaces, items = _records(whole, fill(whole, list(range(6)), nodes))
+    for elements, cut in (([0, 1, 2, 3], [4]), ([3, 4, 5, 2], [2])):
+        new, nodes = _piece(elements, 3, cut)
+        moved = SR.redistribute(new, 1, lambda r, keys: {k: items[k] for k in keys}, spaces, None,
+                                SR.input_elements(new))
+        expected = fill(new, elements, nodes)
+        cut_rows = SR._cut_faces(new)
+        for key in ("q", "dofs"):
+            assert moved["owner/a." + key].tobytes() == expected[key].tobytes(), (elements, key)
+        assert moved["owner/a.ebqe"][~cut_rows].tobytes() == expected["ebqe"][~cut_rows].tobytes()
+
+
 def test_the_state_of_one_rank_moves_to_two_and_a_cut_face_keeps_what_it_was_given():
     lm, nodes = _piece(list(range(6)), 6, [])
     state = _fill(lm, list(range(6)), nodes)
@@ -317,11 +376,36 @@ def _log(path):
         return f.read()
 
 
+def _excess_over_predictor_rounding(olds, key, space, rows, diff):
+    """The largest amount by which ``diff`` (new ynprime against the old owner's) exceeds 16 eps sum_i |gamma_i phi_i|
+    over the rows (0.0 when none does): the rounding error of FLCBDF's predictor sum, from the old integrator's
+    own gamma, k and phi history (``flcbdf_<k>_s``: k at 18, gamma_0..5 at 76..81; phi_i is vector i)."""
+    name = key.split("||")[0]
+    prefix = name[:-len("_v8")]
+    scalars = olds[0][prefix + "_s||S"]
+    k = int(scalars[18])
+    gamma = scalars[76:82]
+    scale = numpy.zeros(diff.shape)
+    for i in range(1, k + 1):
+        phi = numpy.array([olds[r][prefix + "_v%d||%s" % (i, space)][j] for r, j in rows]).astype(float)
+        scale += numpy.abs(gamma[i] * phi)
+    return float(max((diff - 16 * numpy.finfo(float).eps * scale).max(), 0.0))
+
+
 def _compare_dumps(directory, model):
     """Every array the new ranks put back, against the old ranks' (the owner's row of each element, through the
     element keys): ``(number of arrays compared, {name: largest difference})`` for the arrays that are not
     bitwise equal. Faces the partition cut are not compared. ``detail`` names, for the worst row of each such array,
-    the new rank and row, the old owner's row, every other old copy (ghosts) of that element, and the values."""
+    the new rank and row, the old owner's row, every other old copy (ghosts) of that element, and the values.
+
+    One array is not compared bitwise: an FLCBDF integrator's ``ynprime`` (``flcbdf_*_v8``), which is not carried but
+    derived. The mover and ``set_state`` copy it exactly (the hot start's first ``set_dt``, ``_SystemStep.set_state``,
+    then overwrites it): ``FLCBDF_lite::setDT`` runs ``step()`` and so ``predictor()``, which rebuilds ``ynprime`` =
+    sum over i = 1..k of gamma_i * phi_i with BLAS ``axpy``, as the uninterrupted run does at the start of every
+    step. On another partition the vectors have another length and layout, and an AVX2 ``axpy`` (OpenBLAS Haswell
+    and Zen kernels, the GitHub runners' CPUs; ``OPENBLAS_CORETYPE=Haswell`` reproduces it anywhere) rounds an
+    element with an FMA in its vector body and without one in its scalar tail: the last row of a rank differed
+    by 1 ulp (3.5e-18 at 2e-2). It is compared to the rounding error of that sum, 16 eps * sum |gamma_i phi_i|."""
     olds = [numpy.load(f) for f in sorted(glob.glob(os.path.join(directory, "old_%s_r*.npz" % model)))]
     where, face = {}, {}
     for r, old in enumerate(olds):
@@ -359,6 +443,8 @@ def _compare_dumps(directory, model):
             else:
                 diff = numpy.abs(old_rows(rows).astype(float) - b.astype(float)) if b.size else numpy.zeros(1)
                 d = diff.max()
+                if d != 0 and key.split("/a.")[-1].endswith("_v8||%s" % space) and "flcbdf" in key:
+                    d = _excess_over_predictor_rounding(olds, key, space, rows, diff)
                 if d != 0 and float(d) > bad.get(key, 0.0):
                     row = int(numpy.unravel_index(diff.argmax(), diff.shape)[0])
                     k = int(new["elements"][row])
