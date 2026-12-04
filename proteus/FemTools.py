@@ -10387,8 +10387,22 @@ class EdgeDOFMap(DOFMap):
             if self.orient or pointDefect > 1.0e-9*scale:
                 raise RuntimeError("EdgeDOFMap: elements disagree on the midpoint or the tangent of a shared edge by %g" % (self.conformityDefect,))
         #an edge couples to the edges of the elements around it
-        self.max_dof_neighbors = 3*globalMesh.max_nNodeNeighbors_node
+        if isinstance(self.localFunctionSpace.referenceElement,ReferenceCube):
+            self.max_dof_neighbors = self._cubeMaxNeighbors(globalMesh)
+        else:
+            self.max_dof_neighbors = 3*globalMesh.max_nNodeNeighbors_node
         assert self.nDOF == 0 or self.l2g.max() < self.nDOF
+
+    def _cubeMaxNeighbors(self,globalMesh):
+        """The most dofs sharing an element with one dof (itself included), the number of nonzeros per row of the
+        edge-edge coupling on quadrilaterals / hexahedra, where no node-neighbour count bounds it."""
+        import scipy.sparse as sparse
+        nE,dim = self.l2g.shape
+        if nE == 0:
+            return 0
+        A = sparse.csr_matrix((numpy.ones(nE*dim),(numpy.repeat(numpy.arange(nE),dim),self.l2g.ravel())),shape=(nE,self.nDOF))
+        C = (A.T @ A).tocsr()
+        return int(numpy.diff(C.indptr).max())
 
 class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
     """
@@ -10491,6 +10505,123 @@ class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
         dof,defect,known = self._gatherDOFs(local,elements)
         return (dof,defect,known) if returnDefect else dof
 
+# ----------------------------------------------------------------------------------------------
+# N0 on quadrilaterals and hexahedra (C8 round 10)
+# ----------------------------------------------------------------------------------------------
+class HcurlOnCube(LocalFunctionSpace):
+    """
+    The lowest-order Nedelec space of quadrilaterals and hexahedra on the reference cell [-1,1]^nd:
+    ``Q_{0,1} x Q_{1,0}`` in 2D, ``Q_{0,1,1} x Q_{1,0,1} x Q_{1,1,0}`` in 3D, one vector-valued function per edge
+    (:class:`proteus.HcurlSpaces.HcurlCubeSpace`). ``tabulate(points)`` returns the values (nQ,dim,nd) with the
+    curls (not constant in 3D) in ``.grads`` (nQ,dim,1) in 2D and (nQ,dim,3) in 3D.
+    """
+    def __init__(self,nd=3,family='n0'):
+        from . import HcurlSpaces
+        self.referenceElement = ReferenceCube(nd)
+        self.space = HcurlSpaces.HcurlCubeSpace(nd,family)
+        LocalFunctionSpace.__init__(self,self.space.dim,self.referenceElement)
+        self.family = family
+        self.order = self.space.order
+        self.vectorValued = True
+        self.basis = [(lambda xi,i=i: self.tabulate([xi]).values[0,i].copy()) for i in self.range_dim]
+        self.basisCurl = [(lambda xi,i=i: self.tabulate([xi]).grads[0,i].copy()) for i in self.range_dim]
+        self.basisHessians = []
+    def tabulate(self,points):
+        nd = self.referenceElement.dim
+        return self.space.tabulate(numpy.asarray(points,dtype='d').reshape(len(points),-1)[:,:nd])
+
+class Hcurl_MultilinearOnCube(Hcurl_AffineOnSimplex):
+    """
+    The lowest-order Nedelec space of the first kind on a quadrilateral or hexahedral mesh of any shape (multilinear
+    maps x(xi); parallelograms and parallelepipeds, rectangular grids, are the affine special case; an element whose
+    Jacobian determinant is not of one sign at its corners is refused). The tangential component is continuous across
+    edges and faces, the normal component is not.
+
+    The unknowns are scalars, one per mesh edge (:class:`EdgeDOFMap`, the same global tangent rule as the simplex
+    space: from the smaller to the larger global vertex number): the circulation along the (straight) edge. The basis
+    is the covariant Piola image ``J(xi)^{-T} phihat(xi)`` of the reference functions with the Jacobian at the
+    point, so the circulation along every edge is the dof whatever the element. The curl is
+    ``J(xi) curlhat(xi) / det J(xi)`` (3D), ``curlhat / det J(xi)`` (2D) with the SIGNED determinant: exact for the
+    multilinear map (the covariant map commutes with the curl), but not constant on an element, and on a
+    quadrilateral that is not a parallelogram the curl space is ``{c / det J}``, not the constants (the rotation by 90 degrees
+    of the RT0 of round 8, with the same limits). The gradient of an isoparametric Q1 function is in the space whatever the
+    element (:meth:`gradientDOFs`).
+
+    Same interface as :class:`Hcurl_AffineOnSimplex` except that the basis, the curls and the curl of a field
+    are functions of reference points (``getBasisCurls(xi)``, ``curl(dof,xi)``); ``elementJacobians`` is not
+    defined (use :meth:`mapAt`). ``family`` is ``'n0'``. Not used by any model; the archive does not write it.
+    """
+    def __new__(cls,mesh=None,nd=3,family='n0'):
+        return super(Hcurl_AffineOnSimplex,cls).__new__(cls)
+    def __init__(self,mesh,nd=3,family='n0'):
+        self.family = family
+        localFunctionSpace = HcurlOnCube(nd,family)
+        self.order = localFunctionSpace.order
+        ParametricFiniteElementSpace.__init__(self,
+                                              ReferenceFiniteElement(localFunctionSpace,
+                                                                     HcurlInterpolationConditions(localFunctionSpace)),
+                                              AffineMaps(mesh,
+                                                         localFunctionSpace.referenceElement,
+                                                         LinearOnCubeWithNodalBasis(nd)),
+                                              EdgeDOFMap(mesh,localFunctionSpace,nd))
+        from . import CubeSpaces,HdivSpaces
+        if mesh.nElements_global > 0:
+            corners = 2.0*numpy.array(CubeSpaces.CORNERS[nd],dtype='d')-1.0
+            det = numpy.linalg.det(HdivSpaces.cube_map(self._vertexCoordinates(),corners)[1])
+            if not ((det > 0).all(axis=1) | (det < 0).all(axis=1)).all():
+                raise ValueError("H(curl) on cubes: an element has a Jacobian determinant of both signs (inverted or non-convex)")
+    def elementJacobians(self):
+        raise ValueError("the Jacobian of a general quadrilateral / hexahedron varies over the element: use mapAt(xi)")
+    def _vertexCoordinates(self):
+        return numpy.asarray(self.mesh.nodeArray)[numpy.asarray(self.mesh.elementNodesArray)]
+    def mapAt(self,xiArray):
+        """x (nE,nQ,3) and J (nE,nQ,nd,nd) of the element maps at the reference points xiArray (nQ,>=nd) of [-1,1]^nd."""
+        from . import HdivSpaces
+        nd = self.nSpace_global
+        return HdivSpaces.cube_map(self._vertexCoordinates(),numpy.asarray(xiArray,dtype='d').reshape(len(xiArray),-1)[:,:nd])
+    def getVectorBasisValues(self,xiArray):
+        """Physical basis values (nE,nQ,dim,nd) at reference points xiArray (nQ,>=nd): J(xi)^{-T} phihat(xi) (covariant
+        Piola map, no determinant) times the sign of the edge."""
+        lfs = self.referenceFiniteElement.localFunctionSpace
+        _,J = self.mapAt(xiArray)
+        values = lfs.space.piola(J,lfs.tabulate(xiArray).values)
+        return values*self.dofMap.sign[:,None,:,None]
+    def getBasisCurls(self,xiArray):
+        """Curl of every basis function at reference points xiArray: (nE,nQ,dim) in 2D, (nE,nQ,dim,3) in 3D."""
+        lfs = self.referenceFiniteElement.localFunctionSpace
+        _,J = self.mapAt(xiArray)
+        c = lfs.space.physical_curl(J,lfs.tabulate(xiArray).grads)
+        sign = self.dofMap.sign[:,None,:]
+        if self.nSpace_global == 2:
+            return sign*c[...,0]
+        return sign[...,None]*c
+    def curl(self,dof,xiArray):
+        """The curl (nE,nQ) in 2D, (nE,nQ,3) in 3D of the field with dofs ``dof`` at reference points xiArray."""
+        coef = numpy.asarray(dof)[self.dofMap.l2g]
+        c = self.getBasisCurls(xiArray)
+        return numpy.einsum('eqi,ei->eq',c,coef) if self.nSpace_global == 2 else numpy.einsum('eqik,ei->eqk',c,coef)
+    def gradientDOFs(self,u):
+        """The dofs of grad u for an isoparametric Q1 function with vertex values ``u`` (indexed by the mesh's node
+        numbers): the end differences along the edges, as for the simplex space. In the space whatever the element."""
+        return Hcurl_AffineOnSimplex.gradientDOFs(self,u)
+    def interpolate(self,f,elements=None,returnDefect=False):
+        """
+        The dofs of the interpolant of the vector field f(x): the circulation along every (straight) edge by a 5-point
+        Gauss rule; ``f`` is called with the edge points (nE,dim,nq,3) of every element and returns (nE,dim,nq,>=nd).
+        Exact on the space on any element; ``curl(I f)`` has the circulations of f around every face of the cell as its
+        face integrals (the interpolant commutes with the curl on the cell boundaries).
+        """
+        dm = self.dofMap
+        space = self.referenceFiniteElement.localFunctionSpace.space
+        nd = self.nSpace_global
+        P = self._vertexCoordinates()
+        s,w = space.edge_rule()
+        pts = numpy.stack([P[:,a,:][:,None,:] + s[None,:,None]*(P[:,b,:]-P[:,a,:])[:,None,:] for a,b in space.edges],axis=1)
+        fv = numpy.asarray(f(pts),dtype='d')[...,:nd]                         #(nE,dim,nq,nd)
+        local = dm.sign*numpy.einsum('q,ekq->ek',w,numpy.einsum('ekqd,ekd->ekq',fv,dm.elementTangents[:,:,:nd]))
+        dof,defect,known = self._gatherDOFs(local,elements)
+        return (dof,defect,known) if returnDefect else dof
+
 #-- the space interface table (C0 round 12): see ParametricFiniteElementSpace ---------------------------------
 def _declareSpaceInterface():
     """(continuity, family, order) of every space class; order None where the instance sets it."""
@@ -10517,10 +10648,11 @@ def _declareSpaceInterface():
         Hdiv_AffineOnCube: ('Hdiv','rt0',0),
         Hdiv_MultilinearOnCube: ('Hdiv','rt0',0),
         Hcurl_AffineOnSimplex: ('Hcurl','n0',0),
+        Hcurl_MultilinearOnCube: ('Hcurl','n0',0),
     }
     cubes = (C0_LinearOnCubeWithNodalBasis,C0_AffineLinearOnCubeWithNodalBasis,C0_LagrangeOnCubeWithNodalBasis,
              C0_AffineLagrangeOnCubeWithNodalBasis,C0_BernsteinOnCube,C0_AffineBernsteinOnCube,C0_AffinePolynomialOnCube,
-             Hdiv_AffineOnCube,Hdiv_MultilinearOnCube)
+             Hdiv_AffineOnCube,Hdiv_MultilinearOnCube,Hcurl_MultilinearOnCube)
     for cls in cubes:
         cls.cell = 'cube'
     for cls,(continuity,family,order) in table.items():
