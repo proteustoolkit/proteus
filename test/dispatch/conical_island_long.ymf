@@ -1,0 +1,24 @@
+# conical_island.ymf (case C) for twelve seconds on refinement 3 (40 x 40 cells): the wave crosses the island and reaches the
+# wall x = 25 (c = 1.9 m/s from xs = 7.56 m), and the scattered wave the walls y = 0, 30, so the discharge's states on all four
+# sides are exercised, not only read.
+extends: conical_island.ymf
+
+model:
+  name: "Solitary wave on a conical island, 25 m × 30 m (conical_island case C, sw_model 1), structured 40 × 40, twelve seconds"
+  strong_form:
+    domain: "Ω = [0, 25] × [0, 30],  t ∈ (0, 12]"
+
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: relaxed_convex_limited
+      mesh: {cells: {x: 40, y: 40}}
+      step_control: {type: min_cfl, cfl: 0.25}
+      discretization: {outputs: 5}
+      subproblems:
+        - name: gn
+          dispersion:
+            auxiliaries:
+              - {name: hη, role: relaxed_depth, units: m2}
+              - {name: hw, role: relaxed_divergence, units: m2/s, initial: "2 h² c d0 A r tanh(r (x − xs))/(H² cosh(r (x − xs))²)"}
+              - {name: hβ, role: relaxed_bed_flux, units: m2/s}

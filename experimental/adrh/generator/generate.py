@@ -655,10 +655,49 @@ def _specialization_vms(spec):
                                                                 tr(ent["a"][k], "diffusion of %s in %s" % (c, pot), names)))
     if problems:
         raise GeneratorError("%s cannot be generated:\n  - %s" % (where, "\n  - ".join(problems)))
-    return dict(kernel=kernel, dim=dim, flavor="vms", nc=nc, pressure=p, velocities=velocities, lines=lines, layout=layout,
+    faces = _vms_faces(spec, adr, comps, eqs, p, velocities, inertia_form, where)
+    return dict(kernel=kernel, dim=dim, flavor="vms", nc=nc, pressure=p, velocities=velocities, lines=lines, layout=layout, faces=faces,
                 inertia=_INERTIA[inertia_form], inertia_form=inertia_form, lagged=bool(stab.get("lagged")),
                 sc_factor=float(sc["factor"]), sc_lagged=bool(sc.get("lagged", True)),
                 uses_x=any("X[" in l for l in lines), comps=comps)
+
+
+def _vms_faces(spec, adr, comps, eqs, pressure, velocities, inertia_form, where):
+    """What the exterior-face template (vms_faces.h) reads of the spec: the adjoint sign of the weak Dirichlet condition from `form`
+    (symmetric +1, nonsymmetric -1, incomplete 0; unstated = symmetric, proteus's default), its `penalty` if stated, the stored entries of
+    the diffusion tensors (the penalty's coefficient is the largest stored entry of a block). A spec the template cannot take
+    (the faces are one word of the functor, not a refusal of its elements) gives `available: False` and the reasons."""
+    dim = spec["dim"]
+    why, sigma, penalty = [], None, None
+    if inertia_form != "nonconservative_inertia":
+        why.append("the conservative inertia form (its inflow flux is another model-specific term)")
+    forms = {bc.get("form", "symmetric") for bc in spec.get("boundary_conditions") or [] if bc.get("kind") == "weak"}
+    pens = {float(bc["penalty"]) for bc in spec.get("boundary_conditions") or [] if bc.get("kind") == "weak" and bc.get("penalty") is not None}
+    if len(forms) > 1:
+        why.append("weak conditions of different forms (%s): the template has one adjoint sign" % ", ".join(sorted(forms)))
+    weak = [bc for bc in spec.get("boundary_conditions") or [] if bc.get("kind") == "weak"]
+    if len(pens) > 1 or (pens and any(bc.get("penalty") is None for bc in weak)):
+        why.append("weak conditions with different penalties (%s; a condition without one takes the driver's)"
+                   % ", ".join(str(x) for x in sorted(pens)))
+    sigma = {"symmetric": 1.0, "nonsymmetric": -1.0, "incomplete": 0.0}.get(next(iter(forms)) if len(forms) == 1 else "symmetric")
+    if sigma is None:
+        why.append("form %s" % next(iter(forms)))
+    penalty = next(iter(pens)) if len(pens) == 1 else -1.0
+    stored = {}
+    for ci, c in enumerate(comps):
+        for pot, ent in (eqs[c].get("diffusion") or {}).items():
+            di = comps.index(pot)
+            if ci == pressure or di == pressure:
+                why.append("a diffusion term of %s by %s (the template's blocks are among the velocities)" % (c, pot))
+            for i in range(dim):
+                for k in range(ent["rowptr"][i], ent["rowptr"][i + 1]):
+                    stored[(ci, di, i, ent["colind"][k])] = True
+    nc = len(comps)
+    def brace(items):
+        return "{%s}" % ", ".join(items)
+    table = brace(brace(brace(brace("true" if (c, d, i, j) in stored else "false" for j in range(dim)) for i in range(dim))
+                        for d in range(nc)) for c in range(nc))
+    return dict(available=not why, why=why, sigma=sigma if sigma is not None else 1.0, penalty=penalty, table=table)
 
 
 def _emit_vms(s):
@@ -666,13 +705,17 @@ def _emit_vms(s):
     return ["  template <>", "  struct %sCoefficients<%d>" % (kernel, dim), "  {",
             "    static constexpr bool available = true;",
             "    // unknowns (the functor's order): %s; per-point reads fld[]: %s" % (", ".join(s["comps"]), ", ".join(s["layout"]) or "none"),
-            "    // the boundary faces are not generated: the engine's navierStokesExteriorFace (rans2p.h) takes them",
             "    static constexpr int nc = %d, nSpace = %d, nFields = %d, pressure = %d;" % (nc, dim, len(s["layout"]), s["pressure"]),
             "    static constexpr int vel[%d] = {%s};" % (dim, ", ".join(str(v) for v in s["velocities"])),
             "    // the spec's inertia form (from_weak_form: %s) and ASGS words (lagged subgrid error, shock-capturing factor and lag)" % (s["inertia_form"] or "unstated: as written"),
             "    static constexpr Inertia inertia = Inertia::%s;" % s["inertia"],
             "    static constexpr bool subgridLagged = %s, scLagged = %s;" % (str(s["lagged"]).lower(), str(s["sc_lagged"]).lower()),
             "    static constexpr double scFactor = %r;" % s["sc_factor"],
+            "    // the exterior faces (vms_faces.h), from the spec's boundary words: %s" % ("generated" if s["faces"]["available"] else "not generated: " + "; ".join(s["faces"]["why"])),
+            "    static constexpr bool facesAvailable = %s;" % str(s["faces"]["available"]).lower(),
+            "    static constexpr double adjointSigma = %r, penalty = %r;   // form: symmetric = 1, nonsymmetric = -1, incomplete = 0; penalty < 0: not stated (the driver's C_b)" % (s["faces"]["sigma"], s["faces"]["penalty"]),
+            "    static constexpr bool aTable[%d][%d][%d][%d] = %s;   // the stored entries of the diffusion tensors a[c][d][I][J]" % (nc, nc, dim, dim, s["faces"]["table"]),
+            "    ADRH_FN static constexpr bool aStored(int c, int d, int I, int J) { return aTable[c][d][I][J]; }",
             "    template <class S>",
             "    ADRH_FN ADRH_FORCE_INLINE void evaluate(const double *fld, const double *X, const S *U, FlowTerms<S, %d, %d> &T) const" % (nc, dim),
             "    {", "      (void)fld; (void)X; (void)U;"] + ["      " + l for l in s["lines"]] + ["    }", "  };", ""]

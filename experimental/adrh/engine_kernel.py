@@ -1,7 +1,8 @@
 """RANS2P's residual and Jacobian calls (the 2D kernel's `calculateResidual(args)` / `calculateJacobian(args)`) answered by the engine:
 the generated flow functor in vms.h for the element integrals (vms_test.vms: spec's inertia form, proteus's viscosity law) and the
-engine's exterior faces (rans2p.h, hand-written) for the boundary terms, from the arguments proteus hands the kernel (recorded by
-engine_run.py's ArgumentsDict). Used by engine_run.py; make(vt, rt, kernel) returns (residual, jacobian), each taking the recorded
+exterior faces of the same functor (vms_faces.h: generated from the spec's boundary declaration; ENGINE_FACES=hand takes rans2p.h's
+hand-written ones instead) for the boundary terms, from the arguments proteus hands the kernel (recorded by engine_run.py's
+ArgumentsDict). Used by engine_run.py; make(vt, rt, kernel) returns (residual, jacobian), each taking the recorded
 arguments of one call and doing what the C++ kernel does to its output arrays:
 
   residual:  globalResidual (+=; proteus zeroes it), elementResidual_p_save, q_velocity, q_numDiff_u/v/w, q_cfl, q_rho, ebqe_velocity,
@@ -11,6 +12,8 @@ What it does not write: numerical_viscosity (only for use_numerical_viscosity), 
 and wetted-area histories of the deck), the analytic-error norms. The volume fraction is bounded to [0, 1] before the functor sees
 it (proteus's kernel does; the spec's density is linear in chi, so the bound is the driver's: an ask for the spec).
 """
+import os
+
 import numpy as np
 
 COMPS = ('p', 'u', 'v')
@@ -71,10 +74,16 @@ def make(vt, rt, kernel):
         sel = np.where(d['boundaryFlags'][ebN_all] >= 1)[0]
         return ebN_all[sel], sel
 
+    hand_faces = os.environ.get('ENGINE_FACES', 'generated') == 'hand'
+
     def faces(d, dofs):
+        ebN, sel = face_set(d)
+        if not hand_faces:
+            assert float(d['useMetrics']) == 1.0 and float(d['eb_adjoint_sigma']) == 1.0, 'the spec states tau metric, form symmetric'
+            eN, Rf, Jf, flux, vel = vt.faces(d, kernel, ebN=ebN, dofs=dofs, ff=vt.face_fields(d, sel))
+            return eN, ebN, sel, Rf, Jf, flux, vel
         l2g, nodes = d['mesh_l2g'], d['mesh_dof']
         nS = l2g.shape[1] - 1
-        ebN, sel = face_set(d)
         eN = d['elementBoundaryElementsArray'][ebN, 0]
         k = np.ascontiguousarray(d['elementBoundaryLocalElementBoundariesArray'][ebN, 0], dtype=np.int32)
         ue = np.stack([x[l2g[eN]] for x in dofs], axis=1)

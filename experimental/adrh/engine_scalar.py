@@ -1,0 +1,155 @@
+"""VOF's and NCLS's residual and Jacobian calls (the 2D kernels' `calculateResidualElementBased` / `calculateResidual` and
+`calculateJacobian`) answered by their generated functors (generator/generate.py from the spec's `vof` and `ncls` sub-problems; the
+SUPG element template and the face kernel the functor selects), from the arguments proteus hands the kernel (recorded by
+engine_run.py's ArgumentsDict). make(adrh, name) returns (residual, jacobian) for the sub-problem `name` ('vof' | 'ncls'), each taking
+the recorded arguments of one call and doing what the C++ kernel does to its output arrays:
+
+  vof   residual:  globalResidual (+=; proteus zeroes it), q_u, q_m, q_numDiff_u, cfl, ebqe_u (the upwinded trace), ebqe_flux, the isActive*
+                   flags (1: no solid), q_dV and q_dV_last's sentinel.
+  ncls  residual:  globalResidual, q_u, q_m, q_n (grad u at the points), q_dH (the velocity), q_numDiff_u, cfl, ebqe_u, ebqe_grad_u (the
+                   normalized trace gradient), interface_locator, q_dV and q_dV_last's sentinel.
+  jacobian:        globalJacobian (+=, in proteus's CSR through csrRowIndeces_u_u / csrColumnOffsets_u_u and the eb map).
+What the spec states is checked against what the deck set on the kernel (shock capturing, lag, no porosity), as rans2p's configuration
+is: the engine does not guess. Not written: the entropy-viscosity / edge-based paths (STABILIZATION_TYPE 0 only), the moving mesh.
+"""
+import numpy as np
+
+
+def make(adrh, name):
+    seen = {}
+    ncls = name == 'ncls'
+
+    def functor(d):
+        """The generated functor whose stated shock-capturing lag is the deck's: proteus evaluates the viscosity at the current iterate
+        until its lag switches on (the first calls of a run), so there is a variant of the sub-problem for each (make_inputs.py:
+        `shock_capturing: {lagged: false}`). None if the spec has no such variant."""
+        nS = d['mesh_l2g'].shape[1] - 1
+        for fname in (name, name + '_unlagged'):
+            try:
+                if adrh.functor_info(fname, nS)['scLagged'] == bool(d['lag_shockCapturing']):
+                    return fname
+            except (ValueError, KeyError, RuntimeError):
+                pass
+        return None
+
+    def supported(d):
+        """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
+        if functor(d) is None:
+            return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
+        return True, ''
+
+    def check_configuration(d):
+        nS = d['mesh_l2g'].shape[1] - 1
+        info = adrh.functor_info(functor(d), nS)
+        assert float(d['useMetrics']) == 1.0 and float(d['MOVING_DOMAIN']) == 0.0 and int(d['STABILIZATION_TYPE']) == 0
+        assert float(d['sc_drop_time']) == 0.0, 'the template has no sc_drop_time (FLCBDF)'
+        assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all()
+        # the spec's words are the stabilization of the functor: the deck must say the same
+        stated = {'shockCapturingDiffusion': info['scFactor'], 'sc_alpha': info['scBeta'], 'sc_uref': info['scReference']}
+        for k, v in stated.items():
+            assert float(d[k]) == v, '%s: the deck sets %r, the spec states %r' % (k, d[k], v)
+        assert info['nFields'] == nS, 'the functor reads the velocity only (no porosity in the spec)'
+        if ncls:
+            assert int(d['PURE_BDF']) == 0
+        else:
+            assert (d['phi_solid'] > 0).all() and (d['ebqe_phi_s'] > 0).all() and int(d['useExact']) == 0
+            assert np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0)
+
+    def point_volumes(d):
+        l2g, X = d['mesh_l2g'], d['mesh_dof']
+        x0, x1, x2 = X[l2g[:, 0]], X[l2g[:, 1]], X[l2g[:, 2]]
+        det = (x1[:, 0] - x0[:, 0]) * (x2[:, 1] - x0[:, 1]) - (x2[:, 0] - x0[:, 0]) * (x1[:, 1] - x0[:, 1])
+        return np.abs(det)[:, None] * np.asarray(d['dV_ref'])[None, :]
+
+    def start(d):
+        key = functor(d)
+        if key not in seen:
+            check_configuration(d)
+            seen[key] = True
+        # the kernel's own initialization of the volume history (a sentinel until the first call), then q_dV
+        dV = point_volumes(d)
+        last = d['q_dV_last']
+        old = last <= -100
+        last[old] = dV.reshape(last.shape)[old]
+        d['q_dV'][:] = dV.reshape(d['q_dV'].shape)
+
+    def elements(d):
+        l2g = d['mesh_l2g']
+        nS = l2g.shape[1] - 1
+        qp = np.ascontiguousarray(d['u_trial_ref'][:, 1:])          # P1: the basis values at a point are its barycentric coordinates
+        fields = np.ascontiguousarray(d['velocity'][..., :nS])
+        xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
+        # static mesh: proteus's history term is beta * dV_last / dV with dV_last the same dV
+        out = adrh.generated_supg(functor(d), nS, xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'],
+                                  d['elementDiameter'], float(d['alphaBDF']), False)
+        return out, ue
+
+    def faces(d):
+        l2g = d['mesh_l2g']
+        nS = l2g.shape[1] - 1
+        nExt = int(d['nExteriorElementBoundaries_global'])
+        ebN = d['exteriorElementBoundariesArray'][:nExt]
+        eN = d['elementBoundaryElementsArray'][ebN, 0]
+        k = np.ascontiguousarray(d['elementBoundaryLocalElementBoundariesArray'][ebN, 0], dtype=np.int32)
+        xi = np.ascontiguousarray(d['u_trial_trace_ref'][:, :, 1:])
+        v = np.ascontiguousarray(d['ebqe_velocity_ext'][..., :nS])
+        isD, g = d['isDOFBoundary_u'], d['ebqe_bc_u_ext']
+        isF = d['isFluxBoundary_u'] if not ncls else np.zeros_like(isD)
+        gF = d['ebqe_bc_flux_u_ext'] if not ncls else np.zeros_like(g)
+        rd = d['ebqe_rd_u_ext'] if ncls else np.zeros_like(g)
+        xnf, uef = d['mesh_dof'][l2g[eN]], d['u_dof'][l2g[eN]]
+        return (eN, ebN) + tuple(adrh.generated_faces(functor(d), nS, xnf, uef, k, xi, d['dS_ref'], v, isD, g, isF, gF, rd))
+
+    def grad_p1(d):
+        """grad u per element (P1), the value proteus stores at every point of the element in q_n (ncls_test.grad_p1)."""
+        l2g = d['mesh_l2g']
+        nS = l2g.shape[1] - 1
+        X = d['mesh_dof'][l2g][..., :nS]
+        Jm = (X[:, 1:, :] - X[:, :1, :]).transpose(0, 2, 1)
+        du = d['u_dof'][l2g][:, 1:] - d['u_dof'][l2g][:, :1]
+        return np.linalg.solve(Jm.transpose(0, 2, 1), du[..., None])[..., 0]
+
+    def residual(d):
+        start(d)
+        l2g = d['mesh_l2g']
+        nS = l2g.shape[1] - 1
+        out, ue = elements(d)
+        R, J, numDiff, cfl = out[:4]
+        r = d['globalResidual']
+        np.add.at(r, d['r_l2g'].ravel(), R.ravel())
+        eN, ebN, Rf, Jf, a, b = faces(d)
+        np.add.at(r, d['r_l2g'][eN].ravel(), Rf.ravel())
+        uq = ue @ np.asarray(d['u_trial_ref']).T                       # u at the points (nE, nQ)
+        d['q_u'][:] = uq.reshape(d['q_u'].shape)
+        d['q_m'][:] = uq.reshape(d['q_m'].shape)
+        d['q_numDiff_u'][:] = numDiff.reshape(d['q_numDiff_u'].shape)
+        d['cfl'][:] = cfl.reshape(d['cfl'].shape)
+        if ncls:
+            d['q_n'][..., :nS] = grad_p1(d)[:, None, :]
+            d['q_dH'][..., :nS] = d['velocity'][..., :nS]
+            cut = out[4]
+            d['interface_locator'][l2g[cut.astype(bool)].ravel()] = 1.0
+            d['ebqe_u'][:len(ebN)] = a.reshape(d['ebqe_u'][:len(ebN)].shape)
+            d['ebqe_grad_u'][:len(ebN), :, :nS] = b
+        else:
+            d['ebqe_flux'][:len(ebN)] = a.reshape(d['ebqe_flux'][:len(ebN)].shape)
+            d['ebqe_u'][:len(ebN)] = b.reshape(d['ebqe_u'][:len(ebN)].shape)
+            for key in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
+                d[key][:] = 1
+
+    def jacobian(d):
+        start(d)
+        l2g = d['mesh_l2g']
+        nE, nD = l2g.shape
+        J = elements(d)[0][1]
+        G = d['globalJacobian']
+        rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)
+        cols = np.asarray(d['csrColumnOffsets_u_u']).reshape(nE, nD, nD)
+        np.add.at(G, (rows[:, :, None] + cols).ravel(), J.ravel())
+        eN, ebN, Rf, Jf, a, b = faces(d)
+        rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)[eN]
+        cols = np.asarray(d['csrColumnOffsets_eb_u_u']).reshape(-1, 4, nD, nD)[ebN, 0]
+        np.add.at(G, (rows[:, :, None] + cols).ravel(), Jf.ravel())
+
+    residual.supported = jacobian.supported = supported
+    return residual, jacobian

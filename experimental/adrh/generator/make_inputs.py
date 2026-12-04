@@ -72,6 +72,18 @@ CONSTRUCTED = {"transport": "∂φ/∂t + ∇·(κ v φ) = 0"}
 SLOTS = {"reacdiff": "∂φ/∂t + ∇·(v φ) − ∇·(κ ∇φ) + κ φ = 0"}
 
 
+def shock_unlagged(doc, subproblem):
+    """The spec's sub-problem with the shock-capturing viscosity not lagged (`shock_capturing: {lagged: false}`): proteus evaluates it
+    at the current iterate until each model's lag switches on (the first calls of a run), so a run's every call has a functor."""
+    doc = copy.deepcopy(doc)
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    sub = next(s for s in entry["subproblems"] if s["name"] == subproblem)
+    stab = dict(sub.get("stabilization") or entry.get("stabilization"))
+    stab["shock_capturing"] = dict(stab["shock_capturing"], lagged=False)
+    sub["stabilization"] = stab
+    return doc
+
+
 def without_shock_capturing(doc, subproblem):
     """The spec's sub-problem with `shock_capturing: none` (nu = 0), so that the Jacobian of a nonlinear Hamiltonian can be checked
     against finite differences of the residual: the viscosity is not differentiated by the template (it is lagged, or proteus's)."""
@@ -97,13 +109,22 @@ WEAK_FORMS = [
      "bilinear": "free text until weak forms are parsed", "linear": "free text"}]
 
 
-def flow_variant(doc, inertia=None, proteus_viscosity=False, subgrid_lagged=None, shock_lagged=None):
+def flow_variant(doc, inertia=None, proteus_viscosity=False, subgrid_lagged=None, shock_lagged=None, weak_form=None, penalty=None):
     """The dam break's flow sub-problem as written (conservative inertia, mu = rho_w nu_w (1-chi) + rho_a nu_a chi), or with what
     proteus's RANS2P does and the spec as written does not state: the inertia form by `from_weak_form`, the viscosity mixing
     mu = rho nu with nu = nu_w (1-chi) + nu_a chi (proteus mixes the kinematic viscosity and multiplies by the mixed density), and
     the lags (proteus aliases the subgrid velocity and the shock-capturing viscosity to the current iterate until each switches to
-    lagging, independently: the four combinations are four variants)."""
+    lagging, independently: the four combinations are four variants). `weak_form` and `penalty` restate the weak Dirichlet conditions'
+    `form` (symmetric | nonsymmetric | incomplete) and `penalty`, which the generated faces read."""
     doc = copy.deepcopy(doc)
+    if weak_form or penalty:
+        for conditions in doc["model"]["strong_form"]["condition_sets"].values():
+            for bc in conditions:
+                if bc.get("imposed") == "weak":
+                    if weak_form:
+                        bc["form"] = weak_form
+                    if penalty:
+                        bc["penalty"] = penalty
     if inertia:
         doc["model"]["weak_forms"] = copy.deepcopy(WEAK_FORMS)
         next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)["from_weak_form"] = inertia
@@ -127,12 +148,17 @@ FLOWS = {"flow_nc": ("FlowNC", dict(inertia="nonconservative_inertia")),
          "flow_proteus": ("FlowProteus", dict(inertia="nonconservative_inertia", proteus_viscosity=True)),
          "flow_unlagged": ("FlowUnlagged", dict(inertia="nonconservative_inertia", proteus_viscosity=True, subgrid_lagged=False)),
          "flow_alias": ("FlowAlias", dict(inertia="nonconservative_inertia", proteus_viscosity=True, subgrid_lagged=False, shock_lagged=False)),
-         "flow_sc_alias": ("FlowScAlias", dict(inertia="nonconservative_inertia", proteus_viscosity=True, shock_lagged=False))}
+         "flow_sc_alias": ("FlowScAlias", dict(inertia="nonconservative_inertia", proteus_viscosity=True, shock_lagged=False)),
+         # the weak Dirichlet words the generated faces read: the adjoint sign (nonsymmetric -1, incomplete 0) and a stated penalty
+         "flow_nonsym": ("FlowNonsym", dict(inertia="nonconservative_inertia", proteus_viscosity=True, weak_form="nonsymmetric")),
+         "flow_incomplete": ("FlowIncomplete", dict(inertia="nonconservative_inertia", proteus_viscosity=True, weak_form="incomplete", penalty=10.0))}
 
 
 def write_flows(base, dims=(2,)):
     for dim in dims:
         for name, (kernel, kw) in FLOWS.items():
+            if dim == 3 and name in ("flow_nonsym", "flow_incomplete"):
+                continue                       # the boundary words are dimension-free: checked in 2D
             doc = redimension(flow_variant(base, **kw), dim)
             split = split_problem(doc, DISCRETIZATION)
             sub = next(s for s in split["subproblems"] if s["name"] == "flow")
@@ -150,6 +176,9 @@ def main(fixtures, only=None):
         split = split_problem(constructed(base, equation), DISCRETIZATION)
         sub = next(s for s in split["subproblems"] if s["name"] == "ncls")
         write("%s_2d" % name, kernel_input(split, sub, name.title()))
+    for name in ("vof", "ncls"):
+        split = split_problem(shock_unlagged(base, name), DISCRETIZATION)
+        write("%s_unlagged_2d" % name, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name), name.title() + "Unlagged"))
     split = split_problem(without_shock_capturing(base, "rdls"), DISCRETIZATION)
     write("rdls_nosc_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RdlsNosc"))
     if only == "variants":
