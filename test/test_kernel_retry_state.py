@@ -49,6 +49,7 @@ KERNELS = {
     "vos3p": ("vos_partition_mpi.py", {"OPTS": "SSPOrder=3"}, (3, 5)),
     "vof": ("vof_fct_partition_mpi.py", {"MODEL": "VOF", "TIMEORDER": 3}, (3, 5)),
     "vof3p": ("vof_fct_partition_mpi.py", {"MODEL": "VOF3P", "TIMEORDER": 3}, (3, 5)),
+    "tadr": ("tadr_partition_mpi.py", {"OPTS": "SSPOrder=3"}, (3, 5)),
     # NCLS (SSP, order 2) with its redistancing, and NCLS + VOF + mass correction: PAR=False is LU, a PETSc Krylov solve
     # warm starts from the failed attempt's solution and differs in the last bit (6.7e-16 on the mass correction deck)
     "ncls": ("ncls_edge_partition_mpi.py", {}, (4, 6)),
@@ -111,7 +112,7 @@ def test_retried_step_is_the_step_without_the_failure(kernel, call, tmp_path_fac
 
 
 @pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
-@pytest.mark.parametrize("kernel", ["vos3p"])
+@pytest.mark.parametrize("kernel", ["vos3p", "tadr"])
 def test_retried_step_on_two_ranks(kernel, tmp_path_factory):
     _compare(kernel, 5, 2, tmp_path_factory.mktemp("%s2" % kernel))
 
