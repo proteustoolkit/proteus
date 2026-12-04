@@ -83,6 +83,11 @@ CASES = {
                                       "final_time=0.03 dt_output=0.01 he=0.08 genMesh=True", "dambreak_short_weak.ymf",
                                       "level_set_five -- split, dispatched to flow RANS2P, vof VOF, ncls NCLS, rdls "
                                       "RDLS, mcorr MCorr", "velocity_t4"),
+    "damBreak_projection_weak_penalty": ("TwoPhaseFlow", "damBreak.py", "--TwoPhaseFlow",
+                                         "final_time=0.03 dt_output=0.01 he=0.08 genMesh=True",
+                                         "dambreak_short_projection_weak.ymf",
+                                         "clsvof_projection -- split, dispatched to clsvof CLSVOF, flow RANS3PF, "
+                                         "pressureInc PresInc, pressure Pres, pressureInit PresInit", "velocity_t4"),
     # the same deck with interface=1: RANS2P and CLSVOF. The spec's atmosphere (p = 0, no flux, φ signed + where flow
     # enters) is setAtmosphere, which sets no CLSVOF data; the deck has the same boundary
     "damBreakLevelSet_clsvof": ("TwoPhaseFlow", "damBreakLevelSet.py", "--TwoPhaseFlow",
