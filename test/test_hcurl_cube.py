@@ -9,7 +9,7 @@ checked:
 
 * the reference space: dual basis, tangential component 0 on the other edges, the curl against finite differences;
 * the tangential component is continuous across every face of a randomly perturbed mesh (1e-14; the normal component
-  and the unoriented map jump by O(1)), serial = 2 ranks on the dof values (node and element partition);
+  and the unoriented map jump by O(1)), serial = 2 and 4 ranks on the dof values (node and element partition);
 * the curl of the field is the finite-difference curl of the physical function on distorted elements (the covariant map
   commutes with the curl for the multilinear map too), and on a parallelogram / parallelepiped the basis and curls are
   those of the constant-J rule of the simplex space;
@@ -111,15 +111,16 @@ def test_continuity_sequence_and_rates(tmp_path, shape, perturb, warp, shear):
 
 
 @pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
-@pytest.mark.parametrize("shape,part", [("quad", "node"), ("quad", "element"), ("hex", "node"), ("hex", "element")])
-def test_two_ranks_are_conforming_and_equal_the_serial_dofs(tmp_path, shape, part):
+@pytest.mark.parametrize("shape,part,nranks", [("quad", "node", 2), ("quad", "element", 2), ("hex", "node", 2), ("hex", "element", 2),
+                                               ("quad", "element", 4), ("hex", "element", 4)])
+def test_ranks_are_conforming_and_equal_the_serial_dofs(tmp_path, shape, part, nranks):
     (tmp_path / "1").mkdir()
     (tmp_path / "2").mkdir()
     perturb = RANDOM[shape]
     serial, _ = _run(1, tmp_path / "1", shape, perturb, part=part)
-    parallel, _ = _run(2, tmp_path / "2", shape, perturb, part=part)
+    parallel, _ = _run(nranks, tmp_path / "2", shape, perturb, part=part)
     _check(parallel, shape, perturb)
-    assert {r["rank"] for r in parallel} == {0, 1}
+    assert {r["rank"] for r in parallel} == set(range(nranks))
     assert {r["nAll"] for r in serial + parallel} == {serial[0]["nAll"]}
     assert sum(r["nOwned"] for r in parallel) == serial[0]["nAll"]
 
@@ -136,7 +137,7 @@ def test_two_ranks_are_conforming_and_equal_the_serial_dofs(tmp_path, shape, par
         return x[o], v[o]
 
     xs, vs = table(tmp_path / "1", 1)
-    xp, vp = table(tmp_path / "2", 2)
+    xp, vp = table(tmp_path / "2", nranks)
     assert np.abs(xs - xp).max() < 1.0e-12 and np.abs(vs - vp).max() < 1.0e-12
 
 
