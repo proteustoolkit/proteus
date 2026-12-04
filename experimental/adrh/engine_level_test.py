@@ -102,7 +102,10 @@ def rdls():
     check('shock-capturing viscosity (current u)', rel(a['q_numDiff_u'], d['out_q_numDiff_u']), 1e-9)
     check('cfl', rel(a['q_cfl'], d['out_q_cfl']), 1e-9)
     check('q_u, q_m (u at the points)', max(rel(a['q_u'], d['out_q_u']), rel(a['q_m'], d['out_q_m'])), 1e-14)
-    check('boundary trace (bitwise)', rel(a['ebqe_u'], d['out_ebqe_u']), 0.0)
+    # Not bitwise: the fixture's trace is sum_b u_b w_b as proteus's kernel computed it on the machine that wrote the fixture, with
+    # that compiler's FMA contraction (22 of 237 values are one ulp off a plain sum in order and equal to an fma chain, checked);
+    # the module is built with -ffp-contract=off (ADRH_BITWISE) and sums without it. One ulp of a trace of size 1 is 2.2e-16.
+    check('boundary trace (<= 1 ulp: FMA contraction of the fixture)', rel(a['ebqe_u'], d['out_ebqe_u']), 1e-15)
     check('boundary normalized gradient', rel(a['ebqe_n'][..., :nS], d['out_ebqe_n'][..., :nS]), 1e-13)
     rowptr, colind = d['csrRowIndeces_DofLoops'], d['csrColumnOffsets_DofLoops']
     r, J = newton_step(a, res, jac, d['u_dof'], nN, rowptr, colind)
