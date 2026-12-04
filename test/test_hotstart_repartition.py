@@ -581,7 +581,7 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     velocities, 2e-2 to 1.4e-1 on the sediment's pressure increment and velocity: the solves, not the state; the
     floor itself moves by 20% from one machine to another). The continued run is at most that far from the 1-rank
     run, model by model (ceds-model: 0.0 to 1.0 times the floor; CI's Linux runner: 1.8 times on the sediment's
-    pressure increment, where the two partitions' noise differs), and 2 -> 2 ranks is bitwise (0.0); a restart is
+    pressure increment, its macOS runner 3.1 times, where the two partitions' noise differs), and 2 -> 2 ranks is bitwise (0.0); a restart is
     1e-3 to 3.7 away and the dofs of a scrambled frame were 0.98 away on the first model."""
     _deck(tmp_path / "full1", 1, {"STOPAT": 0.051})
     _deck(tmp_path / "full2", 2, {"STOPAT": 0.051})
@@ -598,12 +598,21 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     moved = _per_model(full1, _dofs(tmp_path / "continue", 2))
     restarted = _per_model(full1, _dofs(tmp_path / "restart", 2))
     assert max(floor.values()) > 1e-2                                   # the floor is real on this deck
-    # A floor above 1e-2 is last-bit noise amplified by the deck (the sediment's pressure increment and velocity):
-    # CI's floor on model 5 was 2.2e-2 and 2.9e-2 in two runs of the same code on the same runner, and the continued
-    # run 1.8x and 3.9x its floor; ceds-model repeats bitwise (0.0 between reruns). Those models get 8x, the others 3x;
-    # the defects this test is for are an order of magnitude beyond either (the scrambled frame: 0.98 on model 0,
-    # whose floor is 7e-9; the restarts: 0.36 to 0.96 on the noisy models).
-    bound = lambda m: (8 if floor[m] > 1e-2 else 3) * floor[m] + 1e-12
+    # Three dof groups are last-bit noise amplified by the deck: the conservative level set correction (key 400) and
+    # the sediment's pressure increment and velocity (500, 501). The floor
+    # of those is not a number but a draw: between partitions of one machine (ceds-model, same code, uninterrupted
+    # runs against the 1-rank run) key 500 is 2.6e-2 on 2 ranks, 7.4e-2 on 6, 2.1e-1 on 4, 2.3e-1 on 3; key 400 is
+    # 1.7e-2 to 3.7e-2; key 501 is 0.14 to 0.19. Between machines it moves with the BLAS and the last bit: CI's Linux
+    # runner drew 2.2e-2 and 2.9e-2 on key 500 in two runs of the same code, the continued run 1.8x and 3.9x its
+    # floor; its macOS runner drew 8.0e-3 and the continued run 2.50e-2, 3.1x, over the 3x that the old cut (8x only
+    # where the floor drawn is above 1e-2) gave it. The continued run itself sits at 2.5e-2 from the 1-rank run on
+    # both (ceds-model: 2.59e-2), i.e. at the noise of that deck, not at its draw of the floor. So these groups are
+    # named, not detected by the floor they drew, and the floor the bound scales is at least the 2-rank noise those
+    # groups have (2.5e-2); the others stay at 3x. The defects this test is for are an order of magnitude beyond
+    # either (the scrambled frame: 0.98 on model 0, whose floor is 7e-9; the restarts: 0.36 to 0.96 on the noisy
+    # groups, and the last assertion below).
+    noisy = (400, 500, 501)
+    bound = lambda m: (8 * max(floor[m], 2.5e-2) if m in noisy or floor[m] > 1e-2 else 3 * floor[m]) + 1e-12
     for m in floor:
         assert moved[m] <= bound(m), (m, moved[m], floor[m])
     # a restart on 2 ranks from the 1-rank frame starts from the frame's solution, on the right nodes: it is the
