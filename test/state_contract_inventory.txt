@@ -24,10 +24,13 @@
 #               has its own): the first is measured by test_state_oracle.py on test/ci/ladr_2d_sglag (dofs 3e-2 off one interval
 #               after a hot start before, bitwise after); the other two are the same code, tested by test_lagged_sge_state.py.
 #               The TransientSubscales variant tracks subscales too and stays `unmeasured`.
-#               TimeIntegration LinearSSPRKintegration, LinearSSPRKPIintegration and SSPRKPIintegration (ExplicitRK_base) stay
-#               `unmeasured` and no hot start can measure them today: the decks that select them are the vortex/rotation ones, whose
-#               NCLS/VOF kernels fail to construct the integrator (no elementResidual yet, TimeIntegration.py:1833), and the DG decks
-#               (test/dg, dambreak_1d dgpk), whose space has no readFunctionXdmf, so `-H` stops before the first step.
+#               TimeIntegration ExplicitRK_base (LinearSSPRKintegration, LinearSSPRKPIintegration, SSPRKPIintegration inherit it): slot 0
+#               of the stage values, m^n and the spatial residual at u^n per component (space E). Measured by test_state_oracle.py on
+#               test/dg la_gauss_2d_dgp1 (RKDG P1) and test_hotstart_rk.py: a hot start without it is 100% off in u after the
+#               archived step (relative L2 1.0), with it bitwise, serial and on 1/2/3 ranks. The DG space has no readFunctionXdmf,
+#               so a hot start of these decks takes the dofs from the solver state (NumericalSolution._dofsFromState). The vortex /
+#               rotation decks' `rk` branch cannot construct the integrator on the kernel level models NCLS/VOF (no elementResidual:
+#               they integrate with NCLS.RKEV / VOF.RKEV); ExplicitRK_base now says so when asked to.
 #               SplitOperator.ISO_fixed_MinModelStep's stepFailures is reset when the sequence is accepted (it kept the count for
 #               the whole run); it carries nothing else and stays `unmeasured` until a gwvd deck is hot started.
 #               kernels.Richards.ThetaScheme carries rho_nodal_old and use_rho_nodal_old with m_last (the nodal density of the
@@ -155,7 +158,7 @@ STEP kernels.RDLS PsiTC unmeasured
 TI TimeIntegration BackwardEuler state
 TI TimeIntegration BackwardEuler_cfl state
 TI TimeIntegration CentralDifference_2ndD unmeasured
-TI TimeIntegration ExplicitRK_base unmeasured
+TI TimeIntegration ExplicitRK_base state
 TI TimeIntegration FLCBDF state
 TI TimeIntegration FLCBDF_TwophaseDarcy_fc state
 TI TimeIntegration ForwardEuler unmeasured
@@ -163,13 +166,13 @@ TI TimeIntegration ForwardEuler_A unmeasured
 TI TimeIntegration ForwardEuler_H unmeasured
 TI TimeIntegration IMEX_AD_Euler unmeasured
 TI TimeIntegration IMEX_HJ_Euler unmeasured
-TI TimeIntegration LinearSSPRKPIintegration unmeasured
-TI TimeIntegration LinearSSPRKintegration unmeasured
+TI TimeIntegration LinearSSPRKPIintegration state
+TI TimeIntegration LinearSSPRKintegration state
 TI TimeIntegration OuterTheta unmeasured
 TI TimeIntegration PsiTCtte state
 TI TimeIntegration PsiTCtte_new state
 TI TimeIntegration SSP state
-TI TimeIntegration SSPRKPIintegration unmeasured
+TI TimeIntegration SSPRKPIintegration state
 TI TimeIntegration VBDF state
 TI kernels.GN_SW2DCV RKEV state
 TI kernels.NCLS RKEV state

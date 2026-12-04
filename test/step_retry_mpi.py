@@ -58,6 +58,14 @@ def boundary_integral_gauges(pList, nList):
             n.auxiliaryVariables = list(getattr(n, "auxiliaryVariables", [])) + [gauge]
 
 
+if os.environ.get("NOSTATE"):
+    # NOSTATE=<class>[,<class>...] (a class of proteus.TimeIntegration or proteus.StepControl): its state() returns None, so
+    # the run archives and restores nothing of it: the control of a hot start test of that owner's state
+    from proteus import StepControl, TimeIntegration
+    for _name in os.environ["NOSTATE"].split(","):
+        _cls = getattr(TimeIntegration, _name, None) or getattr(StepControl, _name)
+        _cls.state = lambda self: None
+
 _init = NS.NS_base.__init__
 def init(self, so, pList, nList, *args, **kwargs):
     if os.environ.get("NOHOTSTARTMODE"):
