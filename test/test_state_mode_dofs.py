@@ -68,6 +68,12 @@ def _dofs(cwd, ranks):
     return keys, numpy.array([rows[k] for k in keys])
 
 
+def _log(cwd):
+    """What the run logged (proteus's own log files in ``cwd``: the hot start's M1 line is there, not on stdout)."""
+    import glob
+    return "".join(open(f, errors="replace").read() for f in sorted(glob.glob(os.path.join(str(cwd), "*.log"))))
+
+
 def _h5(cwd, ranks=1):
     (name,) = [n for n in os.listdir(str(cwd)) if n.endswith(".h5")]
     return os.path.join(str(cwd), name)
@@ -136,8 +142,9 @@ def _continued(tmp_path, deck, old_ranks, new_ranks, stop, final, state_mode, ho
     cont = tmp_path / ("cont_%d_%d_%s_%s" % (old_ranks, new_ranks, state_mode, hot_mode))
     shutil.copytree(str(tmp_path / name), str(cont))
     done = _go(cont, new_ranks, deck, STOPAT=final, HOTSTART=stop, STATEMODE=hot_mode)
-    assert "no solver state to restore" not in done.stdout + done.stderr
-    return _dofs(cont, new_ranks), done
+    log = _log(cont)
+    assert "no solver state to restore" not in log + done.stdout + done.stderr
+    return _dofs(cont, new_ranks), log
 
 
 def _bitwise(a, b):
@@ -162,20 +169,20 @@ def test_a_hot_start_from_the_dofs_state_is_the_one_from_the_full_state_on_the_s
 def test_a_hot_start_from_the_dofs_state_is_the_one_from_the_full_state_on_another_number_of_ranks(tmp_path):
     """damBreakLevelSet archived on 1 rank (and on 2), continued on 2 (and on 3, and on 2 again)."""
     for old, new in ((1, 2), (2, 3), (2, 2)):
-        (full, _), (dofs, done) = [_continued(tmp_path, DAMBREAK, old, new, 0.04, 0.1, mode) for mode in ("full", "dofs")]
+        (full, _), (dofs, log) = [_continued(tmp_path, DAMBREAK, old, new, 0.04, 0.1, mode) for mode in ("full", "dofs")]
         _bitwise(full, dofs)
         if old != new:
-            assert "continue, M1" in done.stdout + done.stderr, (old, new)
+            assert "continue, M1" in log, (old, new)
 
 
 @needs_mpi
 def test_a_sediment_hot_start_from_the_dofs_state_is_the_one_from_the_full_state(tmp_path):
     """bed_sediment (RANS3PSed, RANS3PF, the pressure-increment projection, VOS, level sets): 1 -> 1 and 1 -> 2 ranks."""
     for old, new in ((1, 1), (1, 2)):
-        (full, _), (dofs, done) = [_continued(tmp_path, BED, old, new, 0.021, 0.051, mode) for mode in ("full", "dofs")]
+        (full, _), (dofs, log) = [_continued(tmp_path, BED, old, new, 0.021, 0.051, mode) for mode in ("full", "dofs")]
         _bitwise(full, dofs)
         if old != new:
-            assert "continue, M1" in done.stdout + done.stderr
+            assert "continue, M1" in log
     full_bytes, _ = state_bytes(_h5(tmp_path / "stop_1_full"))
     dofs_bytes, _ = state_bytes(_h5(tmp_path / "stop_1_dofs"))
     assert dofs_bytes < 0.75 * full_bytes, (full_bytes, dofs_bytes)
