@@ -50,6 +50,8 @@ KERNELS = {
     "vof": ("vof_fct_partition_mpi.py", {"MODEL": "VOF", "TIMEORDER": 3}, (3, 5)),
     "vof3p": ("vof_fct_partition_mpi.py", {"MODEL": "VOF3P", "TIMEORDER": 3}, (3, 5)),
     "tadr": ("tadr_partition_mpi.py", {"OPTS": "SSPOrder=3"}, (3, 5)),
+    "sw2dcv": ("sw2dcv_partition_mpi.py", {}, (3, 5)),
+    "gn_sw2dcv": ("gn_sw2dcv_partition_mpi.py", {}, (3, 5)),
     # NCLS (SSP, order 2) with its redistancing, and NCLS + VOF + mass correction: PAR=False is LU, a PETSc Krylov solve
     # warm starts from the failed attempt's solution and differs in the last bit (6.7e-16 on the mass correction deck)
     "ncls": ("ncls_edge_partition_mpi.py", {}, (4, 6)),

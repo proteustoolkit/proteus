@@ -112,6 +112,13 @@ CASES = {
                                OPTS="duration=0.06 dtout=0.01 refinement=10", FAILMODEL="vos", FAILSTEP=3),
     "circular_damBreak-sw2dcv": dict(DIR="SWFlow", SO="--SWEs circular_damBreak.py",
                                      OPTS="sw_model=0 final_time=0.1 dt_output=0.1", FAILMODEL="sw", FAILAT=6),
+    # a failure in the first step: preStep runs again with firstStep True (it asserted that boundaryIndex was unset)
+    "circular_damBreak-sw2dcv-first-step": dict(DIR="SWFlow", SO="--SWEs circular_damBreak.py",
+                                                OPTS="sw_model=0 final_time=0.1 dt_output=0.1", FAILMODEL="sw",
+                                                FAILSTEP=1),
+    "circular_damBreak-gn_sw2dcv-first-step": dict(DIR="SWFlow", SO="--SWEs circular_damBreak.py",
+                                                   OPTS="sw_model=1 final_time=0.1 dt_output=0.1", FAILMODEL="GN",
+                                                   FAILSTEP=1),
     "circular_damBreak-gn_sw2dcv": dict(DIR="SWFlow", SO="--SWEs circular_damBreak.py",
                                         OPTS="sw_model=1 final_time=0.1 dt_output=0.1", FAILMODEL="GN", FAILSTEP=4),
 }
