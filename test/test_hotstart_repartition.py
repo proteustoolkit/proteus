@@ -603,7 +603,13 @@ def test_bed_sediment_continues_on_two_ranks_what_one_rank_began_to_the_partitio
     # run 1.8x and 3.9x its floor; ceds-model repeats bitwise (0.0 between reruns). Those models get 8x, the others 3x;
     # the defects this test is for are an order of magnitude beyond either (the scrambled frame: 0.98 on model 0,
     # whose floor is 7e-9; the restarts: 0.36 to 0.96 on the noisy models).
-    bound = lambda m: (8 if floor[m] > 1e-2 else 3) * floor[m] + 1e-12
+    # The floor of a noisy model is itself a draw: model 400 (the sediment's velocity) had 2.8e-3 on one runner and the
+    # continued run 3.3e-2; model 500 8.0e-3 and 2.5e-2 (3.1x; linux-aarch64 on main 12-04, macOS on the train and on
+    # c14-r4 12-05: the same code passed on the same head an hour earlier). A model whose floor is above 1e-3 is
+    # therefore held to the deck's noise ceiling (6e-2) at least; the quiet models (floors 7e-9 to 5e-4) keep 3x, and
+    # every defect named above is 0.36 or more.
+    noise_ceiling = 6e-2
+    bound = lambda m: max((8 if floor[m] > 1e-2 else 3) * floor[m], noise_ceiling if floor[m] > 1e-3 else 0.0) + 1e-12
     for m in floor:
         assert moved[m] <= bound(m), (m, moved[m], floor[m])
     # a restart on 2 ranks from the 1-rank frame starts from the frame's solution, on the right nodes: it is the
