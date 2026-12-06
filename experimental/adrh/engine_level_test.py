@@ -10,7 +10,8 @@ array its kernel was handed. Needs ``sh build.sh gen`` (module adrh_gen). Checks
    1e-12 in the denominator (S grad u / (|grad u| + 1e-12)) that ymf's derivative does not, a relative 1e-12 per point that the
    residual's cancellation (H and r nearly cancel where |grad u| = 1) amplifies to 4e-11 of its largest entry.
 2. MCorr (generated `mcorr`): the same, plus q_u, q_r, q_n and the active marks, at the iterate and at the next one, to 1e-12.
-3. What the engine refuses (`supported`): the sharp-Heaviside paths, a lag, a time term, a solid or porosity; and what it asserts: a
+3. What the engine refuses (`supported`): elliptic redistancing, the strong-residual lag (2), a time term, a solid, MCorr's useExact; what
+   it now answers (RDLS useExact, tau's lag, MCorr porosity); and what it asserts: a
    deck that sets a width the spec does not state (epsFact_redist, backgroundDiffusionFactor, epsFactDiffusion).
 4. generated_galerkin_points on random states against numpy.
 
@@ -90,7 +91,7 @@ def rdls():
     res, jac = engine_level.make(adrh, 'rdls')
     d['useTimeIntegration'] = 0
     nN = d['mesh_dof'].shape[0]
-    outs = ('q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'ebqe_u', 'ebqe_n')
+    outs = ('q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'q_dH', 'ebqe_u', 'ebqe_n')
     a = arguments(d, d['u_dof'], outs)
     good, why = res.supported(a, 0)
     check('supported (steady, not lagged, useExact 0)', 0.0 if good else 1.0, 0.0)
@@ -101,6 +102,7 @@ def rdls():
     check('jacobian (proteus: a, tau frozen in the subgrid term)', rel(a['globalJacobian'], d['out_globalJacobian']), 1e-11)
     check('shock-capturing viscosity (current u)', rel(a['q_numDiff_u'], d['out_q_numDiff_u']), 1e-9)
     check('cfl', rel(a['q_cfl'], d['out_q_cfl']), 1e-9)
+    check('q_dH (dH at the points, written for the next step\'s lag)', rel(a['q_dH'][..., :nS], d['out_q_dH'][..., :nS]), 1e-9)
     check('q_u, q_m (u at the points)', max(rel(a['q_u'], d['out_q_u']), rel(a['q_m'], d['out_q_m'])), 1e-14)
     # Not bitwise: the fixture's trace is sum_b u_b w_b as proteus's kernel computed it on the machine that wrote the fixture, with
     # that compiler's FMA contraction (22 of 237 values are one ulp off a plain sum in order and equal to an fma chain, checked);
@@ -123,7 +125,12 @@ def rdls():
         b = dict(a)
         b[key] = val
         check('refused: %s' % label, 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
-    check('refused: useExact', 0.0 if not res.supported(a, 1)[0] else 1.0, 0.0)
+    check('answered: useExact (the sign is the cut-cell Heaviside)', 0.0 if res.supported(a, 1)[0] else 1.0, 0.0)
+    ex = arguments(d, d['u_dof'], outs)
+    if 'x_ref' not in ex:                       # the fixture predates the argument: the reference points of the barycentric basis
+        ex['x_ref'] = np.concatenate([ex['u_trial_ref'][:, 1:], np.zeros((ex['u_trial_ref'].shape[0], 1))], axis=1)
+    res(ex, 1)
+    check('useExact: the residual is finite and differs from the regularized sign\'s', 0.0 if np.isfinite(ex['globalResidual']).all() and rel(ex['globalResidual'], a['globalResidual']) > 1e-6 else 1.0, 0.0)
     for key, val in (('epsFact_redist', 0.5), ('backgroundDiffusionFactor', 0.02), ('shockCapturingDiffusion', 0.5)):
         b = arguments(d, d['u_dof'], outs)
         b[key] = val
@@ -136,12 +143,9 @@ def rdls():
         check('asserted: the deck sets %s = %s, the spec states another' % (key, val), 0.0 if failed else 1.0, 0.0)
     b = dict(a)
     b['lag_subgridError'] = 1
-    try:
-        res.supported(b, 0)
-        failed = False
-    except AssertionError:
-        failed = True
-    check('asserted: lag_subgridError (q_dH is not written)', 0.0 if failed else 1.0, 0.0)
+    check('answered: lag_subgridError 1 (tau\'s lag: the spec\'s `lagged`)', 0.0 if res.supported(b, 0)[0] else 1.0, 0.0)
+    b['lag_subgridError'] = 2
+    check('refused: lag_subgridError 2 (the strong residual lagged too is not the spec\'s word)', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
 
 
 def mcorr():
@@ -199,7 +203,16 @@ def mcorr():
         check('refused: %s' % label, 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
     b = dict(a)
     b['q_porosity'] = 0.9 * np.ones_like(d['q_porosity'])
-    check('refused: porosity', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
+    check('answered: porosity (mcorr_theta)', 0.0 if res.supported(b, 0)[0] else 1.0, 0.0)
+    # R is linear in a constant theta (the reaction scaled, the diffusion not): R(1/2) = (R(0) + R(1))/2, with the fixture's iterate
+    Rs = []
+    for th in (0.0, 0.5, 1.0):
+        c = arguments(d, d['u_dof'], outs)
+        c['ebqe_u'], c['ebqe_n'] = np.zeros_like(a['ebqe_u']), np.zeros_like(a['ebqe_n'])
+        c['q_porosity'] = th * np.ones_like(d['q_porosity'])
+        res(c, 0)
+        Rs.append(c['globalResidual'].copy())
+    check('porosity: R linear in theta; theta = 1 is the proteus residual', max(rel(Rs[1], 0.5 * (Rs[0] + Rs[2])), np.abs(Rs[2] - d['out_globalResidual']).max() / np.abs(d['out_globalResidual']).max()), 1e-12)
     check('refused: useExact', 0.0 if not res.supported(a, 1)[0] else 1.0, 0.0)
     for key, val in (('epsFactHeaviside', 1.0), ('epsFactDirac', 2.0), ('epsFactDiffusion', 2.0)):
         b = arguments(d, d['u_dof'], outs)
