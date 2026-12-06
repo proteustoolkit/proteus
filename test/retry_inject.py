@@ -46,20 +46,26 @@ if "solveMultilevel" in vars(NonlinearSolvers.NLNI):
     _wrap(NonlinearSolvers.NLNI)
 
 
-_retry = StepControl.SC_base.retryStep_solverFailure
+def _wrap_retry(cls):
+    """Count the calls of ``cls.retryStep_solverFailure`` (and keep the step size across it with RETRY_KEEPDT): the base class's, and the
+    ones the controllers that override it have (HeuristicNL_dt_controller, ...)."""
+    _retry = cls.__dict__["retryStep_solverFailure"]
+
+    def retryStep_solverFailure(self):
+        dt = self.dt_model
+        retry = _retry(self)
+        counts["retries"] += 1
+        if os.environ.get("RETRY_KEEPDT"):
+            self.dt_model = dt
+            self.set_dt_allLevels()
+        return retry
+    cls.retryStep_solverFailure = retryStep_solverFailure
 
 
-def retryStep_solverFailure(self):
-    dt = self.dt_model
-    retry = _retry(self)
-    counts["retries"] += 1
-    if os.environ.get("RETRY_KEEPDT"):
-        self.dt_model = dt
-        self.set_dt_allLevels()
-    return retry
-
-
-StepControl.SC_base.retryStep_solverFailure = retryStep_solverFailure
+for _name in dir(StepControl):
+    _cls = getattr(StepControl, _name)
+    if isinstance(_cls, type) and issubclass(_cls, StepControl.SC_base) and "retryStep_solverFailure" in _cls.__dict__:
+        _wrap_retry(_cls)
 
 
 if os.environ.get("RETRY_NOSTAGE"):
