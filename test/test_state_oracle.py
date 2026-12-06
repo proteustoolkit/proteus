@@ -42,6 +42,9 @@ DECKS = {
     "levee_small_ev4_fct": ('DIR=salinity/levee_small SO="ls_CCS_ev_so.py" LEVEE_STAB=4 LEVEE_FLOW_FCT=semi-implicit', "20.0,30.0"),
     # (ImplicitEV + implicit flow FCT is bitwise on Linux CI and 4e-16 off on macOS arm64: last-bit platform noise, not gated;
     # run it with DECKENV='DIR=salinity/levee_small SO=ls_CCS_ev_so.py LEVEE_STAB=5 LEVEE_FLOW_FCT=implicit')
+    # explicit SSP Runge-Kutta DG (LinearSSPRKintegration, C14 note row 12): the integrator's slot 0 (m^n and the residual at u^n)
+    # and the dofs, which a hot start takes from the solver state because the DG space cannot read a frame
+    "la_gauss_dgp1": ('DIR=dg SO="la_gauss_2d_p.py la_gauss_2d_dgp1_n.py" STEPEXACT=1', "0.3,0.4"),
     "circular_damBreak_sw2dcv": ('DIR=SWFlow SO="--SWEs circular_damBreak.py" OPTS="sw_model=0 final_time=0.3 dt_output=0.1"',
                                  "0.1,0.2"),
     # the shifted-boundary cylinder (RANS3PF with the pressure-increment projection, Pres and PresInc, an immersed particle,
@@ -59,11 +62,11 @@ DECKS = {
 }
 
 
-def _run(tmp_path, deck, mode="continue"):
+def _run(tmp_path, deck, mode="continue", state_mode="full"):
     deckenv, times = DECKS[deck][:2]
     if len(DECKS[deck]) > 2:
         shutil.copytree(os.path.join(here, DECKS[deck][2]), str(tmp_path / os.path.basename(DECKS[deck][2])))
-    env = dict(os.environ, DECKENV=deckenv, HEAD="1")
+    env = dict(os.environ, DECKENV=deckenv, HEAD="1", STATEMODE=state_mode)
     subprocess.run(["sh", SCRIPT, str(tmp_path), times, mode], env=env, check=True, capture_output=True, text=True,
                    timeout=1800)
     last = len(times.split(",")) - 1
@@ -75,9 +78,26 @@ def _is_dof(path):
     return ".u[" in path and ".dof" in path and not path.endswith("dof_last_last")
 
 
+#: the decks whose state a ``--state-mode dofs`` archive is measured on (_CoupledFields._REBUILT_BY_MODULE lists a kernel
+#: only where it is bitwise here): RANS2P, VOF, NCLS, RDLS, MCorr, and RANS3PSed, RANS3PF, Pres, PresInit, PresInc,
+#: VOS3P, VOF3P, NCLS3P, MCorr3P
+DOFS_DECKS = ["damBreakLevelSet", "bed_sediment"]
+
+
 @pytest.mark.parametrize("deck", sorted(DECKS))
 def test_a_hot_start_leaves_only_the_accepted_differences(tmp_path, deck):
-    true, hot = _run(tmp_path, deck)
+    _check_accepted(tmp_path, deck, "full")
+
+
+@pytest.mark.parametrize("deck", DOFS_DECKS)
+def test_a_dofs_state_hot_start_leaves_only_the_accepted_differences(tmp_path, deck):
+    """The archive written with ``--state-mode dofs`` (the coupled fields a hot start rebuilds left out) continues
+    exactly what the full one does: the same accepted differences, no more, the dofs bitwise."""
+    _check_accepted(tmp_path, deck, "dofs")
+
+
+def _check_accepted(tmp_path, deck, state_mode):
+    true, hot = _run(tmp_path, deck, state_mode=state_mode)
     differences = state_oracle.diff(true, hot)
     allowlist = state_oracle.read_allowlist()
     gaps = [r for r in allowlist if r[0] == deck and r[2] == "gap"]

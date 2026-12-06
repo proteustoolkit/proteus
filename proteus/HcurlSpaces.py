@@ -127,3 +127,108 @@ def edge_rule():
     """Gauss-Legendre points s in (0,1) and weights summing to 1 along an edge (exact to degree 9)."""
     x, w = _GAUSS
     return (x + 1.0) / 2.0, w / 2.0
+
+
+# --------------------------------------------------------------------------------------------------------------
+# N0 on the reference square and cube [-1, 1]^d (d = 2, 3): the lowest-order Nedelec space of quadrilaterals and
+# hexahedra, Q_{0,1} x Q_{1,0} (and its 3D analogue Q_{0,1,1} x Q_{1,0,1} x Q_{1,1,0}): the a-th component is
+# constant in x_a and linear in the other directions. One dof per edge (4 in 2D, 12 in 3D).
+# --------------------------------------------------------------------------------------------------------------
+class HcurlCubeSpace(object):
+    """N0 on the reference square (d = 2) or cube (d = 3) [-1,1]^d.
+
+    The local edge k joins the vertices ``CubeSpaces.EDGES[d][k] = (a, b)`` (first to second); it is parallel to the axis
+    ``ax`` in which the two corners differ, runs in the direction ``sigma = +-1`` of that axis and sits at the side
+    ``s_c = +-1`` of every other axis c. The basis function of the edge is::
+
+        phi_k(x) = sigma e_ax prod_{c != ax} (1 + s_c x_c) / 2 / 2
+
+    Its tangential component is 1/2 on the edge (whose length is 2: the circulation from a to b is 1) and zero on
+    every other edge (it has no component along another axis, and the product vanishes on the edges of its own
+    direction at the other sides). The curl is ``sigma grad g x e_ax`` with g the scalar factor: a scalar in 2D (constant),
+    a vector in 3D (linear). Attributes: ``d``, ``dim``, ``order`` (0), ``edges``, ``dof_points`` (edge midpoints), ``axis``,
+    ``direction`` (sigma), ``side`` (s_c, 0 along the axis), ``curl_dim`` (1 in 2D, 3 in 3D).
+    """
+
+    family = "n0"
+    kind = "nedelec"
+    order = 0
+    degree = 0
+
+    def __init__(self, d, family="n0"):
+        from .CubeSpaces import CORNERS, EDGES
+        if d not in (2, 3) or family != "n0":
+            raise ValueError("N0 on cubes is implemented for d = 2 or 3 and family 'n0'")
+        self.d = d
+        self.vertices = 2.0 * np.array(CORNERS[d], dtype=float) - 1.0
+        self.edges = EDGES[d]
+        self.dim = len(self.edges)
+        self.curl_dim = 1 if d == 2 else 3
+        self.axis = np.zeros(self.dim, dtype=int)
+        self.direction = np.zeros(self.dim)
+        self.side = np.zeros((self.dim, d))
+        for k, (a, b) in enumerate(self.edges):
+            diff = self.vertices[b] - self.vertices[a]
+            ax = int(np.argmax(np.abs(diff)))
+            self.axis[k] = ax
+            self.direction[k] = np.sign(diff[ax])
+            self.side[k] = self.vertices[a]
+            self.side[k, ax] = 0.0
+        self.dof_points = np.array([self.vertices[list(e)].mean(axis=0) for e in self.edges])
+        self.tangents = np.array([self.vertices[b] - self.vertices[a] for a, b in self.edges])
+
+    def _factors(self, x):
+        """g (nQ, dim) and grad g (nQ, dim, d) of the scalar factor of every basis function."""
+        d = self.d
+        nQ = x.shape[0]
+        lin = 0.5 * (1.0 + self.side[None, :, :] * x[:, None, :])               # (nQ, dim, d), the factor per axis
+        lin = np.where(self.side[None, :, :] == 0.0, 1.0, lin)
+        g = np.prod(lin, axis=2) / 2.0
+        grad = np.zeros((nQ, self.dim, d))
+        for c in range(d):
+            others = np.prod(np.delete(lin, c, axis=2), axis=2) / 2.0
+            grad[:, :, c] = np.where(self.side[:, c][None, :] == 0.0, 0.0, 0.5 * self.side[:, c][None, :] * others)
+        return g, grad
+
+    def tabulate(self, points):
+        """Reference values (nQ, dim, d) at points (nQ, d); ``.grads`` holds the curls (nQ, dim, curl_dim)."""
+        d = self.d
+        x = np.asarray(points, dtype=float).reshape(-1, d)
+        g, grad = self._factors(x)
+        vals = np.zeros((x.shape[0], self.dim, d))
+        for k in range(self.dim):
+            vals[:, k, self.axis[k]] = self.direction[k] * g[:, k]
+        if d == 2:
+            # curl = d_x v_y - d_y v_x: v_x = sigma g (axis 0), v_y = sigma g (axis 1)
+            curl = np.zeros((x.shape[0], self.dim, 1))
+            for k in range(self.dim):
+                ax = self.axis[k]
+                curl[:, k, 0] = self.direction[k] * (grad[:, k, 0] if ax == 1 else -grad[:, k, 1])
+        else:
+            curl = np.zeros((x.shape[0], self.dim, 3))
+            for k in range(self.dim):
+                e = np.zeros(3)
+                e[self.axis[k]] = 1.0
+                curl[:, k, :] = self.direction[k] * np.cross(grad[:, k, :], e[None, :])
+        return Tabulation(vals, curl, None)
+
+    def piola(self, J, reference_values):
+        """Physical basis values (nE, nQ, dim, d) = J(xi)^{-T} phihat(xi) (covariant Piola, no determinant) for the
+        Jacobians J (nE, nQ, d, d) of x(xi) at the points of the reference values (nQ, dim, d)."""
+        Jinv = np.linalg.inv(np.asarray(J, dtype=float))
+        return np.einsum("eqiI,qni->eqnI", Jinv, reference_values)
+
+    def physical_curl(self, J, reference_curl):
+        """Curls (nE, nQ, dim, curl_dim) of the physical basis at the points: J curlhat / det J (3D), curlhat / det J
+        (2D), the SIGNED determinant at the point. Exact for the multilinear (non-affine) maps too: the covariant map
+        commutes with the curl whatever x(xi)."""
+        J = np.asarray(J, dtype=float)
+        det = np.linalg.det(J)
+        if self.d == 2:
+            return reference_curl[None, :, :, :] / det[:, :, None, None]
+        return np.einsum("eqIi,qni->eqnI", J, reference_curl) / det[:, :, None, None]
+
+    def edge_rule(self, n=5):
+        """Gauss-Legendre points s in (0,1) and weights summing to 1 along an edge."""
+        x, w = np.polynomial.legendre.leggauss(n)
+        return (x + 1.0) / 2.0, w / 2.0

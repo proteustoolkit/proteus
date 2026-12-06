@@ -539,6 +539,49 @@ def reorder(problem, first):
 #: weak-form stabilization methods numerics() can install
 STABILIZATIONS = ("none", "supg/pspg")
 
+#: The velocity-pressure ASGS that "supg/pspg" installs (``SubgridError.NavierStokesASGS_velocity_pressure``), as the
+#: numbers its tau is made of: ``lag`` and ``hFactor`` are the arguments numerics() gives the class; ``c_nu`` and
+#: ``c_a`` are the constants of ``calculateSubgridErrorNavierStokes2D_GLS_tau`` (subgridError.c, and its 3D and
+#: ``_sd`` twins: 4 and 2). test_adr_problem checks the formulas of :func:`stabilization_record` against that kernel.
+ASGS = {"lag": False, "hFactor": 1.0, "c_nu": 4.0, "c_a": 2.0}
+
+
+def stabilization_record(stabilization):
+    """What a weak form states of the stabilization ``numerics()`` installs: plain data, in ymf's weak-form
+    ``stabilization`` words (ymf.stabilization.weak_check).
+
+    ``none`` is the Galerkin form, with no shock capturing either (Proteus installs none here). ``supg/pspg`` is the
+    residual-based velocity-pressure method: the momentum residual ``R_m`` tested with the adjoint of the momentum
+    operator, ``ρ (v·∇)w + μ Δw``, and with ``∇q`` (the streamline-upwind and pressure-stabilizing terms) through
+    ``τ_v``, and the continuity residual ``∇·v`` tested with ``∇·w`` (the grad-div term) through ``τ_p``. Both
+    taus are the element-size forms of the kernel (``ASGS``: ``h`` is ``hFactor`` times the element diameter, ``dm``
+    the momentum equations' mass coefficient ρ, ``dmt`` its time derivative, and the viscosity the (1, 1) entry of
+    their diffusion tensor); the lag is ``numerics()``'s ``lag=False``.
+    """
+    stabilization = (stabilization or "none").lower()
+    if stabilization == "none":
+        return {"method": "none", "shock_capturing": "none"}
+    if stabilization != "supg/pspg":
+        raise ValueError("stabilization %r is not wired up (have %s)" % (stabilization, ", ".join(STABILIZATIONS)))
+    return {
+        "method": "ASGS", "tau": "element_size", "lagged": ASGS["lag"], "shock_capturing": "none",
+        "tau_formulas": {"tau_v": "1/(c_nu μ/h² + c_a ρ |v|/h + |ρ_t|)",
+                         "tau_p": "c_nu μ + c_a ρ |v| h + |ρ_t| h²"},
+        "constants": {"c_nu": ASGS["c_nu"], "c_a": ASGS["c_a"], "hFactor": ASGS["hFactor"]},
+        "symbols": {
+            "h": "hFactor h_K, h_K the element diameter",
+            "ρ": "the mass coefficient of the momentum equations (dm)",
+            "μ": "the (1, 1) entry of the momentum equations' diffusion tensor",
+            "|v|": "the Euclidean norm of the velocity at the current iterate (the stabilization is not lagged)",
+            "|ρ_t|": "the magnitude of the time derivative of the momentum equations' mass coefficient "
+                     "(ρ/Δt in backward Euler, 0 in a steady solve) (dmt)",
+            "R_m": "the strong momentum residual, second derivatives of v included",
+            "Δw": "the Laplacian of w, from its Hessian; gradients of μ are not included",
+        },
+        "terms": {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx",
+                  "pressure": "+ Σ_K ∫K τ_p (∇·v) (∇·w) dx"},
+    }
+
 
 def velocity_pressure(problem):
     """(velocity components, pressure component) of a velocity-pressure system."""
@@ -1017,7 +1060,7 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
             raise ValueError("SUPG/PSPG needs the pressure first, then the velocity "
                              "(reorder the problem); got %s" % names)
         n.subgridError = SubgridError.NavierStokesASGS_velocity_pressure(
-            coefficients, dim, lag=False)
+            coefficients, dim, lag=ASGS["lag"], hFactor=ASGS["hFactor"])
     if time is None:
         n.timeIntegration = TimeIntegration.NoIntegration
     else:

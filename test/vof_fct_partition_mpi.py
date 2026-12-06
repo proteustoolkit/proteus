@@ -5,7 +5,7 @@ Taylor-Galerkin with entropy viscosity (STAB=1: backward Euler, TwoStageNewton, 
 Run by test_vof_partition_independence.py under mpiexec in an empty directory; leaves u.csv (owned nodes,
 sorted by x, y). Same blob and velocity as vof_partition_mpi.py, explicit lumped-mass RKEV, node partition with one
 overlap layer. NOFIX=1 turns off the owner-to-ghost scatters, as a control. GHOSTCFL=1 puts garbage in the edge based cfl of the ghost
-dofs; NOREDUCE=1 keeps each rank's own entropy normalization (STAB=1, a control). OLDMAX=1 makes the time step read it again (a control).
+dofs; NOREDUCE=1 keeps each rank's own entropy normalization (STAB=1, a control). OLDMAX=1 makes the time step read it again (a control). TIMEORDER=2|3: SSP stages (default 1).
 """
 import os
 
@@ -81,8 +81,7 @@ n = defaults.Numerics_base()
 n.timeIntegration = VOF.RKEV
 n.stepController = StepControl.Min_dt_controller
 n.runCFL = 0.1
-n.timeOrder = 1
-n.nStagesTime = 1
+n.timeOrder = n.nStagesTime = int(os.environ.get("TIMEORDER", "1"))  # SSP stages
 n.DT = 0.0025
 n.femSpaces = {0: C0_AffineLinearOnSimplexWithNodalBasis}
 n.elementQuadrature = SimplexGaussQuadrature(2, 3)

@@ -80,8 +80,11 @@ class RKEV(proteus.TimeIntegration.SSP):
         nOwned = dofMap.dof_offsets_subdomain_owned[rank + 1] - dofMap.dof_offsets_subdomain_owned[rank]
         return self.edge_based_cfl[:nOwned].max()
 
-    def choose_dt(self):
-        maxCFL = 1.0e-6
+    def calculateEdgeBasedCFL(self, h_dof, hu_dof, hv_dof):
+        """Fill the transport's ``edge_based_cfl`` and ``dLow`` (the low-order dissipative matrix, one value per nonzero
+        of the mass-lumped graph, which the first SSP stage reads) from the solution ``(h, hu, hv)``; returns the
+        maximum cfl over the local dofs. ``choose_dt`` calls it with the step's initial solution; ``set_state``
+        with the restored one."""
         # COMPUTE edge_based_cfl
         rowptr_cMatrix, colind_cMatrix, Cx = self.transport.cterm_global[0].getCSRrepresentation()
         rowptr_cMatrix, colind_cMatrix, Cy = self.transport.cterm_global[1].getCSRrepresentation()
@@ -93,9 +96,9 @@ class RKEV(proteus.TimeIntegration.SSP):
         argsDict["g"] = self.transport.coefficients.g
         argsDict["numDOFsPerEqn"] = numDOFsPerEqn
         argsDict["lumped_mass_matrix"] = self.transport.ML
-        argsDict["h_dof_old"] = self.transport.u[0].dof
-        argsDict["hu_dof_old"] = self.transport.u[1].dof
-        argsDict["hv_dof_old"] = self.transport.u[2].dof
+        argsDict["h_dof_old"] = h_dof
+        argsDict["hu_dof_old"] = hu_dof
+        argsDict["hv_dof_old"] = hv_dof
         argsDict["b_dof"] = self.transport.coefficients.b.dof
         argsDict["csrRowIndeces_DofLoops"] = rowptr_cMatrix
         argsDict["csrColumnOffsets_DofLoops"] = colind_cMatrix
@@ -114,7 +117,12 @@ class RKEV(proteus.TimeIntegration.SSP):
         argsDict["tailwater_depth_dof"] = self.transport.tailwater_depth_dof
         argsDict["porosity_dof"] = self.transport.coefficients.porosity_dof
         argsDict["debug"] = 0
-        adjusted_maxCFL = self.transport.sw2d.calculateEdgeBasedCFL(argsDict)
+        return self.transport.sw2d.calculateEdgeBasedCFL(argsDict)
+
+    def choose_dt(self):
+        maxCFL = 1.0e-6
+        adjusted_maxCFL = self.calculateEdgeBasedCFL(self.transport.u[0].dof, self.transport.u[1].dof,
+                                                     self.transport.u[2].dof)
 
         # the cfl of a ghost dof comes from a truncated row (adjusted_maxCFL is the maximum over all
         # local dofs, ghosts included), so only the owned dofs count
@@ -214,14 +222,16 @@ class RKEV(proteus.TimeIntegration.SSP):
     #: *_dof_old arrays (the solution each stage starts from) change during a step, and so does dLow, which
     #: choose_dt computes from the step's initial state for the first stage; a failed step that is retried
     #: (NumericalSolution.restoreSystemStepState) must put them back. At a step boundary they are what the last
-    #: step left, which a hot start restores too
+    #: step left, which a hot start restores too. dLow is not carried: it is one value per nonzero of the rank's matrix
+    #: (a state that cannot move to another partition) and a function of the step's initial solution (u_dof_last)
+    #: and hEps, so set_state recomputes it with the restored values, bit for bit the one choose_dt computed
     def state(self):
         st = {"lstage": int(self.lstage)}
         for ci in range(self.nc):
             st["u_dof_last_%d" % ci] = self.u_dof_last[ci].copy()
             st["u_dof_lstage_%d" % ci] = self.u_dof_lstage[ci].copy()
         for name, v in vars(self.transport).items():
-            if (name.endswith("_dof_old") or name == "dLow") and isinstance(v, np.ndarray):
+            if name.endswith("_dof_old") and isinstance(v, np.ndarray):
                 st["transport_" + name] = v.copy()
         if getattr(self.transport, "hEps", None) is not None:
             # the dry-state tolerance is eps times the largest depth of the INITIAL condition (initDataStructures):
@@ -242,6 +252,8 @@ class RKEV(proteus.TimeIntegration.SSP):
                 a = getattr(self.transport, key[len("transport_"):], None)
                 if isinstance(a, np.ndarray):
                     a[:] = v
+        if getattr(self.transport, "dLow", None) is not None:
+            self.calculateEdgeBasedCFL(self.u_dof_last[0], self.u_dof_last[1], self.u_dof_last[2])
 
     def initializeTimeHistory(self, resetFromDOF=True):
         """
@@ -532,8 +544,9 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         # boundaryIndex and reflectingBoundaryIndex are derived from the mesh (normals, node materials), not state: a
         # hot start never takes a first step, so build them whenever they are missing, not only when firstStep
         if firstStep or self.model.boundaryIndex is None:
-            # Init boundaryIndex
-            assert self.model.boundaryIndex is None and self.model.normalx is not None, "Check boundaryIndex, normalx and normaly"
+            # Init boundaryIndex (again, when the first step is retried: preStep runs with firstStep True until a step is
+            # taken, and the rebuild gives the same arrays)
+            assert self.model.normalx is not None, "Check normalx and normaly"
             self.model.boundaryIndex = []
             for i in range(self.model.normalx.size):
                 if self.model.normalx[i] != 0 or self.model.normaly[i] != 0:

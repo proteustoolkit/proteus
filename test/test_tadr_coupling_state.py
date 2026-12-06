@@ -67,12 +67,20 @@ def test_the_state_is_a_copy_and_set_state_writes_in_place():
     assert a.q_v.min() >= 0.0
 
 
-def test_a_scheme_without_a_carried_mass_carries_none():
+def test_a_scheme_without_a_carried_mass_carries_only_the_mass_matrix():
+    """M_dof is state in every scheme (C0 round 21: each FCT stage moves it to M_low, so a retried step starts from the failed
+    attempt's M unless it is put back: 1.8e-12 in u on the tadr deck without the flow model's fluxes); the carried-mass owners
+    (the flag, the nodal density, the carried storage) are the edge-flux and Compatible schemes' only."""
     a = _coefficients(edge_flux=False, compatible=False)
     state = a.state()
-    assert not ({"M_dof", "M_carried", "rho_nodal", "carried_n"} & set(state))
+    assert "M_dof" in state
+    assert not ({"M_carried", "rho_nodal", "carried_n"} & set(state))
     b = _coefficients(edge_flux=False, compatible=False)
+    b.model.M_dof[:] = 0.0
+    rho = b.model.rho_nodal.copy()
     b.set_state(state)
+    np.testing.assert_array_equal(b.model.M_dof, a.model.M_dof)
+    np.testing.assert_array_equal(b.model.rho_nodal, rho)  # not touched
 
 
 def test_an_empty_carriedStorage_is_restored_empty():

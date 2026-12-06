@@ -1,0 +1,11 @@
+# dambreak_short_projection.ymf with the walls' velocity condition stated weak and its penalty on it, in place of the
+# deck's eb_penalty_constant 1e6 (a proteus: hint of dambreak.ymf): RANS3PF's Nitsche constant, as RANS2P's.
+extends: dambreak_short_projection.ymf
+remove:
+  - "solution_paths.discretizations[clsvof_projection].subproblems[flow].proteus"
+
+model:
+  strong_form:
+    condition_sets:
+      free_slip:
+        - {variable: v, type: slip, imposed: weak, penalty: 1.0e6}

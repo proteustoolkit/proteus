@@ -82,13 +82,16 @@ dependencies:
   # started in that window failed for a reason outside the commit under test.
   # To test against ymf's main on purpose, set the Actions variable YMF_REF
   # (a branch, tag or commit; see sdist.yml), or pip install it over this one.
-  # Replace this pip entry with a plain "- ymf >=0.3.4" conda dependency
+  # Replace this pip entry with a plain "- ymf >=0.3.6" conda dependency
   # once the feedstock lands. ymf-import-gmsh is not on PyPI: it stays at git.
   # 0.3.3: the nonlinear potential, div(-a grad(phi(u))), which proteus.ADRProblem
   # and test_strong_form read (cekees/ymf#19).
   # 0.3.4: a weakly imposed Dirichlet condition (imposed: weak, penalty, form)
   # and a stated quadrature degree, which proteus.ADRProblem and
   # test_weak_dirichlet_adr read (cekees/ymf#20, proteustoolkit/ymf#35).
+  # 0.3.6: a weak form's stabilization as terms (stabilization: on a weak form) and
+  # closure.write(weak_forms=True), which pro run calls so an archive does not claim
+  # closed without the weak form it solved (cekees/ymf#22, C51).
   #
   # proteus at runtime needs only the ymf core, whose one dependency is the
   # pyyaml above: Archiver writes the archive of record through ymf.archive.
@@ -103,5 +106,5 @@ dependencies:
   # scripts/ymf_run is never exercised. pint (ymf[units]) stays out: nothing
   # proteus ships imports ymf.units.
   - pip:
-    - ymf >=0.3.4
+    - ymf >=0.3.6
     - git+https://github.com/proteustoolkit/ymf-import-gmsh.git@main

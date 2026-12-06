@@ -16,6 +16,7 @@ model:
       kind: point
       fields: [h]
       file: island_wave_gauges.csv
+      active_time: [0.01, 12.0]            # the deck's activeTime=(0.01, T)
       points: [[6.81474, 16.05], [6.81474, 14.55], [6.81474, 13.05], [6.81474, 11.55],
                [9.36, 13.80], [10.36, 13.80], [12.96, 11.22], [15.56, 13.80]]
 

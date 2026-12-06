@@ -35,7 +35,10 @@ class ThetaScheme(TimeIntegration.BackwardEuler):
             u_dof_n_old = getattr(self.transport, 'u_dof_n_old', None)
             if u_dof_n_old is not None:
                 u_dof_n_old[:] = self.transport.u[1].dof          # gas (S_n)
-class RKEV(TimeIntegration.SSP):
+from proteus.kernels.SSPStages import SSPStageState
+
+
+class RKEV(SSPStageState, TimeIntegration.SSP):
     from proteus import TimeIntegration
     """
     Wrapper for SSPRK time integration using EV

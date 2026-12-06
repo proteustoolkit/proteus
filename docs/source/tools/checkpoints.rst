@@ -44,6 +44,19 @@ The solver state is written
   latest write is in the archive: after a crash, ``parun -H -t <the time of that frame>`` continues exactly from
   it, and the run loses at most N frames.
 
+What the state holds: ``--state-mode`` (``pro run --state-mode``, ``RunOptions.stateMode``)
+-----------------------------------------------------------------------------------------
+
+``full``, the default, writes every lagged array of the models. ``dofs`` leaves out the coupled fields at the
+quadrature points that a hot start rebuilds exactly from the restored solution (``q|grad(u)``, ``q|velocity``,
+``ebq|velocity``, the numerical flux's copy of the exterior values, and for most kernels ``q|u``, ``ebqe|u`` and
+``q|m``), and keeps what it cannot rebuild: the dofs and the solver's unknowns, the time integration's history
+(``m_last``, ``dtLast``), the shock capturing and subgrid error lags, VOF's mass-corrected values and the step
+controllers'. Which fields a kernel leaves out is ``NumericalSolution._CoupledFields._REBUILT_BY_MODULE``: a kernel
+is listed only where the state oracle (``test/test_state_oracle.py``) measured a hot start without them bitwise equal
+to the uninterrupted run, so a kernel that is not listed writes everything. A hot start reads an archive of either
+mode, on the same or another number of ranks.
+
 A hot start from a frame that carries no state says so on the log and in one ``RuntimeWarning``: ``frame 4 carries
 the solution only: the archive holds the solver state of step 6 only``.
 

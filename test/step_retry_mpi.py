@@ -19,7 +19,7 @@ system step controller (Sequential_MinAdaptiveModelStep_SS has no deck of its ow
 RAISERANK=r raises a ValueError on rank r only, at its first archive write (NS_base.archiveInitialSolution), as one
 rank's Archiver did in a 4096-rank run whose other ranks then waited in a collective until the wall time ran out.
 FT and OPTS set the final time and the deck's other options, DTOUT the archive interval (default FT);
-SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck); STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
+SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck); STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
 parun's file arguments ("x_so.py", "x_p.py x_n.py" or "--SWEs x.py") and OPTS the whole -C string.
 """
 import glob, os, runpy, shutil, sys
@@ -58,6 +58,14 @@ def boundary_integral_gauges(pList, nList):
             n.auxiliaryVariables = list(getattr(n, "auxiliaryVariables", [])) + [gauge]
 
 
+if os.environ.get("NOSTATE"):
+    # NOSTATE=<class>[,<class>...] (a class of proteus.TimeIntegration or proteus.StepControl): its state() returns None, so
+    # the run archives and restores nothing of it: the control of a hot start test of that owner's state
+    from proteus import StepControl, TimeIntegration
+    for _name in os.environ["NOSTATE"].split(","):
+        _cls = getattr(TimeIntegration, _name, None) or getattr(StepControl, _name)
+        _cls.state = lambda self: None
+
 _init = NS.NS_base.__init__
 def init(self, so, pList, nList, *args, **kwargs):
     if os.environ.get("NOHOTSTARTMODE"):
@@ -91,8 +99,27 @@ def init(self, so, pList, nList, *args, **kwargs):
     result = _init(self, so, pList, nList, *args, **kwargs)
     if os.environ.get("STATEDUMP"):
         install_state_dump(self)
+    if os.environ.get("ITSLOG"):
+        install_its_log(self)
     return result
 NS.NS_base.__init__ = init
+
+
+def install_its_log(ns):
+    """ITSLOG=<file>: one line per accepted model step, ``<model> <t_model> <dt_model> <its> <rank>``: the step the model's step
+    controller just took and the Newton iterations of its nonlinear solve (the finest level's). A hot start's first steps
+    against the uninterrupted run's show whether the step sequence and the solver work continue."""
+    from proteus import Comm
+    rank = Comm.get().rank()
+    for model in ns.modelList:
+        controller = model.stepController
+        original = controller.updateTimeHistory
+        def updateTimeHistory(*args, _orig=original, _model=model, _c=controller, **kwargs):
+            with open(os.environ["ITSLOG"], "a") as f:
+                f.write("%s %.17g %.17g %d %d\n" % (_model.name, _c.t_model, _c.dt_model,
+                                                    _model.solver.solverList[-1].its, rank))
+            return _orig(*args, **kwargs)
+        controller.updateTimeHistory = updateTimeHistory
 
 
 def install_state_dump(ns):
@@ -350,6 +377,9 @@ if os.environ.get("WALLLIMIT"):
 if os.environ.get("STATEEVERY"):
     # --state-every N: the solver state with every N-th frame (default: the final step and checkpoints only)
     sys.argv += ['--state-every', os.environ["STATEEVERY"]]
+if os.environ.get("STATEMODE"):
+    # --state-mode full|dofs: what the solver state holds (default full)
+    sys.argv += ['--state-mode', os.environ["STATEMODE"]]
 # the source tree's driver when there is one: an installed parun is a copy made at install time
 PARUN = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "scripts", "parun")
 runpy.run_path(PARUN if os.path.isfile(PARUN) else shutil.which('parun'), run_name='__main__')

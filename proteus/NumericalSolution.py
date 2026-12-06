@@ -122,8 +122,39 @@ class _CoupledFields(object):
     def _key(store, key):
         return "%s|%s|%d" % (store, key[0], key[1])
 
+    #: The fields a ``stateMode`` of ``dofs`` leaves out of the archive, by the kernel module of the model whose
+    #: they are: ``(rebuilt always, rebuilt unless the model is one that MCorr corrects)``, as ``fnmatch`` patterns
+    #: on ``<store>|<name>|<component>``. A field is listed only where a hot start measured without it is bitwise
+    #: the uninterrupted run (test_state_oracle.py: ``test_a_dofs_state_...``, on damBreakLevelSet and bed_sediment):
+    #: a coupled field one model reads before the model that owns it has refreshed it is state, and which they are
+    #: depends on the deck's model order, so a kernel that is not listed (Richards, ADR, SW2DCV, ...) writes all of
+    #: them. ``ebqe|grad(u)|*`` is never left out (NCLS3P's is read by MCorr3P first in bed_sediment); VOF's
+    #: ``q|u``, ``ebqe|u`` and ``q|m`` are state (MCorr's postStep writes the mass-corrected value into them).
+    _REBUILT_ALWAYS = ("q|grad(u)|*", "numericalFlux.ebqe|*", "q|velocity|*", "ebq|velocity|*", "q|H(u)|*")
+    _REBUILT_VALUES = ("q|u|*", "ebqe|u|*", "q|m|*")
+    _REBUILT_BY_MODULE = {"proteus.kernels.RANS2P": True, "proteus.kernels.RANS3PF": True,
+                          "proteus.kernels.RANS3PSed": True, "proteus.kernels.Pres": True,
+                          "proteus.kernels.PresInit": True, "proteus.kernels.PresInc": True,
+                          "proteus.kernels.NCLS": True, "proteus.kernels.NCLS3P": True,
+                          "proteus.kernels.RDLS": True, "proteus.kernels.MCorr": True,
+                          "proteus.kernels.MCorr3P": True, "proteus.kernels.VOS3P": True,
+                          "proteus.kernels.VOF3P": True,
+                          #the values stay: MCorr's correction writes them
+                          "proteus.kernels.VOF": False}
+
+    def rebuilt(self):
+        """The ``fnmatch`` patterns of the fields of this model that a hot start rebuilds (``stateMode`` ``dofs``)."""
+        values = self._REBUILT_BY_MODULE.get(type(self.lm.coefficients).__module__)
+        if values is None:
+            return ()
+        return self._REBUILT_ALWAYS + (self._REBUILT_VALUES if values else ())
+
     def state(self):
-        return {self._key(store, key): v.copy() for (store, key), v in self.ns._coupledFields(self.lm)} or None
+        import fnmatch
+        rebuilt = self.rebuilt() if self.ns.stateMode == "dofs" else ()
+        fields = {self._key(store, key): v.copy() for (store, key), v in self.ns._coupledFields(self.lm)
+                  if not any(fnmatch.fnmatch(self._key(store, key), pat) for pat in rebuilt)}
+        return fields or None
 
     def set_state(self, state):
         for (store, key), v in self.ns._coupledFields(self.lm):
@@ -258,6 +289,11 @@ class NS_base(object):  # (HasTraits):
         #the solver state is written at the final step, at a checkpoint, and at every stateEvery-th frame (0: not
         #otherwise); a frame carries the solution only, as before the state existed (--state-every)
         self.stateEvery = int(getattr(opts, 'stateEvery', 0) or 0)
+        #what the solver state holds (--state-mode): "full" every array of the owners' state() (the default);
+        #"dofs" leaves out the coupled fields a hot start rebuilds (_CoupledFields._REBUILT_BY_MODULE)
+        self.stateMode = getattr(opts, 'stateMode', 'full') or 'full'
+        if self.stateMode not in ("full", "dofs"):
+            raise ValueError("stateMode must be 'full' or 'dofs', not %r" % (self.stateMode,))
         if self.stateEvery < 0:
             raise ValueError("stateEvery must be 0 (the final step and checkpoints only) or a number of frames, not %r"
                              % (self.stateEvery,))
@@ -284,6 +320,8 @@ class NS_base(object):  # (HasTraits):
         self._solverStateRead = {}
         #the models whose state was moved to this partition (continue hot start, M1)
         self._solverStateMoved = set()
+        #models whose frame cannot be read (femSpace has no readFunctionXdmf): their dofs come from the solver state
+        self._dofsFromState = set()
         if self.hotStartMode not in ('continue', 'restart'):
             raise ValueError("hotStartMode must be 'continue' or 'restart', not %r" % (self.hotStartMode,))
         from . import Comm
@@ -715,7 +753,13 @@ class NS_base(object):  # (HasTraits):
                     for cj in range(lm.coefficients.nc):
 
                         if not isinstance(self.pList[0].domain,Domain.PUMIDomain):
-                          lm.u[cj].femSpace.readFunctionXdmf(self.ar[index],lm.u[cj],tCount)
+                          if hasattr(lm.u[cj].femSpace, "readFunctionXdmf"):
+                            lm.u[cj].femSpace.readFunctionXdmf(self.ar[index],lm.u[cj],tCount)
+                          else:
+                            # a space whose frame this run cannot read (the discontinuous Galerkin spaces): its dofs
+                            # are the solver state's (``dof<ci>`` of the unknowns owner), put back by
+                            # restoreSolverStates, which refuses a hot start that has no usable state
+                            self._dofsFromState.add(m.name)
                         lm.setFreeDOF(lu)
                         lm.timeIntegration.tLast = time
                         lm.timeIntegration.t = time
@@ -1544,6 +1588,10 @@ class NS_base(object):  # (HasTraits):
             obj = getattr(lm, owner, None)
             if obj is not None and hasattr(obj, "state"):
                 yield owner, obj
+        controller = getattr(model, "stepController", None)
+        if controller is not None and hasattr(controller, "state"):
+            # the model's step controller: the linear initial-guess predictor's history (C14 round 4)
+            yield "stepController", controller
         if model is self.modelList[0]:
             # one system step for all the models: kept with the first
             yield "systemStep", _SystemStep(self.systemStepController)
@@ -1984,6 +2032,13 @@ class NS_base(object):  # (HasTraits):
         self._solverStateRead = {}
         self._solverStateMoved = set()
         usable = [self._solverStateUsable(m, index, tCount) for index, m in enumerate(self.modelList)]
+        if not all(usable) and self._dofsFromState:
+            raise RuntimeError("Hot start of %s: the archived frame of the dofs cannot be read for this finite element "
+                               "space (it has no readFunctionXdmf), so the dofs come from the archived solver state, "
+                               "and the state of this step is not usable%s. Hot start (continue) from a step whose "
+                               "state was written by this partition (or another one the state can be moved to)."
+                               % (", ".join(sorted(self._dofsFromState)),
+                                  "" if self.hotStartMode == "continue" else " in mode restart, which does not read it"))
         if not all(usable):
             self._solverStateRead = {}
             if self.hotStartMode == "continue":
@@ -1991,7 +2046,7 @@ class NS_base(object):  # (HasTraits):
             return False
         for index, m in enumerate(self.modelList):
             self._applySolverState(m, index)
-            if m.name in self._solverStateMoved and index in self._archivedDofs:
+            if (m.name in self._solverStateMoved or m.name in self._dofsFromState) and index in self._archivedDofs:
                 # moved to another partition: the frame was read through this partition's node numbering, which is
                 # not the writing run's; the dofs the state carried (put back just now) are the archived ones
                 lm = m.levelModelList[-1]
@@ -2151,6 +2206,10 @@ class NS_base(object):  # (HasTraits):
                     continue
                 kind, key = name[len(prefix):].split(".", 1)
                 st[key] = value if kind == "a" else value.reshape(-1)[0].item()
+            if not st and owner == "coupledFields":
+                logEvent("Hot start: the coupled fields of model %s were not archived (--state-mode dofs): "
+                         "rebuilt from the restored solution" % model.name, level=0)
+                continue
             if not st:
                 logEvent("Hot start: no lag state archived for %s of model %s; "
                          "restarting its history from the restart state" % (owner, model.name), level=0)

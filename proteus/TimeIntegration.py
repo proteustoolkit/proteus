@@ -1827,6 +1827,13 @@ class ExplicitRK_base(TI_base):
     """
     def __init__(self,transport,timeOrder=1,nStages=1,runCFL=0.1,usingDTinMass=True):
         TI_base.__init__(self,transport)
+        if not hasattr(transport, "elementResidual"):
+            # the kernel level models (NCLS, VOF, ...) have no element residual array: they evaluate their residual in
+            # the kernel and integrate with their own explicit schemes, which are SSP subclasses (NCLS.RKEV, VOF.RKEV)
+            raise RuntimeError("%s needs a level model that keeps its element residual (proteus.Transport.OneLevelTransport: "
+                               "the discontinuous Galerkin decks), and %s does not; the kernel level models integrate "
+                               "explicitly with their own SSP schemes (proteus.kernels.NCLS.RKEV, VOF.RKEV)"
+                               % (type(self).__name__, type(transport).__name__))
         self.isAdaptive=True
         self.timeOrder  = timeOrder   #order of approximation
         self.nStages= nStages #number of stages total
@@ -2262,6 +2269,31 @@ class ExplicitRK_base(TI_base):
         self.lstage = 0
         self.dtLast = self.dt
     #end updateTimeHistory
+    def state(self):
+        """The state contract (see ``TI_base.state``): slot 0 of the stage values, u^n's mass ``m`` and spatial residual
+        ``res`` at the quadrature points / element dofs, per component. ``updateTimeHistory`` writes them from the last
+        stage of the step just taken; a hot start's spin-up rebuilds them from the restart state, with the residual
+        evaluated at the time the first stage of the next step will use (``t^n + d_0 dt``) instead of ``t^n``, and from
+        the archived dofs. Slots 1..nStages are written by each stage before the next one reads them, ``lstage`` is 0
+        between steps, ``dtLast`` is overwritten by ``updateTimeHistory`` before ``choose_dt`` reads it, and the
+        substeps are regenerated: nothing else carries."""
+        st = {}
+        for term in self.eqTerms:
+            for ci in sorted(self.stageValues[term]):
+                st["%s0_%d" % (term, ci)] = numpy.array(self.stageValues[term][ci][0], copy=True)
+        return st
+
+    def state_spaces(self):
+        return dict((key, "E") for key in self.state())
+
+    def set_state(self, st):
+        for term in self.eqTerms:
+            for ci in sorted(self.stageValues[term]):
+                value = st.get("%s0_%d" % (term, ci))
+                if value is not None and numpy.shape(value) == self.stageValues[term][ci][0].shape:
+                    self.stageValues[term][ci][0][:] = value
+        self.lstage = 0
+
     def setFromOptions(self,nOptions):
         """
         allow classes to set various numerical parameters

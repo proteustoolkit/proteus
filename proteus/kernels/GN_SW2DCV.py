@@ -490,8 +490,9 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
 
     def preStep(self, t, firstStep=False):
         if firstStep:
-            # Init boundaryIndex
-            assert self.model.boundaryIndex is None and self.model.normalx is not None, "Check boundaryIndex, normalx and normaly"
+            # Init boundaryIndex (again, when the first step is retried: preStep runs with firstStep True until a step is
+            # taken, and the rebuild gives the same arrays)
+            assert self.model.normalx is not None, "Check normalx and normaly"
             self.model.boundaryIndex = []
             for i in range(self.model.normalx.size):
                 if self.model.normalx[i] != 0 or self.model.normaly[i] != 0:

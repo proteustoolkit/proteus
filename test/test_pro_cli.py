@@ -755,8 +755,13 @@ def test_weak_writes_both_formulations_of_a_velocity_pressure_system(tmp_path):
     assert forms["proteus_galerkin"]["solution_spaces"]["trial"] == "H1(Ω)² × L2(Ω)"
     assert forms["proteus_supg_pspg"]["solution_spaces"]["trial"] == "H1(Ω)² × H1(Ω)"
     assert forms["proteus_galerkin"]["bilinear"].splitlines()[2] == "p: - ∫Ω (v_0, v_1)·∇q dx"
-    assert "Σ_K τ_K" in forms["proteus_supg_pspg"]["bilinear"]
+    assert "Σ_K ∫K τ_v R_m" in forms["proteus_supg_pspg"]["bilinear"]
     assert forms["proteus_supg_pspg"]["stabilization_method"] == "SUPG/PSPG"
+    # the stabilization as terms (C51), with Proteus's tau, not a sentence naming a class
+    block = forms["proteus_supg_pspg"]["stabilization"]
+    assert (block["method"], block["tau"], block["lagged"]) == ("ASGS", "element_size", False)
+    assert block["constants"] == {"c_nu": 4.0, "c_a": 2.0, "hFactor": 1.0}
+    assert forms["proteus_galerkin"]["stabilization"] == {"method": "none", "shock_capturing": "none"}
 
 
 def test_weak_will_not_make_a_discretization_ambiguous(tmp_path):

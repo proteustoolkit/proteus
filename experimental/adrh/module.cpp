@@ -35,6 +35,9 @@ template <int nS> using TransportStepFunctor = adrh::generated::TransportStepCoe
 // Hamiltonian nonlinear in grad u: d(dH)/d(grad u) by dual numbers)
 template <int nS> using ReacdiffFunctor = adrh::generated::ReacdiffCoefficients<nS>;
 template <int nS> using RdlsNoscFunctor = adrh::generated::RdlsNoscCoefficients<nS>;
+// RDLS as proteus's kernel runs it: the spec's sub-problem and the background diffusion proteus adds (a stated diffusion term of the
+// constructed variant, generator/make_inputs.py rdls_proteus); fields (phi_s, h_phi, h_e)
+template <int nS> using RdlsProteusFunctor = adrh::generated::RdlsProteusCoefficients<nS>;
 // slice 3: RDLS (SUPG template) and MCorr (the Galerkin form of engine.h) from their sub-problems of the spec
 template <int nS> using RDLSFunctor = adrh::generated::RDLSCoefficients<nS>;
 template <int nS> using MCORRFunctor = adrh::generated::MCORRCoefficients<nS>;
@@ -227,6 +230,7 @@ py::object withGenerated(const std::string &kernel, F &&f)
   if (kernel == "reacdiff") return f(ReacdiffFunctor<nS>{});
   if (kernel == "rdls_nosc") return f(RdlsNoscFunctor<nS>{});
   if (kernel == "rdls") return f(RDLSFunctor<nS>{});
+  if (kernel == "rdls_proteus") return f(RdlsProteusFunctor<nS>{});
   if (kernel == "mcorr") return f(MCORRFunctor<nS>{});
   if (kernel == "porous_rdls") return f(PorousRDLSFunctor<nS>{});
   if (kernel == "porous_mcorr") return f(PorousMCORRFunctor<nS>{});
@@ -1015,6 +1019,54 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
                                            R.mutable_data(), J.mutable_data());
           }
           return py::make_tuple(R, J);
+        }
+        return py::tuple();
+      });
+    });
+  });
+  // What a Galerkin functor hands the other models at the points of every element (MCorr: q_u, q_r, and q_n from grad u): u, the
+  // functor's reaction r (T.r[0], the spec's) and grad u at each point. fields as generated_galerkin's. Returns u, r (nE, nQ) and
+  // grad u (nE, nQ, nS).
+  m.def("generated_galerkin_points", [](const std::string &kernel, int nd, Arr xn, Arr u, Arr qp, Arr fields) {
+    return dispatchSpace(nd, "p1", [&](auto spaceTag) {
+      using S = decltype(spaceTag);
+      return withGenerated<S::nS>(kernel, [&](auto functor) -> py::tuple {
+        using C = decltype(functor);
+        constexpr int nS = S::nS, nD = S::nDOF;
+        if constexpr (!adrh::Available<C>::value || !kGalerkin<C>) throw std::invalid_argument("no generated Galerkin functor of this name in this dimension");
+        else
+        {
+          const int nE = xn.shape(0), nQ = qp.shape(0);
+          if (fields.ndim() != 3 || fields.shape(0) != nE || fields.shape(1) != nQ || fields.shape(2) != C::nFields)
+            throw std::invalid_argument("fields must be (nE, nQ, " + std::to_string(C::nFields) + ") for this functor");
+          C coef;
+          coef.fields = fields.data(); coef.nQ = nQ;
+          py::array_t<double> qu({nE, nQ}), qr({nE, nQ}), qg({nE, nQ, nS});
+          {
+            py::gil_scoped_release release;
+            for (int eN = 0; eN < nE; ++eN)
+            {
+              const C Ce = coef.bindElement(eN);
+              adrh::PointGeometry<S> G;
+              for (int q = 0; q < nQ; ++q)
+              {
+                G.compute(xn.data() + eN * nD * 3, qp.data() + q * nS);
+                double uq[1] = {0.0}, gu[1][nS] = {};
+                for (int b = 0; b < nD; ++b)
+                {
+                  uq[0] += u.data()[eN * nD + b] * G.w[b];
+                  for (int I = 0; I < nS; ++I) gu[0][I] += u.data()[eN * nD + b] * G.gw[b][I];
+                }
+                adrh::Terms<1, nS> T;
+                T.zero();
+                Ce.bindPoint(q).evaluate(0.0, G.x, uq, gu, T);
+                qu.mutable_data()[eN * nQ + q] = uq[0];
+                qr.mutable_data()[eN * nQ + q] = T.r[0];
+                for (int I = 0; I < nS; ++I) qg.mutable_data()[(eN * nQ + q) * nS + I] = gu[0][I];
+              }
+            }
+          }
+          return py::make_tuple(qu, qr, qg);
         }
         return py::tuple();
       });

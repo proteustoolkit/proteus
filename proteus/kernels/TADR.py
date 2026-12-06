@@ -127,7 +127,10 @@ class NumericalFlux(Advection_DiagonalUpwind_Diffusion_IIPG_exterior):
             getDiffusiveFluxBoundaryConditions)#,
             #getPeriodicBoundaryConditions)#
   
-class RKEV(TimeIntegration.SSP):
+from proteus.kernels.SSPStages import SSPStageState
+
+
+class RKEV(SSPStageState, TimeIntegration.SSP):
     """
     Wrapper for SSPRK time integration using EV
 
@@ -839,8 +842,12 @@ class Coefficients(TC_base):
         if m is None or not hasattr(self, "q_v_old"):
             return None
         out = {k: np.array(getattr(self, k), copy=True) for k in self._state_arrays if hasattr(self, k)}
-        if getattr(m, '_use_edge_flux', 0):
+        if hasattr(m, 'M_dof'):
+            # also without the flow model's fluxes: every FCT stage moves M_dof to M_low (_adoptFluidMass), so a
+            # step that is retried starts from the failed attempt's M unless it is put back (a roundoff-level
+            # difference, 3e-16 in M, 1.8e-12 in u after the retried step)
             out["M_dof"] = np.array(m.M_dof, copy=True)
+        if getattr(m, '_use_edge_flux', 0):
             out["M_carried"] = 1 if getattr(m, '_M_carried', False) else 0
             # the nodal density the flow model's next preStep reads (it takes it only once every node is positive)
             out["rho_nodal"] = np.array(m.rho_nodal, copy=True)
@@ -864,6 +871,7 @@ class Coefficients(TC_base):
                 getattr(self, k)[...] = state[k]
         if "M_dof" in state:
             m.M_dof[:] = state["M_dof"]
+        if "M_carried" in state:
             m._M_carried = bool(state["M_carried"])
             m.rho_nodal[:] = state["rho_nodal"]
         if "carried_n" in state and hasattr(m, 'carriedStorage'):
