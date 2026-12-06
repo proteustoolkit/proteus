@@ -892,7 +892,8 @@ class _InitialGuessPredictorState(object):
     step size ``dt^n`` and a flag that there is a history. A hot start's spin-up saves the restart state into both
     slots and clears the flag, so its first step starts Newton from ``y^n`` instead of the extrapolation: another
     iteration count, another step size (``choose_dt_model`` reads the count), another step sequence. The state is
-    carried for the finest level, as the other solver unknowns are; ``un`` is carried too because the archived dofs are
+    carried for the finest level, as the other solver unknowns are (the coarse levels' history never reaches the
+    solution: ``test_the_coarse_levels_history_does_not_reach_the_solution``); ``un`` is carried too because the archived dofs are
     not always the last Newton iterate (a flux corrected solution), and what ``setInitialGuess`` extrapolates from is
     the iterate. Nothing is carried when the predictor is off.
     """
@@ -1141,6 +1142,31 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
         #can use norm of mt or cfl or something else
         self.use_cfl_for_initial_dt = True
         self.cfl_for_initial_dt = 0.001
+    def state(self):
+        """The predictor's history (``_InitialGuessPredictorState``) and the weights of the error norm: the temporal
+        error is measured against ``atol + rtol |m^n|`` with ``m^n`` of the last accepted step
+        (``updateTimeHistory``), so a step that follows a hot start needs the weights the uninterrupted run had, one
+        row per element and quadrature point (space E), not the unit weights of a controller that has taken no step."""
+        st = _InitialGuessPredictorState.state(self) or {}
+        if self.errorNorm is not None:
+            for ci, norm in self.errorNorm.items():
+                st["errorWeight_%d" % ci] = numpy.array(norm.weight, copy=True)
+        return st or None
+
+    def state_spaces(self):
+        spaces = _InitialGuessPredictorState.state_spaces(self)
+        if self.errorNorm is not None:
+            spaces.update(("errorWeight_%d" % ci, "E") for ci in self.errorNorm)
+        return spaces
+
+    def set_state(self, state):
+        if "predictorHistoryIsValid" in state:
+            _InitialGuessPredictorState.set_state(self, state)
+        for ci, norm in (self.errorNorm or {}).items():
+            weight = state.get("errorWeight_%d" % ci)
+            if weight is not None and numpy.shape(weight) == norm.weight.shape:
+                norm.weight[:] = weight
+
     def setInitialGuess(self,uList,rList):
         """
         for now ignore time integrations predictor since that is for m and not u by default ...

@@ -158,6 +158,19 @@ def test_a_hot_start_continues_the_predictor_serially_bitwise(tmp_path):
     assert np.array_equal(_u(full), _u(hot))
 
 
+def test_the_coarse_levels_history_does_not_reach_the_solution(tmp_path):
+    """The state carries the predictor's history of the finest level only. A two-level column (21 -> 41 nodes: the
+    coarse level builds and predicts its own unknowns too) continues bitwise anyway: Newton solves on the finest level
+    and nothing of the coarse levels' unknowns reaches it (``multilevelNonlinearSolver = Newton``; a nested iteration
+    or FAS solver would read them, and no deck selects one with this controller)."""
+    levels = {"NLEVELS": "2"}
+    full = _run(tmp_path, "full", extra=levels)
+    hot = _hot(tmp_path, "levels", 1, 1, levels)
+    assert len(_u(full)) == 41
+    assert np.array_equal(_steps(full, float(T0)), _steps(hot, float(T0)))
+    assert np.array_equal(_u(full), _u(hot))
+
+
 def test_without_the_state_a_hot_start_starts_its_first_newton_from_u_n(tmp_path):
     """The control: with the controller's state taken away the continued run is the 5e-11 off one."""
     acting = {}
@@ -182,3 +195,41 @@ def test_a_hot_start_continues_the_predictor_on_ranks(tmp_path, ranks):
         assert difference == 0.0
     else:
         assert difference < 1.0e-12, difference
+
+
+def test_gustafsson_carries_the_weights_of_its_error_norm():
+    """GustafssonFullNewton's temporal error is measured against atol + rtol |m^n| (``WeightedNorm.setWeight`` in
+    ``updateTimeHistory``): the first step after a hot start needs the weights the uninterrupted run holds, not the
+    unit weights of a controller that has taken no step. They are state, one row per element (space E)."""
+    from proteus import StepControl
+    from proteus.LinearAlgebraTools import WeightedNorm
+
+    def controller(weights=None):
+        c = object.__new__(StepControl.GustafssonFullNewton_dt_controller)
+        c.useInitialGuessPredictor = True
+        c.predictorHistoryIsValid = True
+        c.dt_nm1 = 0.25
+        c.uListSave = [np.array([2.0, 4.0])]
+        c.unm1ListSave = [np.array([1.0, 3.0])]
+        c.errorNorm = {0: WeightedNorm((5, 3), 1.0e-5, 1.0e-3)}
+        if weights is not None:
+            c.errorNorm[0].setWeight(weights)
+        return c
+
+    m = np.random.RandomState(1).rand(5, 3)
+    old = controller(m)
+    state = old.state()
+    assert set(state) == {"predictorHistoryIsValid", "dt_nm1", "un", "unm1", "errorWeight_0"}
+    assert old.state_spaces()["errorWeight_0"] == "E" and old.state_spaces()["un"] == "U"
+    new = controller()
+    assert not np.array_equal(new.errorNorm[0].weight, old.errorNorm[0].weight)
+    new.set_state(state)
+    assert np.array_equal(new.errorNorm[0].weight, old.errorNorm[0].weight)
+    # the same error is the same norm
+    error = np.random.RandomState(2).rand(5, 3)
+    assert new.errorNorm[0].norm(error, 2) == old.errorNorm[0].norm(error, 2)
+    # without a predictor the weights are still carried; a controller with no error norm (BackwardEuler) carries none
+    old.useInitialGuessPredictor = False
+    assert set(old.state()) == {"errorWeight_0"}
+    old.errorNorm = None
+    assert old.state() is None
