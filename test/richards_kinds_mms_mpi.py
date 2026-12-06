@@ -12,13 +12,16 @@ imposing it has to give the answer of the scheme. The model starts from the exac
 discrete steady state (Newton at each step).
 
 Environment: KINDS (left=strong,bottom=weak,right=none,top=none: a wall left out has no condition; `bare` = a bare function in a
-declared setter), DECLARE (0: a plain setter, the kinds are not read), ALL (strong: coefficients.forceStrongConditions, every
+declared setter), SEEPAGE (a wall name: a seepage face, the kernel's own switch between psi = 0 and no flux; the exact solution does
+not hold there, so rms is only a number to compare across ranks; NOHANDBACK=1 is the control, the behaviour before C0 round 22),
+ORACLE (1: serial only, the Jacobian against finite differences at a state of psi ~ 0 +- 0.01, where the seepage faces flip), DECLARE (0: a plain setter, the kinds are not read), ALL (strong: coefficients.forceStrongConditions, every
 Dirichlet face strong: the legacy path), ANGLE (degrees of the gravity from -y toward +x; 0 = vertical, the left and right walls
 then carry no flux and may be 'none'), NN (nodes per side), PART_TYPE (node | element), NSTEPS.
 Rank 0 prints one line ``RESULT {json}``.
 """
 import json
 import os
+import sys
 
 from proteus import runtime
 comm = runtime.start()
@@ -45,6 +48,9 @@ allStrong = os.environ.get("ALL") == "strong"
 part = {"element": MeshTools.MeshParallelPartitioningTypes.element,
         "node": MeshTools.MeshParallelPartitioningTypes.node}[os.environ.get("PART_TYPE", "node")]
 DT = 1.0e4
+seepWall = os.environ.get("SEEPAGE")
+if os.environ.get("NOHANDBACK"):
+    Richards.HAND_BACK_SEEPAGE_FLIPS = False
 
 ALPHA, C, D = 3.0, 0.1, 0.8
 gvec = np.array([-np.sin(angle), -np.cos(angle), 0.0])      # unit; the flow is q = -K (grad psi - g)
@@ -82,13 +88,14 @@ o.parallelPartitioningType = part
 o.nLayersOfOverlapForParallel = 1
 
 KsTypes = np.ones((2, 2), 'd')
+seepage = (lambda flag: int(tag.get(flag) == seepWall)) if seepWall else None
 p = defaults.Physics_base(nd=2, name="richards_kinds")
 p.domain = domain
 p.LevelModelType = Richards.LevelModel
 p.coefficients = Richards.Coefficients(2, KsTypes, np.zeros(2), np.full(2, ALPHA), np.zeros(2), np.ones(2),
                                        gravity=gvec, density=1.0, beta=0.0, diagonal_conductivity=True, PSK_type='Gardner',
                                        penalty_constant=2.0, penalty_power=1.0, STABILIZATION_TYPE=0, LUMPED_MASS_MATRIX=False,
-                                       FCT=False, forceStrongConditions=allStrong,
+                                       FCT=False, forceStrongConditions=allStrong, getSeepageFace=seepage,
                                        diagnostics=('boundary_flux',) if os.environ.get("DIAG") else ())
 
 
@@ -139,6 +146,11 @@ ns = NumericalSolution.NS_base(so, [p], [n], so.sList, runtime.RunOptions())
 ns.calculateSolution("richards_kinds")
 
 lm = ns.modelList[0].levelModelList[-1]
+oracle = None
+if os.environ.get("ORACLE"):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import jacobian_oracle
+    oracle = jacobian_oracle.check_model(lm)
 mesh = lm.mesh
 dof = np.asarray(lm.u[0].dof)
 X = np.asarray(mesh.nodeArray)
@@ -152,6 +164,7 @@ heldErr = 0.0
 if force is not None:
     for dofN, g in force.DOFBoundaryConditionsDict.items():
         heldErr = max(heldErr, abs(dof[dofN] - g(force.DOFBoundaryPointDict[dofN], 0.0)))
+seepOn = int(((nf.isDOFBoundary[0] > 0) & (np.asarray(lm.coefficients.isSeepageFace)[:, None] > 0)).sum()) if seepWall else 0
 weak = int(nf.isDOFBoundary[0].sum())
 strongPts = int(nf.isStrongBoundary[0].sum())
 openPts = int(nf.isOpenBoundary[0].sum())
@@ -172,9 +185,11 @@ from mpi4py import MPI
 mc = comm.comm.tompi4py()
 sq, nn_ = mc.allreduce(sq, MPI.SUM), mc.allreduce(int(nOwned), MPI.SUM)
 mx, heldErr = mc.allreduce(mx, MPI.MAX), mc.allreduce(heldErr, MPI.MAX)
-weak, strongPts, openPts, both, kernPts, nForced = (mc.allreduce(v, MPI.SUM) for v in (weak, strongPts, openPts, both, kernPts, nForced))
+weak, strongPts, openPts, both, kernPts, nForced, seepOn = (mc.allreduce(v, MPI.SUM) for v in (weak, strongPts, openPts, both, kernPts, nForced, seepOn))
+norm2 = float(mc.allreduce(float(np.sum(dof[:nOwned] ** 2)), MPI.SUM))
 if comm.rank() == 0:
     print("RESULT " + json.dumps(dict(nn=nn, kinds=kinds, declare=declare, ranks=comm.size(), angle=float(os.environ.get("ANGLE", "0")),
                                       rms=(sq / nn_) ** 0.5, linf=mx, weakPts=weak, strongPts=strongPts, openPts=openPts,
-                                      bothPts=both, kernelPts=kernPts, forcedDofs=nForced, heldErr=heldErr, jacobianEvals=its, diagPts=diagPts,
+                                      bothPts=both, kernelPts=kernPts, forcedDofs=nForced, heldErr=heldErr, jacobianEvals=its, diagPts=diagPts, seepage=seepWall, seepageOnPts=seepOn, norm2=norm2,
+                                      oracle=None if oracle is None else {k: oracle.get(k) for k in ('maxErr', 'worstBlock', 'maxErrAll', 'h', 'nForced', 'ndof')},
                                       forceStrongConditions=bool(getattr(lm, "forceStrongConditions", lm.coefficients.forceStrongConditions)))), flush=True)
