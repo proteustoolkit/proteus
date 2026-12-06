@@ -217,17 +217,17 @@ def test_stabilization_is_read_through_ymf_and_its_older_spellings_fold(dambreak
     """``lagged``, ``beta``, ``reference``, ``tau`` reach the numerics and coefficients; ``lag``, ``sc_beta``,
     ``sc_uref`` (what the dispatcher read before) dispatch to the same cells."""
     spec, older = copy.deepcopy(dambreak), copy.deepcopy(dambreak)
-    for doc, block in ((spec, {"method": "SUPG", "tau": "element_size", "lagged": "true",
+    for doc, block in ((spec, {"method": "SUPG", "tau": "element_size", "lagged": "false",
                                "shock_capturing": {"factor": "0.25", "beta": "1.25", "reference": "2.0",
                                                    "lagged": "false"}}),
-                       (older, {"method": "SUPG", "tau": "element_size", "lag": "true",
+                       (older, {"method": "SUPG", "tau": "element_size", "lag": "false",
                                 "shock_capturing": {"factor": "0.25", "sc_beta": "1.25", "sc_uref": "2.0",
                                                     "lag": "false"}})):
         _sub(doc, "level_set_five", "vof")["stabilization"] = block
     found, again = dispatch(spec, "level_set_five"), dispatch(older, "level_set_five")
     assert found.as_dict() == again.as_dict()
     (vof,) = [m for m in found if m.subproblem == "vof"]
-    assert vof.numerics["subgridError.lag"] is True
+    assert vof.numerics["subgridError.lag"] is False   # VOF's tau cannot be lagged: lagged: true is refused
     assert vof.numerics["shockCapturing.shockCapturingFactor"] == 0.25 and vof.numerics["shockCapturing.lag"] is False
     assert vof.coefficients["sc_beta"] == 1.25 and vof.coefficients["sc_uref"] == 2.0
     assert vof.coefficients["useMetrics"] == 0.0

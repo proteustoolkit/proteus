@@ -440,6 +440,13 @@ def _build(index, sub, role, cell, entry, model, options):
     for key, value in cell["time_integration"]["options"][time].items():
         _set(d, d.numerics, key, value, "spec" if options["time_integration"] else "default")
     if d.numerics.get("subgridError"):
+        fixed = stab_cell.get("lag_fixed")
+        if fixed is not None and stab.get("lag") is not None and bool(stab["lag"]) != fixed:
+            raise DispatchError(
+                "%s: %s's tau takes the advective velocity of the current time level (lagged: false); the "
+                "spec says lagged: %s, which the module does not implement"
+                % (sub["name"], cell["module"].rpartition(".")[2], str(bool(stab["lag"])).lower()),
+                subproblem=sub["name"], cell=cell["cell"])
         lag = stab.get("lag", stab_cell.get("subgrid_lag"))
         if lag is not None:
             _set(d, d.numerics, "subgridError.lag", bool(lag), "spec" if "lag" in stab else "default")

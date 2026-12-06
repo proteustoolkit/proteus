@@ -145,7 +145,9 @@ def _scalar_transport(cell, role, module, name, coefficients, stabilization, ext
     }
 
 
-_SUPG = {"options": ["SUPG"], "default": "SUPG",
+# lag_fixed: the kernel's tau takes the advective velocity of the current time level whatever lag is requested (its
+# SubgridError class is a placeholder, or takes no lag); a spec that states lagged: true is refused, not dropped
+_SUPG = {"options": ["SUPG"], "default": "SUPG", "lag_fixed": False,
          "shock_capturing": {"factor": 0.5, "lag": True, "sc_uref": 1.0, "sc_beta": 1.5}}
 
 CELLS = [
@@ -275,7 +277,7 @@ CELLS = [
         "components": ["fields"],
         # pseudo-time to steady state: no physical time integration, a Newton step controller
         "time_integration": {"options": _NO_TIME, "default": "none"},
-        "stabilization": {"options": ["SUPG"], "default": "SUPG",
+        "stabilization": {"options": ["SUPG"], "default": "SUPG", "lag_fixed": False,
                           "shock_capturing": {"factor": 0.9, "lag": False}},
         "physics": {
             "coefficients": "{module}.Coefficients",
