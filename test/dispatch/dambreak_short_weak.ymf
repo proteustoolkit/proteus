@@ -1,0 +1,12 @@
+# dambreak_short.ymf with the walls' velocity condition stated weak and its penalty on it, in place of the deck's
+# eb_penalty_constant 1e6 that dambreak.ymf gives the flow sub-problem as a proteus: hint: ymf's `penalty` on a weak
+# Dirichlet condition is RANS2P's Nitsche constant (penalty / h), so the run must equal the deck's.
+extends: dambreak_short.ymf
+remove:
+  - "solution_paths.discretizations[level_set_five].subproblems[flow].proteus"
+
+model:
+  strong_form:
+    condition_sets:
+      free_slip:
+        - {variable: v, type: slip, imposed: weak, penalty: 1.0e6}
