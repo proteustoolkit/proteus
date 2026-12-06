@@ -14,6 +14,8 @@ DECKS = {
     "bed_sediment": dict(DIR="RANS3PSed/bed_sediment", SO="tank_so.py", STEPEXACT=1, OPTS="duration=0.03 dtout=0.01 refinement=10"),
     "fsi": dict(DIR="FSI", DECK="floatingCylinder.py", OPTS="", FT=0.03),
     # 3D: RANS2P (3D kernel), VOF, NCLS, RDLS, MCorr on tetrahedra (directional check, the models are large)
+    # RANS3PF 3D kernel (RANS3PF.h): CLSVOF + the projection scheme, directional check
+    "marin3d": dict(DECK="marin.py", OPTS="he=0.5", FT=0.02),
     "damBreak3d": dict(DECK="damBreakLevelSet3D.py", OPTS="he=0.4", FT=0.02),
     "damBreak3d-noslip": dict(DECK="damBreakLevelSet3D.py", OPTS="he=0.4 noSlip=True", FT=0.02),
     "cylinder_ibm3d": dict(DIR="cylinder2D/ibm_rans2p_3D", SO="cylinder_so.py", OPTS="T=0.02 onlySaveFinalSolution=True"),

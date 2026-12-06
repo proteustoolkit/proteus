@@ -65,3 +65,20 @@ def test_open_and_strong_faces_have_the_jacobian_of_their_residual(kinds, scratc
 def test_rdls_is_approximate_on_purpose(scratch):
     rdls = [r for r in check("damBreak", scratch) if r["model"] == "RDLS"]
     assert rdls and 1e-4 < rdls[0]["maxErr"] < 1.0
+
+
+@pytest.mark.parametrize("kinds", ["none", "mixed"])
+def test_rans3pf_open_faces_on_a_porous_deck(kinds, scratch):
+    """C0 round 23: the 2D RANS3PF kernel's open-face (inflow) advective term had the porosity twice in the Jacobian (the residual passes
+    rho*porosity*phi_s_effect as the flux scale, the Jacobian passed porosity_ext times that): on the bed_sediment deck (vos > 0 near the
+    bed) J was 2.3e-3 (open faces; 2.6e-3 mixed) off the finite differences, the error a boundary mass matrix times rho*|u_star.n|
+    on the u-u and v-v blocks. After the fix: 3.6e-7 (the p-u block's finite-difference noise; the largest absolute error over the
+    whole matrix 5e-13). rising_bubble (porosity 1) was exact before."""
+    recs = check("bed_sediment", scratch, kinds)
+    rans3pf = [r for r in recs if r["model"] == "RANS3PF"]
+    assert rans3pf and "maxErr" in rans3pf[0], recs
+    r = rans3pf[0]
+    assert sum(r["faces"]["isOpenBoundary"].values()) > 0
+    assert r["maxErr"] < 1.0e-6, r
+    assert r["maxErrAll"] < 1.0e-8, r
+    assert_models(recs)
