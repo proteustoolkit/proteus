@@ -102,8 +102,11 @@ def test_a_lag_the_kernel_does_not_implement_is_refused(sub_name):
     for sub in entry["subproblems"]:
         if sub["name"] == sub_name:
             sub["stabilization"] = dict(sub["stabilization"], lagged=True)
-    with pytest.raises(DispatchError, match="current time level"):
+    with pytest.raises(DispatchError, match="current time level") as raised:
         dispatch(doc, "level_set_five")
+    if sub_name == "rdls":
+        # the kernel's lag_subgridError = 1 would match the word; the model's SubgridError pins lag=False
+        assert "pins lag=False" in str(raised.value) and "lag_subgridError = 1 would match" in str(raised.value)
 
 
 def _probe(tmp_path):

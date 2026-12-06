@@ -13,7 +13,10 @@ What each family records (the tau of each is the kernel's, :mod:`proteus.kernels
   element-size tau (``useMetrics`` 0), the shock-capturing viscosity ``factor |R| ...`` (``beta``, ``reference`` in the
   metric form) and its lag. The tau uses the advective velocity at the current time level (``lagged: false``: the
   kernel has no other: its SubgridError class is a placeholder).
-* ``rdls``: SUPG with the redistancing tau (metric: ``1/(sqrt(a·G a) + 1e-8)``), classical shock capturing.
+* ``rdls``: SUPG with the redistancing tau (metric: ``1/(sqrt(a·G a) + 1e-8)``), classical shock capturing, not
+  lagged: the model's SubgridError pins ``lag=False`` (RDLS.py:20-31). The kernel's ``lag_subgridError = 1`` is the
+  decided ``lagged: true`` (tau's dH from the previous accepted step, residual and adjoint current); the dispatch
+  sets no lagging SubgridError, so ``lagged: true`` is refused.
 * ``rans2p``: ASGS, ``tau_v`` and ``tau_p`` (metric: ``1/sqrt(Ct A0² + a·G a + 1e-12 + Cd μ² G:G)``,
   ``1/(ε tr(G) tau_v)``), the shock-capturing viscosity ``C_dc |R_v| / sqrt(G:G)``. ``lagged: true`` is the
   decided meaning: the velocity of tau is the previous time level's (``SubgridError(lag=True)``; the first step is
