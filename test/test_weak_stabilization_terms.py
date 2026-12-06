@@ -113,3 +113,17 @@ def test_the_scalar_supg_numbers_are_the_ones_numerics_gives_the_class():
     signature = inspect.signature(SubgridError.AdvectionDiffusionReaction_ASGS.__init__)
     assert signature.parameters["lag"].default == ADRProblem.SUPG["lag"]
     assert signature.parameters["stabFlag"].default == "1"      # the generic metric tau ignores the flag
+
+
+def test_the_element_size_asgs_the_metric_one_replaced_still_runs_and_differs(monkeypatch):
+    """NavierStokesASGS_velocity_pressure (element-size tau, ``oldTau``) is no longer what ``supg/pspg`` installs, but it
+    stays a Proteus class: the same run with it in MetricASGS's place solves, and to another answer on a skewed mesh
+    (the channel's 4 cells make 1 x 0.25 elements), which is what the metric tau changed."""
+    from proteus import SubgridError
+    metric = _channel_run()[0]
+    monkeypatch.setattr(ADRProblem, "MetricASGS", SubgridError.NavierStokesASGS_velocity_pressure)
+    element_size = _channel_run()[0]
+    assert type(element_size.stabilization) is SubgridError.NavierStokesASGS_velocity_pressure
+    # the velocity solves in both; the stabilization parameters are different numbers
+    assert numpy.isfinite(element_size.u[1].dof).all() and numpy.isfinite(metric.u[1].dof).all()
+    assert not numpy.allclose(element_size.stabilization.tau[0], metric.stabilization.tau[0], rtol=1e-3)
