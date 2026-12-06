@@ -197,6 +197,12 @@ parser.add_option("--state-every",
                   default=0,
                   metavar="N",
                   help="""write the solver state a continue hot start needs (the lagged shock capturing, subgrid error and time history; some 20 times the size of the solution) with every N-th archived frame, the initial one included. The default, 0, writes it at the final step and at a checkpoint (--wall-limit) only; the other frames carry the solution alone, and a hot start from one restarts from that solution""")
+parser.add_option("--state-mode",
+                  dest="stateMode",
+                  type="choice",
+                  choices=["full", "dofs"],
+                  default="full",
+                  help="""full (the default): the solver state holds every lagged array of the models; dofs: it leaves out the coupled fields at the quadrature points that a continue hot start rebuilds from the restored solution (about half of a two-phase model's state); a hot start reads either""")
 parser.add_option("--wall-limit",
                   dest="wallLimit",
                   default=None,
