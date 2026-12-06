@@ -126,28 +126,45 @@ class _FakeLevel(object):
         self.calls.append(("getResidual", None))
 
 
-@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
-def test_the_predictor_acts_in_both_controllers(name):
-    """Both controllers write y^{n+1,p} = y^n + (y^n - y^{n-1})(t - t^n)/dt^n into the dofs (``setUnknowns``) and
-    never call ``setFreeDOF``, which would copy the dofs back over it."""
+def _fake_controller(name, solverFailures):
     from proteus import StepControl
-    cls = getattr(StepControl, name)
-    c = object.__new__(cls)
+    c = object.__new__(getattr(StepControl, name))
     level = _FakeLevel()
     c.model = type("M", (), {"levelModelList": [level]})()
     c.useInitialGuessPredictor = True
     c.predictorHistoryIsValid = True
+    c.solverFailures = solverFailures
     c.uListSave = [np.array([2.0, 4.0])]
     c.unm1ListSave = [np.array([1.0, 3.0])]
     c.t_model, c.t_model_last, c.dt_nm1 = 1.5, 1.0, 1.0
     # Gustafsson also asks the time integration for its own predictor first
     level.timeIntegration = type("TI", (), {"setInitialGuess": lambda self: None})()
+    return c, level
+
+
+@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
+def test_the_predictor_acts_in_both_controllers(name):
+    """Both controllers write y^{n+1,p} = y^n + (y^n - y^{n-1})(t - t^n)/dt^n into the dofs (``setUnknowns``) and
+    never call ``setFreeDOF``, which would copy the dofs back over it."""
+    c, level = _fake_controller(name, 0)
     u, r = np.array([-9.0, -9.0]), np.zeros(2)
     c.setInitialGuess([u], [r])
     kinds = [k for k, _ in level.calls]
     assert kinds == ["setUnknowns", "getResidual"]
     assert np.allclose(level.calls[0][1], [2.5, 4.5])
     assert np.allclose(u, [2.5, 4.5])
+
+
+@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
+def test_a_step_retried_after_a_newton_failure_starts_from_u_n(name):
+    """The predictor serves the first attempt of a step only. The levee deck of test_vdft_reproduce_smoke.py cycles
+    between two residual norms on the extrapolated guess, at every step size down to 4e-5, and converges in 3-4
+    iterations from y^n."""
+    c, level = _fake_controller(name, 1)
+    u, r = np.array([-9.0, -9.0]), np.zeros(2)
+    c.setInitialGuess([u], [r])
+    assert [k for k, _ in level.calls] == ["setUnknowns", "getResidual"]
+    assert np.allclose(u, [2.0, 4.0])
 
 
 def test_a_hot_start_continues_the_predictor_serially_bitwise(tmp_path):

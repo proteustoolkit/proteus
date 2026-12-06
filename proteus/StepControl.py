@@ -941,7 +941,7 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
      Implementation:
 
      Algorithm:
-      Decide if retryStep_solverFailure should retry predictor as well, right now does not
+      A retry after a solver failure starts from y^n (no predictor), see setInitialGuess
     """
     def __init__(self,model,nOptions):
         import copy
@@ -971,11 +971,18 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
     def setInitialGuess(self,uList,rList):
         if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
             assert len(self.unm1ListSave) == len(uList) and len(uList) == len(self.uListSave)
+            # A step whose Newton solve failed is retried from y^n, not from the extrapolation: the predictor can
+            # land Newton in a cycle that a smaller step does not leave (the levee deck of
+            # test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
+            # extrapolated guess and converges in 3-4 iterations from y^n), so the predictor serves only the first
+            # attempt of a step.
+            predict = (self.solverFailures == 0)
             for m,r,u,un,unm1 in zip(self.model.levelModelList,rList,uList,self.uListSave,self.unm1ListSave):
                 u[:] = un[:]
-                u   -= unm1
-                u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
-                u   += un
+                if predict:
+                    u   -= unm1
+                    u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
+                    u   += un
                 m.setUnknowns(u)
                 m.getResidual(u,r)
     def saveSolution(self):
@@ -1091,7 +1098,7 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
       Figure out if need to change initialize_dt_model
       Incorporate dt from timeIntegrator
      Algorithm:
-      Decide if retryStep_solverFailure should retry predictor as well, right now does not
+      A retry after a solver failure starts from y^n (no predictor), see setInitialGuess
     """
     def __init__(self,model,nOptions):
         from .LinearAlgebraTools import WeightedNorm
@@ -1181,11 +1188,18 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
         #in timeIntegration, will effect nonlinear solve
         if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
             assert len(self.unm1ListSave) == len(uList) and len(uList) == len(self.uListSave)
+            # A step whose Newton solve failed is retried from y^n, not from the extrapolation: the predictor can
+            # land Newton in a cycle that a smaller step does not leave (the levee deck of
+            # test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
+            # extrapolated guess and converges in 3-4 iterations from y^n), so the predictor serves only the first
+            # attempt of a step.
+            predict = (self.solverFailures == 0)
             for m,r,u,un,unm1 in zip(self.model.levelModelList,rList,uList,self.uListSave,self.unm1ListSave):
                 u[:] = un[:]
-                u   -= unm1
-                u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
-                u   += un
+                if predict:
+                    u   -= unm1
+                    u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
+                    u   += un
                 m.setUnknowns(u)
                 m.getResidual(u,r)
     def saveSolution(self):
