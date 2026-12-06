@@ -937,6 +937,8 @@ lag as stated, and not lagged for the first calls), `rdls_proteus_sglag`.
   hand-written kernel runs lagged: the oracle.
 * The Python `AdvectionDiffusionReaction_ASGS(lag=True)` (`tau_last`, set from the last iterate of the previous step, then used in `tau R`) lags the whole tau, `alpha dm` and `G` included:
   it equals the word for a constant dt on a fixed mesh and differs when the step changes (the word keeps the current `alpha`). Nothing in the mprans kernels uses it.
+* RANS2P's lag (`q_velocity_sge`, one step behind) is **not** the word: the kernel takes the adjoint's velocity (`dmom_adv_star`, RANS2P.h:3382-3383) and the strong residual's (`dmom_adv_sge`, :3311-3313) from `q_velocity_sge` too, so with the lag on the adjoint
+  lags along with tau_v; the word keeps the adjoint current. (Reported by C51 r2; a kernel change would be C0 r22's file.) RDLS `lag_subgridError = 1` is the only hand-written lag that matches, and only when a lagging subgrid-error class is swapped in.
 * **proteus's VOF and NCLS kernels have no subgrid-error lag** (no `lag_subgridError` argument): there is no hand-written run to compare the generated VOF/NCLS lag with. They are checked
   against an independent numpy transcription of the formula (`supg_reference.py`, no code shared with the kernel) on the unit cases and on every lagged call of the real run.
 
