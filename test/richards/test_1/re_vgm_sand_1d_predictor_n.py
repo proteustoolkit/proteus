@@ -7,13 +7,12 @@ useInitialGuessPredictor = True are this controller on larger problems.
 Run: parun re_vgm_sand_10m_1d_p.py re_vgm_sand_1d_predictor_n.py -C "STABILIZATION_TYPE=0 FCT=False"
 (Galerkin, backward Euler; 500 output intervals of 0.002 d, each one step of 3-6 Newton iterations).
 
-The predictor of HeuristicNL_dt_controller.setInitialGuess does not act in the class as it is: it builds
-y^{n+1,p} in the free unknowns and then calls ``setFreeDOF(u)``, which copies the model's dofs (still y^n) back over
-them (``Transport.setFreeDOF``: "set the free DOF from the global DOF"); the intended ``setUnknowns(u)`` writes the
-unknowns into the dofs. This run with and without the predictor is bit for bit the same (u(T), every iteration
-count), so the controller as it stands needs no predictor state from a hot start. ``PREDICTOR=acting`` in the
-environment selects ``ActingPredictor``, the same controller with ``setUnknowns``, which is what the state the
-controller now carries (StepControl._InitialGuessPredictorState) is for: the test runs both.
+Until C14 round 5 the predictor of HeuristicNL_dt_controller.setInitialGuess did not act: it built y^{n+1,p} in the
+free unknowns and then called ``setFreeDOF(u)``, which copies the model's dofs (still y^n) back over them; the
+intended ``setUnknowns(u)`` writes the unknowns into the dofs (cekees decided 2026-12-06 that it acts). It acts now:
+this run with the predictor needs fewer Newton iterations than without it (``NOPREDICTOR=1``), and the controller's
+state (StepControl._InitialGuessPredictorState) is what a hot start restores. ``PREDICTOR=acting`` is accepted and
+ignored (round 4's ``ActingPredictor`` is the controller itself now).
 """
 import os
 from proteus import *
@@ -24,24 +23,12 @@ nDTout = 500
 tnList = [i * T / float(nDTout) for i in range(nDTout + 1)]
 
 
-class ActingPredictor(HeuristicNL_dt_controller):
-    """HeuristicNL_dt_controller whose predictor reaches the nonlinear solve (setUnknowns instead of setFreeDOF)."""
-
-    def setInitialGuess(self, uList, rList):
-        if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
-            for m, r, u, un, unm1 in zip(self.model.levelModelList, rList, uList, self.uListSave, self.unm1ListSave):
-                u[:] = un[:]
-                u -= unm1
-                u *= (self.t_model - self.t_model_last) / (self.dt_nm1 + 1.0e-16)
-                u += un
-                m.setUnknowns(u)
-                m.getResidual(u, r)
-
-
 if os.environ.get("NOPREDICTORSTATE"):
-    # the control of the hot start test: the acting predictor with the state a hot start restores taken away
-    ActingPredictor.state = lambda self: None
-stepController = ActingPredictor if os.environ.get("PREDICTOR") == "acting" else HeuristicNL_dt_controller
+    # the control of the hot start test: the controller with the state a hot start restores taken away
+    class stepController(HeuristicNL_dt_controller):
+        state = lambda self: None
+else:
+    stepController = HeuristicNL_dt_controller
 nonlinearIterationsFloor = 4
 nonlinearIterationsCeil = 8
 dtNLgrowFactor = 1.5
@@ -50,6 +37,10 @@ dtNLfailureReduceFactor = 0.5
 useInitialGuessPredictor = not os.environ.get("NOPREDICTOR")  # NOPREDICTOR=1: the test's control
 stepExact = True
 systemStepControllerType = SplitOperator.Sequential_tnList
+if os.environ.get("NLEVELS"):
+    # NLEVELS=n: n levels of 21 -> 41 nodes (the coarse levels' predictor history, test_hotstart_predictor.py)
+    nLevels = int(os.environ["NLEVELS"])
+    nn = 41 if nLevels == 1 else 21
 
 # In parallel LU is refused: a Krylov solve with the same tolerances on the overlapping subdomains (serial keeps LU)
 if Comm.get().size() > 1:

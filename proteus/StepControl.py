@@ -975,7 +975,7 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
                 u   -= unm1
                 u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
                 u   += un
-                m.setFreeDOF(u)
+                m.setUnknowns(u)
                 m.getResidual(u,r)
     def saveSolution(self):
         for u,r,uSave,rSave,unSave in zip(self.model.uList,
@@ -1160,7 +1160,7 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
                 u   -= unm1
                 u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
                 u   += un
-                m.setFreeDOF(u)
+                m.setUnknowns(u)
                 m.getResidual(u,r)
     def saveSolution(self):
         for u,r,uSave,rSave,unSave in zip(self.model.uList,
