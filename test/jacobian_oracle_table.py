@@ -22,7 +22,10 @@ def run(name, parent):
         shutil.copytree(os.path.join(HERE, sibling), os.path.join(parent, os.path.basename(sibling)))
     env.update({k: str(v) for k, v in DECKS[name].items()})
     env.pop("JAC_SIBLING", None)
-    env["PYTHONPATH"] = os.pathsep.join([HERE, os.path.dirname(HERE), env.get("PYTHONPATH", "")]).strip(os.pathsep)
+    # the test process's own sys.path (the installed proteus in CI, the worktree with PYTHONPATH on a workstation): never the checkout's
+    # root put first, which hides an installed proteus behind a source tree with no built extensions. The driver's own directory is
+    # on its path as the script's.
+    env["PYTHONPATH"] = os.pathsep.join([p for p in sys.path if p] + [env.get("PYTHONPATH", "")]).strip(os.pathsep)
     out = subprocess.run([sys.executable, os.path.join(HERE, "jacobian_oracle_mpi.py")], cwd=cwd, env=env, capture_output=True, text=True, timeout=3000)
     if os.environ.get("JAC_POST"):
         print(out.stdout[-6000:], out.stderr[-1500:] if out.returncode else "")
