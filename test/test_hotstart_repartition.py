@@ -120,6 +120,38 @@ def test_the_state_of_two_ranks_moves_to_one_and_every_row_is_the_owners():
     numpy.testing.assert_array_equal(moved["owner/a.ebqe"], expected["ebqe"])
 
 
+def test_an_old_rank_whose_box_does_not_meet_this_rank_is_not_read_and_an_old_archive_reads_all():
+    """The archive carries the box of each rank's nodes: a rank reads the headers of the old ranks whose box meets its
+    own only (at 144 old ranks the headers of all of them were 51 s of a 390 s start-up), and an archive written
+    without the boxes reads them all and moves the same rows."""
+    old = []
+    for elements, owned, cut in (([0, 1, 2, 3], 3, [4]), ([3, 4, 5, 2], 3, [2])):
+        lm, nodes = _piece(elements, owned, cut)
+        spaces, items = _records(lm, _fill(lm, elements, nodes))
+        old.append(items)
+    new, nodes = _piece([0], 1, [1])                     # nodes 0 and 1: old rank 1 holds nodes 2 to 6
+    expected = _fill(new, [0], nodes)
+
+    boxes = numpy.stack([SR.bounds(_piece(e, o, c)[0]) for e, o, c in (([0, 1, 2, 3], 3, [4]), ([3, 4, 5, 2], 3, [2]))])
+
+    def move(boxes):
+        stats = {}
+        moved = SR.redistribute(new, 2, lambda r, keys: {k: old[r][k] for k in keys}, spaces, None,
+                                SR.input_elements(new), stats, boxes)
+        return moved, stats
+
+    moved, stats = move(boxes)
+    assert stats["headers"] == 1 and stats["overlapping"] == 1, stats
+    numpy.testing.assert_array_equal(moved["owner/a.q"], expected["q"])
+    numpy.testing.assert_array_equal(moved["owner/a.dofs"], expected["dofs"])
+    numpy.testing.assert_array_equal(moved["owner/a.ebqe"][:1], expected["ebqe"][:1])   # the other face is the cut one
+    # the archive of a run before the boxes: none, every header is read
+    moved_all, stats_all = move(None)
+    assert stats_all["headers"] == 2 and stats_all["overlapping"] == 1, stats_all
+    for key in moved:
+        numpy.testing.assert_array_equal(moved[key], moved_all[key])
+
+
 def _random_bits(rng, *shape):
     """Finite doubles with random bit patterns (random sign, exponent and mantissa): values that no arithmetic path
     returns unchanged, so a copy and a recomputation cannot be mistaken for each other."""
