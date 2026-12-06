@@ -92,3 +92,46 @@ def test_ranks_equal_serial(run, part, ranks):
     assert abs(s["rms"] - r["rms"]) <= 1e-10 * s["rms"]
     assert abs(s["linf"] - r["linf"]) <= 1e-10 * s["linf"]
     assert r["heldErr"] == 0.0
+
+
+# A seepage face next to a declared strong face (C0 round 22). The kernel decides a seepage face at every residual evaluation and records
+# it by writing isDOFBoundary in place; with a strong face the array it gets is a cached union (BoundaryKinds.kernelIsDOFBoundary), so the
+# flip stayed in the cache and the Jacobian, which starts from the flux class's array again, saw the seepage faces closed while the
+# residual had them holding psi = 0. NOHANDBACK=1 is the behaviour before the fix. Gravity toward -x (ANGLE=90) puts the outflow on the
+# left wall; the exact solution does not hold on a seepage face, so only the Jacobian, the Newton iterations and the ranks are compared.
+SEEP = dict(ANGLE=90, SEEPAGE="left", NN=11, NSTEPS=2)
+SEEP_STRONG = "bottom=strong,top=weak"
+SEEP_WEAK = "top=weak"
+
+
+def test_seepage_flip_reaches_the_flux_class_next_to_a_strong_face(run):
+    fixed = run(1, KINDS=SEEP_STRONG, **SEEP)
+    assert fixed["strongPts"] > 0 and fixed["seepageOnPts"] > 0
+    before = run(1, KINDS=SEEP_STRONG, NOHANDBACK=1, **SEEP)
+    assert before["seepageOnPts"] == 0
+
+
+def test_seepage_next_to_a_strong_face_has_the_exact_jacobian_and_newton_converges(run):
+    fixed = run(1, KINDS=SEEP_STRONG, ORACLE=1, **SEEP)
+    assert fixed["oracle"]["maxErr"] < 1e-8
+    assert fixed["jacobianEvals"] <= 10
+    before = run(1, KINDS=SEEP_STRONG, ORACLE=1, NOHANDBACK=1, **SEEP)
+    assert before["oracle"]["maxErr"] > 1e-2           # measured 0.123
+    assert before["jacobianEvals"] > 10 * fixed["jacobianEvals"] or before["linf"] > 1e3 * fixed["linf"]
+
+
+def test_seepage_without_a_strong_face_is_unchanged_by_the_hand_back(run):
+    a = run(1, KINDS=SEEP_WEAK, ORACLE=1, **SEEP)
+    b = run(1, KINDS=SEEP_WEAK, ORACLE=1, NOHANDBACK=1, **SEEP)      # the kernel wrote the flux class's own array already
+    assert a["rms"] == b["rms"] and a["jacobianEvals"] == b["jacobianEvals"]
+    assert a["oracle"]["maxErr"] < 1e-8
+
+
+@pytest.mark.parametrize("part", ["node", "element"])
+@pytest.mark.parametrize("ranks", [2, 3])
+def test_seepage_next_to_a_strong_face_ranks_equal_serial(run, part, ranks):
+    s = run(1, KINDS=SEEP_STRONG, PART_TYPE=part, **SEEP)
+    r = run(ranks, KINDS=SEEP_STRONG, PART_TYPE=part, **SEEP)
+    assert abs(s["rms"] - r["rms"]) <= 1e-10 * s["rms"]
+    assert abs(s["norm2"] - r["norm2"]) <= 1e-10 * s["norm2"]
+    assert s["jacobianEvals"] == r["jacobianEvals"] and r["seepageOnPts"] > 0
