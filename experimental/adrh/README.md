@@ -997,3 +997,4 @@ RANS2P states none), VOF falls back to proteus, NCLS, RDLS and MCorr are the eng
 * time in the kernel calls (1 rank, s, proteus vs engine; the generated functors alone in brackets): RDLS `useExact` 0.057 vs 0.142 (0.067), RDLS regularized 0.050 vs 0.140 (0.065) so the sign
   fit costs ~nothing against the numpy glue; MCorr 0.026 vs 0.056 (0.020), with porosity 0.026 vs 0.056 (0.020); whole run 2.2-2.3 s vs 2.5-3.7 s. Not on ceds-model: seconds-long runs, and
   the Mac is the CI runner (the 2-rank runs took 61-65 s wall each for 122-127 steps).
+* finer mesh (he = 0.02, T = 0.2, 31-33 steps, 1 rank): RDLS `useExact`: RDLS 4.4e-13 per step (absolute 1.1e-12), NCLS 4.4e-13, VOF 1.9e-12, MCorr 3.7e-11 (3.0e-15 absolute on 5.8e-4); kernel-call time RDLS 0.089 vs 0.196 (functor 0.099), MCorr 0.041 vs 0.078 (0.028). Porosity 0.8-1.0: RDLS 4.9e-13, VOF 2.1e-12, MCorr 5.9e-11 (2.9e-15 absolute); MCorr 0.037 vs 0.071 (0.027).
