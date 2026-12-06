@@ -5,7 +5,7 @@ he=1/40, to t=0.4), for the partition-independence test.
 Run under mpiexec by test_vos_partition_independence.py in an empty directory; leaves u.csv there (owned nodes,
 sorted by x, y). The partition is pinned to a slanted cut x + 0.37 y >= 0.40 through the pulse. Controls:
 NOFIX=1 turns off the owner-to-ghost scatter of uLow. GHOSTCFL=1 puts garbage in the edge based cfl of the ghost
-dofs; OLDMAX=1 makes the time step read it again (a control).
+dofs; OLDMAX=1 makes the time step read it again (a control). OPTS adds -C options (SSPOrder=3: three stages).
 """
 import os, shutil, sys, runpy
 import numpy as np
@@ -58,5 +58,5 @@ def calc(self, *a, **k):
     return r
 NS.NS_base.calculateSolution = calc
 
-sys.argv = ['parun', 'vos_p.py', 'vos_n.py', '-l1', '-C', 'problem=0 STABILIZATION_TYPE=4 refinement=2']
+sys.argv = ['parun', 'vos_p.py', 'vos_n.py', '-l1', '-C', 'problem=0 STABILIZATION_TYPE=4 refinement=2 ' + os.environ.get('OPTS', '')]
 runpy.run_path(shutil.which('parun'), run_name='__main__')
