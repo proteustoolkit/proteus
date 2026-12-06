@@ -175,7 +175,7 @@ namespace adrh
       double vGv = 0.0, nrm_v = 0.0, dfgu = 0.0, guGgu = 0.0;
       for (int I = 0; I < nS; ++I)
       {
-        nrm_v += a[I] * a[I];
+        nrm_v += aTau[I] * aTau[I];                // the cfl is of tau's velocity, as RDLS.h's (|dH_tau| / h)
         dfgu += a[I] * gu[I];
         for (int K = 0; K < nS; ++K)
         {

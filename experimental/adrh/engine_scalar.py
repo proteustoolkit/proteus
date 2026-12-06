@@ -61,6 +61,8 @@ def make(adrh, name, tau_lag=False, reference=False):
         """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
         if functor(d) is None:
             return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
+        if not ncls and not (np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0)):
+            return False, 'porosity: the generated vof states none (MCorr\'s is the lifted one)'
         return True, ''
 
     def check_configuration(d):

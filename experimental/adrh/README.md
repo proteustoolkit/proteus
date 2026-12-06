@@ -882,7 +882,7 @@ residual and a Jacobian with `.supported(...)` and a `clock`), the way `engine_s
   `|phi_s| > 2 * 0.75 h`, which the spec (`ls_redistance`) does not state: `make_inputs.py` writes the variant `rdls_proteus` (the spec plus that
   diffusion term and an `h_e` symbol; `inputs/rdls_proteus_2d.json`, `RdlsProteusCoefficients<2>` in `generated.h`). The pin of the dofs within
   `eps_fact * h_phi` of the interface (`rdlsPinElement`) is a row operation, not a weak-form term (G9), and stays a numpy step of the driver; eps uses the
-  element's last quadrature point, as proteus does. `supported` refuses what the generated path does not cover (`useExact`, elliptic redistancing,
+  element's last quadrature point, as proteus does. `supported` refuses what the generated path does not cover (elliptic redistancing; `useExact` and porosity are lifted in the last section,
   `freezeLevelSet != 1`, time integration, a lagged shock capturing, `useMetrics != 1`, 3D); `check_configuration` asserts the deck's `shockCapturingDiffusion`,
   `epsFact_redist` and `backgroundDiffusionFactor` against the spec. Exterior faces: `generated_faces`.
 * **MCorr** is the existing `mcorr` functor (Galerkin form, Heaviside and Dirac of width 1.5 h, diffusion 10 h; constants parsed from the spec and
@@ -954,3 +954,46 @@ previous level and the first step uses its own `a` (tau as unlagged). `ENGINE_LA
   NCLS 1.2e-11, VOF 4.3e-11, MCorr 2.4e-9 relative (5.5e-13 absolute), RANS2P p 7.9e-13 final; `check` mode, 385 RDLS calls: residual 1.3e-13 absolute (4.5e-15 of the run's largest), `q_dH` 3.5e-12, Jacobian 9.8e-14.
   (The lag amplifies the 1e-12 `|grad phi|` difference of `rdls_proteus` from 1.7e-12 to 1.2e-11.) proteus's own lag changes the run by 2.7e-2 (VOF), 8.6e-2 (p) and one step.
 * time in the kernel calls (1 rank, T = 1, s): VOF 0.047 (proteus) / 0.08 (engine) / 0.07 (engine, lagged), NCLS 0.051 / 0.14 / 0.13, RDLS 0.047 / 0.12 (lagged: 0.12), wall 4.9 / 3.8 / 3.7; the lag costs nothing measurable (the numpy glue is the cost). Not on ceds-model: seconds-long runs.
+
+## RDLS `useExact` and MCorr porosity lifted (`engine_level.py`, `mcorr.h` `RdlsSign`; C19 lagged round, 2026-12-06)
+
+The two refusals of the RDLS/MCorr round that the spec can state. Both make a field of the point data a *per-point input* of an ordinary generated functor, so the weak form
+stays what ymf says and what is new is stated where it belongs.
+
+* **RDLS `useExact`** (proteus's cut-cell Heaviside in the sign `S = H - ImH`). With `useExact` RDLS.h builds `GeneralizedFunctions` (the moment fit of equivalent polynomials, degree 2) on the
+  element's nodal `phi_dof` and evaluates `H`, `ImH` at each point: the sharp Heaviside integrated exactly on the cut elements, and on the others the *sharp* sign `+-1` (not the
+  regularized one). That is a function of the element's nodal level set, not of the point's `phi`, so no pointwise expression states it. `make_inputs.py`'s `exact_sign` writes the variant
+  `rdls_proteus_exact` (and `_sglag`): the regularized `numpy.select(...)` of the spec's reaction, Hamiltonian and `dH` is replaced by `(Sx/2 + 1/2)`, `Sx` a per-point field read via the
+  driver, and `regularized.sign.by` becomes `exact_cut_cells` (an ask of C42: a ymf word for it). The module's `rdls_sign(nd, xn, phi_e, xref, eps, phi_q, useExact)` computes `Sx` with the same
+  equivalent_polynomials code as RDLS.h (`RdlsSign` in `mcorr.h`, `GeneralizedFunctions_mix<nS, 2, 2, nQ, 1, false>`; nQ 3-7 and 12, the degree-6 rule `useExact` makes the deck use).
+  `engine_level.py` computes `Sx` per call from `phi_dof` and `u_l2g`, the frozen `phi_ls` at the points (freezeLevelSet) and `eps = epsFact_redist h_phi`, and calls
+  `rdls_proteus_exact[_sglag]`; the faces keep `rdls_proteus` (they do not use the sign). Still refused: elliptic redistancing, 3D (the generated RDLS is read in 2D), `useExact` with another
+  point count than the above.
+* **MCorr porosity.** `r = theta (H_eps(phi + u) - H_vof)`, `dr = theta delta_eps`, the diffusion `a = eps_diff` unscaled (MCorr.h: the porosity multiplies the reaction and its
+  derivative only). `theta` is proteus's `q_porosity`, an array the flow model fills (not a function of `x` the spec could inline, as `porous_mcorr` does): the variant `mcorr_theta`
+  (`porosity_field`), fields `(phi, H_vof, theta, h_phi)`. The driver takes `mcorr` when the porosity is 1 everywhere and `mcorr_theta` otherwise. Still refused: a solid in the domain
+  (`phi_solid <= 0`, `useExact_s`) and **MCorr's own `useExact`** (the exact Heaviside of `phi + u` on cut elements, the surface Dirac in the residual of the correction, the optional
+  finite-difference Jacobian): that is not a point input (it needs `phi + u`'s nodal fit at every Newton iterate and a boundary term), and stays proteus's. The generated VOF has no porosity
+  in the spec, so a VOF call with `q_porosity != 1` is left to proteus (it used to assert).
+* **cfl, a correction to the lag commit.** `q_cfl` of a lagged call is `|a_tau| / h` (RDLS.h's `|dH_tau| / h`): `vof.h` took the current velocity's norm. Found by the `check` run
+  against the lagging hand-written RDLS (`q_cfl` differed by a relative 1e301, i.e. the hand-written call's cfl was exactly zero where the engine's was not); `vof.h` now uses tau's velocity (the lagged one) for the cfl too. For unlagged
+  functors nothing changes (bitwise).
+
+**Driver options** (`engine_run.py`): `rdls_exact=1` sets `useExact` on RDLS's coefficients only (the deck's `SystemNumerics.useExact` would also switch MCorr's and the flow's); `porosity=a,b`
+sets the flow model's `q_porosity` to `a + (b - a) x / Lx` (VOF and MCorr read it from there). With a porosity the flow model is proteus's (`ENGINE_MODELS=vof,ncls,rdls,mcorr`; the generated
+RANS2P states none), VOF falls back to proteus, NCLS, RDLS and MCorr are the engine's.
+
+**Measured** (Mac arm64, `conda-dev-mpich`, damBreakLevelSet T = 1, he = 0.05, pinned partition; the engine's models against proteus's kernels in the same run):
+* unit (`generator_test.py` 3b4, 2D random states, 96 of 1152 elements cut): `rdls_proteus_exact` with the regularized sign is `rdls_proteus` to 4.3e-16; with `useExact` the sign is `+-1` on every uncut
+  element and differs on the cut ones, and the residual follows; `mcorr_theta` with theta = 1 is `mcorr` *bitwise*, R is linear in theta (1.5e-16), the Jacobian against central differences 3.7e-10 (theta varying).
+  The whole `generator_test.py` prints PASS (85 checks, the regeneration byte for byte).
+* RDLS `useExact` is active: proteus's own run with it differs from the regularized run by VOF 3.0e-2, NCLS 7.3e-3 (final dofs, 127 vs 128 steps). `check` mode, 385 RDLS calls: residual 6.0e-14 absolute
+  (2.1e-15 of the run's largest, 28.8), `q_numDiff_u` 7.2e-12, `q_dH` 7.1e-11, Jacobian 7.1e-14. All five models generated, per step relative to the step's field max: RDLS 7.3e-12 (1 rank, and 2 ranks 7.3e-12),
+  NCLS 7.2e-12, VOF 1.7e-11, MCorr 2.8e-10 (absolute 1.1e-13 on a correction of 2.4e-3); final step 1.2e-12. With proteus's lag on too (`rdls_lag=1`, `rdls_proteus_exact_sglag`): RDLS 8.0e-11, NCLS 7.7e-11, VOF 2.8e-10,
+  MCorr 9.1e-9 (3.5e-12 absolute); `check`, 385 calls: residual 1.8e-13 absolute, `q_cfl` identical, Jacobian 1.4e-13.
+* MCorr porosity (0.8 to 1.0 over the flume; proteus's run differs from the porosity-1 run by VOF 0.46, 122 vs 128 steps): `check`, 249 MCorr calls, all answered by the generated functor: residual 3.4e-18
+  absolute (2.6e-15 of the run's largest, 1.3e-3), `q_r` 8.4e-15, `q_n` 6.5e-14, Jacobian 4.4e-16. In the run, per step: MCorr 3.4e-10 relative (1.8e-14 absolute on 2.2e-3), RDLS 1.1e-12, NCLS 1.1e-12, VOF
+  (proteus's, rides on the others) 3.6e-12; 2 ranks the same; with `rdls_exact=1` too: MCorr 2.2e-10, RDLS 1.0e-12.
+* time in the kernel calls (1 rank, s, proteus vs engine; the generated functors alone in brackets): RDLS `useExact` 0.057 vs 0.142 (0.067), RDLS regularized 0.050 vs 0.140 (0.065) so the sign
+  fit costs ~nothing against the numpy glue; MCorr 0.026 vs 0.056 (0.020), with porosity 0.026 vs 0.056 (0.020); whole run 2.2-2.3 s vs 2.5-3.7 s. Not on ceds-model: seconds-long runs, and
+  the Mac is the CI runner (the 2-rank runs took 61-65 s wall each for 122-127 steps).

@@ -88,6 +88,7 @@ def make(adrh, name):
 # ---------------------------------------------------------------------------------------------------------------------
 def _make_rdls(adrh):
     functors = ('rdls_proteus', 'rdls_proteus_sglag')           # by lag_subgridError 0 | 1
+    exact_functors = ('rdls_proteus_exact', 'rdls_proteus_exact_sglag')     # the same with useExact: the sign Sx a per-point input
     spec = _spec('rdls_proteus')
     eps_fact = float(spec['regularized']['sign']['width'].split('*')[0])       # eps = 0.75 h_phi
     background = float(re.match(r'([0-9.eE+-]+)\*h_e', spec['adr']['equations'][0]['diffusion']['φ']['a'][0]).group(1))
@@ -96,8 +97,10 @@ def _make_rdls(adrh):
     def supported(d, useExact=0):
         nS = d['mesh_l2g'].shape[1] - 1
         why = []
-        if int(useExact) != 0 or int(d['ELLIPTIC_REDISTANCING']) != 0:
-            why.append('useExact / ELLIPTIC_REDISTANCING: the sharp-Heaviside and elliptic paths are proteus\'s')
+        if int(d['ELLIPTIC_REDISTANCING']) != 0:
+            why.append('ELLIPTIC_REDISTANCING: the elliptic path is proteus\'s')
+        if int(useExact) != 0 and d['phi_ls'].shape[1] not in (3, 4, 5, 6, 7, 12):
+            why.append('useExact with %d points per element: the moment fit is built for 3-7 and 12' % d['phi_ls'].shape[1])
         if int(d['freezeLevelSet']) != 1:
             why.append('freezeLevelSet 0: the pin is the engine\'s only form')
         if int(d['useTimeIntegration']) != 0:
@@ -112,15 +115,26 @@ def _make_rdls(adrh):
             why.append('%dD: the generated rdls_proteus is read in 2D' % nS)
         return (not why), '; '.join(why)
 
-    def functor_of(d):
-        return functors[int(d['lag_subgridError'])]
+    def functor_of(d, useExact=0):
+        return (exact_functors if int(useExact) != 0 else functors)[int(d['lag_subgridError'])]
+
+    def exact_sign(d, nS, fld):
+        """RDLS.h's S = H - ImH with useExact, per point: gf.calculate on the element's nodal phi_dof, then gf.H / gf.ImH of
+        (eps, phi_ls at the point) (freezeLevelSet: u0 = phi_ls). mcorr.h's RdlsSign, the same equivalent_polynomials code."""
+        l2g = d['mesh_l2g']
+        xn = np.ascontiguousarray(d['mesh_dof'][l2g])
+        phi_e = np.ascontiguousarray(d['phi_dof'][d['u_l2g']])
+        eps = eps_fact * fld[:, :, 1]                                       # epsFact_redist h_phi (useMetrics 1)
+        xref = np.ascontiguousarray(d['x_ref'], dtype=np.float64)
+        S, icase = adrh.rdls_sign(nS, xn, phi_e, xref, np.ascontiguousarray(eps), np.ascontiguousarray(d['phi_ls']), 1)
+        return np.asarray(S), np.asarray(icase)
 
     def check_configuration(d):
         nS = d['mesh_l2g'].shape[1] - 1
-        for functor in functors:
+        for functor in functors + exact_functors:
             info = adrh.functor_info(functor, nS)
-            assert info['nFields'] == 3 and not info['scLagged']
-            assert info['subgridLagged'] == (functor == functors[1])
+            assert info['nFields'] == (4 if functor in exact_functors else 3) and not info['scLagged']
+            assert info['subgridLagged'] == (functor in (functors[1], exact_functors[1]))
         stated = {'shockCapturingDiffusion': info['scFactor'], 'epsFact_redist': eps_fact, 'backgroundDiffusionFactor': background}
         for k, v in stated.items():
             assert float(d[k]) == v, '%s: the deck sets %r, the spec states %r' % (k, d[k], v)
@@ -131,8 +145,9 @@ def _make_rdls(adrh):
         he = np.broadcast_to(d['elementDiameter'][:, None], (nE, nQ))
         return np.ascontiguousarray(np.stack([d['phi_ls'], _node_diameters(d), he], axis=-1))
 
-    def elements(d, fld=None):
-        """The generated element integrals with the pin applied: R (nE, nD), J (nE, nD, nD), numDiff, cfl (nE, nQ), ue (nE, nD)."""
+    def elements(d, fld=None, useExact=0):
+        """The generated element integrals with the pin applied: R (nE, nD), J (nE, nD, nD), numDiff, cfl (nE, nQ), ue (nE, nD).
+        useExact: the sign is the cut-cell Heaviside (exact_sign), the fields (phi_s, Sx, h_phi, h_e)."""
         if not seen:
             check_configuration(d)
             seen[True] = True
@@ -140,17 +155,21 @@ def _make_rdls(adrh):
         nS = l2g.shape[1] - 1
         nE, nQ = d['phi_ls'].shape
         fld = fields(d) if fld is None else fld
+        if int(useExact) != 0:
+            S, _ = exact_sign(d, nS, fld)
+            fld = np.ascontiguousarray(np.stack([fld[..., 0], S, fld[..., 1], fld[..., 2]], axis=-1))
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
         qp = np.ascontiguousarray(d['u_trial_ref'][:, 1:])
         z = np.zeros((nE, nQ))
-        args = (functor_of(d), nS, xn, ue, qp, d['dV_ref'], fld, z, z, d['elementDiameter'], 0.0, False)
+        args = (functor_of(d, useExact), nS, xn, ue, qp, d['dV_ref'], fld, z, z, d['elementDiameter'], 0.0, False)
         # aLast: the previous step's dH, read by the lagging functor only (the other ignores it); aOut is dH at this iterate (q_dH)
         aLast = np.ascontiguousarray(d['q_dH_last'][..., :nS]) if int(d['lag_subgridError']) == 1 else np.zeros((nE, nQ, nS))
         R, J, numDiff, cfl, _, dH = adrh.generated_supg_lag(*args, aLast)
         R, J = np.array(R), np.array(J)
         # the pin: eps is the element's value at its LAST quadrature point (RDLS.h reuses the loop variable)
         last = d['u_weak_internal_bc_dofs'][l2g]
-        pinned = np.abs(last) < (eps_fact * fld[:, -1, 1])[:, None]
+        h_last = fld[:, -1, 2 if int(useExact) != 0 else 1]                 # h_phi at the last point
+        pinned = np.abs(last) < (eps_fact * h_last)[:, None]
         wdf_he = float(d['weakDirichletFactor']) * d['elementDiameter']
         R = np.where(pinned, (ue - last) * wdf_he[:, None], R)
         J = np.where(pinned[:, :, None], 0.0, J)
@@ -161,7 +180,7 @@ def _make_rdls(adrh):
     def residual(d, useExact=0):
         l2g = d['mesh_l2g']
         nS = l2g.shape[1] - 1
-        R, J, numDiff, cfl, ue, dH = elements(d)
+        R, J, numDiff, cfl, ue, dH = elements(d, useExact=useExact)
         _scatter(d['globalResidual'], l2g, R)
         uq = ue @ np.asarray(d['u_trial_ref']).T
         d['q_u'][:] = uq.reshape(d['q_u'].shape)
@@ -187,7 +206,7 @@ def _make_rdls(adrh):
     def jacobian(d, useExact=0):
         l2g = d['mesh_l2g']
         nE, nD = l2g.shape
-        J = elements(d)[1]
+        J = elements(d, useExact=useExact)[1]
         rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)
         cols = np.asarray(d['csrColumnOffsets_u_u']).reshape(nE, nD, nD)
         _csr_add(d['globalJacobian'], rows, cols, J)
@@ -198,7 +217,7 @@ def _make_rdls(adrh):
 
 # ---------------------------------------------------------------------------------------------------------------------
 def _make_mcorr(adrh):
-    functor = 'mcorr'
+    functors = ('mcorr', 'mcorr_theta')                 # porosity 1 everywhere | the porosity a per-point input (q_porosity)
     spec = _spec('mcorr')
     seen = {}
 
@@ -217,8 +236,8 @@ def _make_mcorr(adrh):
         why = []
         if int(useExact) != 0 or int(d['useExact_s']) != 0:
             why.append('useExact / useExact_s: the sharp-Heaviside and cut-cell paths are proteus\'s')
-        if not (np.all(d['q_porosity'] == 1.0) and (d['phi_solid'] > 0).all()):
-            why.append('porosity or a solid in the domain: the generated mcorr states neither')
+        if not (d['phi_solid'] > 0).all():
+            why.append('a solid in the domain (phi_solid <= 0): the generated mcorr states none')
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
         if d['mesh_l2g'].shape[1] - 1 != 2:
@@ -230,9 +249,16 @@ def _make_mcorr(adrh):
             'epsFactHeaviside/Dirac: the deck sets %r/%r, the spec states %r/%r' % (d['epsFactHeaviside'], d['epsFactDirac'], heaviside_fact, dirac_fact)
         assert float(d['epsFactDiffusion']) == diffusion_fact, 'epsFactDiffusion: the deck sets %r, the spec states %r' % (d['epsFactDiffusion'], diffusion_fact)
         assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()
+        nS = d['mesh_l2g'].shape[1] - 1
+        assert [adrh.functor_info(f, nS)['nFields'] for f in functors] == [3, 4]
+
+    def functor_of(d):
+        return functors[0 if np.all(d['q_porosity'] == 1.0) else 1]
 
     def fields(d):
-        return np.ascontiguousarray(np.stack([d['q_phi'], d['q_H'], _node_diameters(d)], axis=-1))
+        if functor_of(d) == functors[0]:
+            return np.ascontiguousarray(np.stack([d['q_phi'], d['q_H'], _node_diameters(d)], axis=-1))
+        return np.ascontiguousarray(np.stack([d['q_phi'], d['q_H'], d['q_porosity'], _node_diameters(d)], axis=-1))
 
     def elements(d):
         if not seen:
@@ -243,7 +269,7 @@ def _make_mcorr(adrh):
         qp = np.ascontiguousarray(d['x_ref'][:, :nS])
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
         fld = fields(d)
-        R, J = adrh.generated_galerkin(functor, nS, xn, ue, qp, d['dV_ref'], fld)
+        R, J = adrh.generated_galerkin(functor_of(d), nS, xn, ue, qp, d['dV_ref'], fld)
         return np.asarray(R), np.asarray(J), (xn, ue, qp, fld)
 
     def residual(d, useExact=0):
@@ -251,7 +277,7 @@ def _make_mcorr(adrh):
         nS = l2g.shape[1] - 1
         R, J, (xn, ue, qp, fld) = elements(d)
         _scatter(d['globalResidual'], l2g, R)
-        qu, qr, qg = adrh.generated_galerkin_points(functor, nS, xn, ue, qp, fld)
+        qu, qr, qg = adrh.generated_galerkin_points(functor_of(d), nS, xn, ue, qp, fld)
         d['q_u'][:] = np.asarray(qu).reshape(d['q_u'].shape)
         d['q_r'][:] = np.asarray(qr).reshape(d['q_r'].shape)
         qg = np.asarray(qg)

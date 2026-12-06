@@ -31,6 +31,11 @@ template <int nS> using NCLSSglagFunctor = adrh::generated::NclsSglagCoefficient
 template <int nS> using VOFUnlaggedSglagFunctor = adrh::generated::VofUnlaggedSglagCoefficients<nS>;
 template <int nS> using NCLSUnlaggedSglagFunctor = adrh::generated::NclsUnlaggedSglagCoefficients<nS>;
 template <int nS> using RdlsProteusSglagFunctor = adrh::generated::RdlsProteusSglagCoefficients<nS>;
+// item 2: RDLS with proteus's useExact (the sign Sx a per-point input: the cut-cell Heaviside, rdls_sign; fields (phi_s, Sx, h_phi, h_e)),
+// also with tau lagged, and MCorr with the porosity a per-point input (fields (phi, H_vof, theta, h_phi))
+template <int nS> using RdlsProteusExactFunctor = adrh::generated::RdlsProteusExactCoefficients<nS>;
+template <int nS> using RdlsProteusExactSglagFunctor = adrh::generated::RdlsProteusExactSglagCoefficients<nS>;
+template <int nS> using MCorrThetaFunctor = adrh::generated::MCorrThetaCoefficients<nS>;
 template <int nS> using PorousVOFFunctor = adrh::generated::PorousVOFCoefficients<nS>;
 template <int nS> using PorousNCLSFunctor = adrh::generated::PorousNCLSCoefficients<nS>;
 // constructed problems (generator/make_inputs.py): a state coefficient kappa(u) in the flux, free, lagged to the previous iterate,
@@ -238,6 +243,9 @@ py::object withGenerated(const std::string &kernel, F &&f)
   if (kernel == "vof_unlagged_sglag") return f(VOFUnlaggedSglagFunctor<nS>{});
   if (kernel == "ncls_unlagged_sglag") return f(NCLSUnlaggedSglagFunctor<nS>{});
   if (kernel == "rdls_proteus_sglag") return f(RdlsProteusSglagFunctor<nS>{});
+  if (kernel == "rdls_proteus_exact") return f(RdlsProteusExactFunctor<nS>{});
+  if (kernel == "rdls_proteus_exact_sglag") return f(RdlsProteusExactSglagFunctor<nS>{});
+  if (kernel == "mcorr_theta") return f(MCorrThetaFunctor<nS>{});
   if (kernel == "porous_vof") return f(PorousVOFFunctor<nS>{});
   if (kernel == "porous_ncls") return f(PorousNCLSFunctor<nS>{});
   if (kernel == "transport") return f(TransportFunctor<nS>{});
@@ -806,6 +814,40 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       }
       return py::make_tuple(R, J, qu, qr, qn, icase, Hs, faces, Rf, Jf);
     });
+  });
+
+  // RDLS's sign S = H(eps, phi) - ImH(eps, phi) at the points with useExact (RDLS.h; mcorr.h RdlsSign): xn (nE, nD, 3), phi at the
+  // nodes of each element phi_e (nE, nD), xref (nQ, 3) the reference points as RDLS.h hands them to equivalent_polynomials, eps and
+  // phi_q (nE, nQ). Returns S (nE, nQ) and icase (nE): 1 uncut, 0 cut (-1 below the interface). useExact = 0 is the regularized sign.
+  m.def("rdls_sign", [](int nd, Arr xn, Arr phi_e, Arr xref, Arr eps, Arr phi_q, int useExact) {
+    const int nE = xn.shape(0), nD = xn.shape(1), nQ = xref.shape(0);
+    if (nd != 2 && nd != 3) throw std::invalid_argument("rdls_sign: 2D and 3D only");
+    if (nD != nd + 1 || phi_e.shape(1) != nD || xref.shape(1) != 3 || eps.shape(0) != nE || eps.shape(1) != nQ || phi_q.shape(0) != nE || phi_q.shape(1) != nQ)
+      throw std::invalid_argument("rdls_sign: xn (nE, nS+1, 3), phi_e (nE, nS+1), xref (nQ, 3), eps and phi_q (nE, nQ)");
+    py::array_t<double> S({nE, nQ});
+    py::array_t<int> icase(nE);
+    auto run = [&](auto nSt, auto nQt) {
+      constexpr int NS = decltype(nSt)::value, NQ = decltype(nQt)::value;
+      adrh::RdlsSign<NS, NQ> gf(useExact != 0);
+      for (int eN = 0; eN < nE; ++eN)
+        icase.mutable_data()[eN] = gf.element(xn.data() + eN * nD * 3, phi_e.data() + eN * nD, xref.data(), eps.data() + eN * nQ,
+                                              phi_q.data() + eN * nQ, S.mutable_data() + eN * nQ);
+    };
+    auto byQ = [&](auto nSt) {
+      switch (nQ)
+      {
+        case 3: run(nSt, std::integral_constant<int, 3>{}); break;
+        case 4: run(nSt, std::integral_constant<int, 4>{}); break;
+        case 5: run(nSt, std::integral_constant<int, 5>{}); break;
+        case 6: run(nSt, std::integral_constant<int, 6>{}); break;
+        case 7: run(nSt, std::integral_constant<int, 7>{}); break;
+        case 12: run(nSt, std::integral_constant<int, 12>{}); break;     // the degree-6 triangle rule useExact asks of the deck
+        default: throw std::invalid_argument("rdls_sign: nQ must be 3-7 or 12");
+      }
+    };
+    if (nd == 2) byQ(std::integral_constant<int, 2>{});
+    else byQ(std::integral_constant<int, 3>{});
+    return py::make_tuple(S, icase);
   });
 
   // RANS2P's element integrals (rans2p.h, the two-phase Navier-Stokes VMS element): xn (nE, nD, 3), u (nE, 1 + nS, nD)

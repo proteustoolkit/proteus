@@ -53,7 +53,9 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # RDLS with proteus's background diffusion stated as a diffusion term (engine_level.py, engine_level_test.py)
               'rdls_proteus_2d',
               # the scalar SUPG lag (`stabilization: {lagged: true}`; scalar_supg_lag below)
-              'vof_sglag_2d', 'ncls_sglag_2d', 'vof_unlagged_sglag_2d', 'ncls_unlagged_sglag_2d', 'rdls_proteus_sglag_2d']
+              'vof_sglag_2d', 'ncls_sglag_2d', 'vof_unlagged_sglag_2d', 'ncls_unlagged_sglag_2d', 'rdls_proteus_sglag_2d',
+              # item 2: RDLS useExact (the sign a per-point input) and MCorr with the porosity a per-point input
+              'rdls_proteus_exact_2d', 'rdls_proteus_exact_sglag_2d', 'mcorr_theta_2d']
 
 
 def say(*a):
@@ -358,6 +360,75 @@ def scalar_supg_lag():
         eJ = np.abs(out[1] - fd).max() / np.abs(fd).max()
         say('  %-70s %.2e' % ('%s lagged: Jacobian vs central differences of the residual' % name, eJ))
         check('%s lagged: the Jacobian is exact' % name, eJ < 1e-8)
+
+
+def level_lifts():
+    """The two lifted refusals of the level-set kernels, 2D random states on a mesh the level set x = 2.3 cuts.
+    RDLS useExact: the sign S = H - ImH is a per-point input of `rdls_proteus_exact` (module rdls_sign = RDLS.h's moment fit):
+    1. useExact = 0: the input is the regularized sign, so the functor is `rdls_proteus` (R, J, numDiff, cfl);
+    2. useExact = 1: the sign is the sharp one (the exact Heaviside: S = +-1 on the elements the level set does not cut, a polynomial
+       fit on the cut ones), which differs from the regularized sign, and the functor follows it.
+    MCorr porosity: `mcorr_theta` reads theta per point, r = theta (H_eps - H_vof), dr = theta D_eps, the diffusion unscaled:
+    3. theta = 1 is `mcorr` bitwise; 4. R is linear in theta (R(1/2) = (R(0) + R(1))/2: reaction scaled, diffusion not);
+    5. the Jacobian is the derivative of the residual (central differences) for a theta field varying over the points."""
+    rng = np.random.default_rng(31)
+    d = random_case(rng, 2)
+    nE, nQ = d['v'].shape[:2]
+    xn, qp = d['xn'], d['qp']
+    w = np.concatenate([1.0 - qp.sum(axis=1, keepdims=True), qp], axis=1)
+    phi_e = np.ascontiguousarray(xn[:, :, 0] - 2.3)
+    phi_q = np.ascontiguousarray(phi_e @ w.T)
+    h = d['h']
+    eps = np.ascontiguousarray(0.75 * h[:, None] * np.ones((1, nQ)))
+    xref = np.ascontiguousarray(np.concatenate([qp, np.zeros((nQ, 1))], axis=1))
+    S0, ic0 = gen.rdls_sign(2, xn, phi_e, xref, eps, phi_q, 0)
+    S1, ic1 = gen.rdls_sign(2, xn, phi_e, xref, eps, phi_q, 1)
+    hh = h[:, None] * np.ones((1, nQ))
+    f3 = np.ascontiguousarray(np.stack([phi_q, hh, hh], axis=-1))
+    f4 = lambda S: np.ascontiguousarray(np.stack([phi_q, S, hh, hh], axis=-1))
+    z = np.zeros((nE, nQ))
+    base = (2, xn, d['u'], qp, d['qw'])
+    tail = (z, z, h, 0.0, False)
+    ref = gen.generated_supg('rdls_proteus', *base, f3, *tail)
+    reg = gen.generated_supg('rdls_proteus_exact', *base, f4(np.asarray(S0)), *tail)
+    compare('rdls_proteus_exact with the regularized sign (useExact 0) is rdls_proteus: R, J, numDiff, cfl', ref[:4], reg[:4], 1e-12)
+    cut = np.asarray(ic1) == 0
+    say('  %d of %d elements are cut' % (cut.sum(), nE))
+    check('the level set cuts some elements and not all', 0 < cut.sum() < nE)
+    dS = np.abs(np.asarray(S1) - np.asarray(S0)).max(axis=1)
+    check('useExact changes the sign on the cut elements', dS[cut].max() > 1e-3)
+    icase = np.asarray(ic1)
+    check('useExact: S = icase (+-1, sharp) on the uncut elements', np.array_equal(np.asarray(S1)[~cut], np.broadcast_to(icase[~cut, None], (int((~cut).sum()), nQ)).astype(float)))
+    check('useExact: |S| < 1 somewhere on the cut elements', np.abs(np.asarray(S1)[cut]).min() < 1.0)
+    ex = gen.generated_supg('rdls_proteus_exact', *base, f4(np.asarray(S1)), *tail)
+    dR = np.abs(ex[0] - ref[0]).max(axis=1)
+    check('the exact functor follows the sign: its residual differs from the regularized one on the cut elements', dR[cut].max() > 1e-6)
+    # MCorr: fields (phi, H_vof, theta, h_phi)
+    Hv = rng.uniform(0.0, 1.0, (nE, nQ))
+    m3 = np.ascontiguousarray(np.stack([phi_q, Hv, hh], axis=-1))
+    mt = lambda th: np.ascontiguousarray(np.stack([phi_q, Hv, th, hh], axis=-1))
+    one = np.ones((nE, nQ))
+    Rm, Jm = gen.generated_galerkin('mcorr', 2, xn, d['u'], qp, d['qw'], m3)
+    R1, J1 = gen.generated_galerkin('mcorr_theta', 2, xn, d['u'], qp, d['qw'], mt(one))
+    compare('mcorr_theta with theta = 1 is mcorr: R, J', (Rm, Jm), (R1, J1), 0.0)
+    R0 = gen.generated_galerkin('mcorr_theta', 2, xn, d['u'], qp, d['qw'], mt(0 * one))[0]
+    Rh = gen.generated_galerkin('mcorr_theta', 2, xn, d['u'], qp, d['qw'], mt(0.5 * one))[0]
+    e = np.abs(np.asarray(Rh) - 0.5 * (np.asarray(R0) + np.asarray(R1))).max() / np.abs(R1).max()
+    say('  %-70s %.2e' % ('mcorr_theta: R(1/2) vs (R(0) + R(1))/2', e))
+    check('mcorr_theta: R is linear in theta', e < 1e-13)
+    th = rng.uniform(0.5, 1.0, (nE, nQ))
+    Rt, Jt = gen.generated_galerkin('mcorr_theta', 2, xn, d['u'], qp, d['qw'], mt(th))
+    fd = np.zeros_like(np.asarray(Jt))
+    for j in range(fd.shape[2]):
+        up, um = d['u'].copy(), d['u'].copy()
+        up[:, j] += 1e-6
+        um[:, j] -= 1e-6
+        Rp = gen.generated_galerkin('mcorr_theta', 2, xn, up, qp, d['qw'], mt(th))[0]
+        Rn = gen.generated_galerkin('mcorr_theta', 2, xn, um, qp, d['qw'], mt(th))[0]
+        fd[:, :, j] = (np.asarray(Rp) - np.asarray(Rn)) / 2e-6
+    eJ = np.abs(np.asarray(Jt) - fd).max() / np.abs(fd).max()
+    say('  %-70s %.2e' % ('mcorr_theta: Jacobian vs central differences (theta varying)', eJ))
+    check('mcorr_theta: the Jacobian is exact', eJ < 1e-7)
 
 
 def finite_difference(name, d, fields, alpha, exact, eps=1e-6):
@@ -680,6 +751,8 @@ def main(argv):
     shock_lag_variants()
     say('3b3. the scalar SUPG lag (stabilization lagged: true): tau from the previous time level\'s velocity')
     scalar_supg_lag()
+    say('3b4. RDLS useExact and MCorr porosity: the sign and the porosity as per-point inputs')
+    level_lifts()
     say('3c. slots: h per point, dr, diffusion, d(dH)/d(grad u)')
     slots()
     say('3d. RDLS and MCorr from their sub-problems')
