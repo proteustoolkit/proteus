@@ -320,6 +320,8 @@ class NS_base(object):  # (HasTraits):
         self._solverStateRead = {}
         #the models whose state was moved to this partition (continue hot start, M1)
         self._solverStateMoved = set()
+        #models whose frame cannot be read (femSpace has no readFunctionXdmf): their dofs come from the solver state
+        self._dofsFromState = set()
         if self.hotStartMode not in ('continue', 'restart'):
             raise ValueError("hotStartMode must be 'continue' or 'restart', not %r" % (self.hotStartMode,))
         from . import Comm
@@ -751,7 +753,13 @@ class NS_base(object):  # (HasTraits):
                     for cj in range(lm.coefficients.nc):
 
                         if not isinstance(self.pList[0].domain,Domain.PUMIDomain):
-                          lm.u[cj].femSpace.readFunctionXdmf(self.ar[index],lm.u[cj],tCount)
+                          if hasattr(lm.u[cj].femSpace, "readFunctionXdmf"):
+                            lm.u[cj].femSpace.readFunctionXdmf(self.ar[index],lm.u[cj],tCount)
+                          else:
+                            # a space whose frame this run cannot read (the discontinuous Galerkin spaces): its dofs
+                            # are the solver state's (``dof<ci>`` of the unknowns owner), put back by
+                            # restoreSolverStates, which refuses a hot start that has no usable state
+                            self._dofsFromState.add(m.name)
                         lm.setFreeDOF(lu)
                         lm.timeIntegration.tLast = time
                         lm.timeIntegration.t = time
@@ -1580,6 +1588,10 @@ class NS_base(object):  # (HasTraits):
             obj = getattr(lm, owner, None)
             if obj is not None and hasattr(obj, "state"):
                 yield owner, obj
+        controller = getattr(model, "stepController", None)
+        if controller is not None and hasattr(controller, "state"):
+            # the model's step controller: the linear initial-guess predictor's history (C14 round 4)
+            yield "stepController", controller
         if model is self.modelList[0]:
             # one system step for all the models: kept with the first
             yield "systemStep", _SystemStep(self.systemStepController)
@@ -2020,6 +2032,13 @@ class NS_base(object):  # (HasTraits):
         self._solverStateRead = {}
         self._solverStateMoved = set()
         usable = [self._solverStateUsable(m, index, tCount) for index, m in enumerate(self.modelList)]
+        if not all(usable) and self._dofsFromState:
+            raise RuntimeError("Hot start of %s: the archived frame of the dofs cannot be read for this finite element "
+                               "space (it has no readFunctionXdmf), so the dofs come from the archived solver state, "
+                               "and the state of this step is not usable%s. Hot start (continue) from a step whose "
+                               "state was written by this partition (or another one the state can be moved to)."
+                               % (", ".join(sorted(self._dofsFromState)),
+                                  "" if self.hotStartMode == "continue" else " in mode restart, which does not read it"))
         if not all(usable):
             self._solverStateRead = {}
             if self.hotStartMode == "continue":
@@ -2027,7 +2046,7 @@ class NS_base(object):  # (HasTraits):
             return False
         for index, m in enumerate(self.modelList):
             self._applySolverState(m, index)
-            if m.name in self._solverStateMoved and index in self._archivedDofs:
+            if (m.name in self._solverStateMoved or m.name in self._dofsFromState) and index in self._archivedDofs:
                 # moved to another partition: the frame was read through this partition's node numbering, which is
                 # not the writing run's; the dofs the state carried (put back just now) are the archived ones
                 lm = m.levelModelList[-1]

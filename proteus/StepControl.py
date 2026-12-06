@@ -4,6 +4,7 @@ A class hierarchy for methods of controlling the step size
 .. inheritance-diagram:: proteus.StepControl
    :parts: 1
 """
+import numpy
 from .Profiling import logEvent
 from . import Comm
 from .petsc_optional import PETSc
@@ -881,7 +882,42 @@ class FLCBDF_controller_sys(FLCBDF_controller):
             retry = True #used to kick out to system level but now we use this to decide
         return retry
 
-class HeuristicNL_dt_controller(SC_base):
+class _InitialGuessPredictorState(object):
+    """The linear initial-guess predictor of ``HeuristicNL_dt_controller`` and ``GustafssonFullNewton_dt_controller``
+    as a solver-state owner (the state contract, see ``TimeIntegration.TI_base.state``)::
+
+      y^{n+1,p} = y^{n} + (y^{n}-y^{n-1})/(dt^{n})(t - t^{n-1})
+
+    ``saveSolution`` keeps ``y^n`` (``uListSave``) and ``y^{n-1}`` (``unm1ListSave``) and ``updateTimeHistory`` the
+    step size ``dt^n`` and a flag that there is a history. A hot start's spin-up saves the restart state into both
+    slots and clears the flag, so its first step starts Newton from ``y^n`` instead of the extrapolation: another
+    iteration count, another step size (``choose_dt_model`` reads the count), another step sequence. The state is
+    carried for the finest level, as the other solver unknowns are; ``un`` is carried too because the archived dofs are
+    not always the last Newton iterate (a flux corrected solution), and what ``setInitialGuess`` extrapolates from is
+    the iterate. Nothing is carried when the predictor is off.
+    """
+
+    def state(self):
+        if not self.useInitialGuessPredictor:
+            return None
+        return {"predictorHistoryIsValid": int(bool(self.predictorHistoryIsValid)),
+                "dt_nm1": float("nan") if self.dt_nm1 is None else float(self.dt_nm1),
+                "un": numpy.array(self.uListSave[-1], copy=True),
+                "unm1": numpy.array(self.unm1ListSave[-1], copy=True)}
+
+    def state_spaces(self):
+        return {"un": "U", "unm1": "U"}
+
+    def set_state(self, state):
+        valid = bool(state["predictorHistoryIsValid"])
+        self.predictorHistoryIsValid = valid
+        self.dt_nm1 = float(state["dt_nm1"]) if valid else None
+        for save, key in ((self.uListSave, "un"), (self.unm1ListSave, "unm1")):
+            if numpy.shape(state.get(key)) == save[-1].shape:
+                save[-1][:] = state[key]
+
+
+class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
     r"""
     Classical Heuristic step controller that picks time step based on threshholds in nonlinear
     solver iterations::
@@ -1003,7 +1039,7 @@ class HeuristicNL_dt_controller(SC_base):
     def errorFailure(self):
         return False
 
-class GustafssonFullNewton_dt_controller(SC_base):
+class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
     r"""
     Try version of basic Gustafsson and Soederlind 97 time step selection strategy
       that accounts for nonlinear solver performance assuming a full Newton nonlinear

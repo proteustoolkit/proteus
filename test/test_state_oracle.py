@@ -42,6 +42,9 @@ DECKS = {
     "levee_small_ev4_fct": ('DIR=salinity/levee_small SO="ls_CCS_ev_so.py" LEVEE_STAB=4 LEVEE_FLOW_FCT=semi-implicit', "20.0,30.0"),
     # (ImplicitEV + implicit flow FCT is bitwise on Linux CI and 4e-16 off on macOS arm64: last-bit platform noise, not gated;
     # run it with DECKENV='DIR=salinity/levee_small SO=ls_CCS_ev_so.py LEVEE_STAB=5 LEVEE_FLOW_FCT=implicit')
+    # explicit SSP Runge-Kutta DG (LinearSSPRKintegration, C14 note row 12): the integrator's slot 0 (m^n and the residual at u^n)
+    # and the dofs, which a hot start takes from the solver state because the DG space cannot read a frame
+    "la_gauss_dgp1": ('DIR=dg SO="la_gauss_2d_p.py la_gauss_2d_dgp1_n.py" STEPEXACT=1', "0.3,0.4"),
     "circular_damBreak_sw2dcv": ('DIR=SWFlow SO="--SWEs circular_damBreak.py" OPTS="sw_model=0 final_time=0.3 dt_output=0.1"',
                                  "0.1,0.2"),
     # the shifted-boundary cylinder (RANS3PF with the pressure-increment projection, Pres and PresInc, an immersed particle,
