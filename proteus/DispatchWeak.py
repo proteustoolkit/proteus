@@ -17,7 +17,8 @@ What each family records (the tau of each is the kernel's, :mod:`proteus.kernels
 * ``rans2p``: ASGS, ``tau_v`` and ``tau_p`` (metric: ``1/sqrt(Ct A0² + a·G a + 1e-12 + Cd μ² G:G)``,
   ``1/(ε tr(G) tau_v)``), the shock-capturing viscosity ``C_dc |R_v| / sqrt(G:G)``. ``lagged: true`` is the
   decided meaning: the velocity of tau is the previous time level's (``SubgridError(lag=True)``; the first step is
-  unlagged, as the class says).
+  unlagged, as the class says). The kernel's adjoint terms take the lagged velocity too (``q_velocity_sge``), which
+  the decided meaning does not say; the record says so in the symbol ``a``.
 * ``sw2dcv``, ``gn_sw2dcv``: no weak form in the residual-based sense: the low-order scheme's graph viscosity, an
   entropy viscosity of coefficient ``cE`` and a convex-limited blend of the two (EV/FCT), recorded as that.
 * ``mcorr``, ``clsvof``, ``pres``, ``presinc``, ``presinit``: no stabilization (``method: none``).
@@ -204,8 +205,11 @@ def _rans2p(model):
         formulas = {"tau_v": "1/(4 mu/h**2 + 2 nrm_a/h + abs(A0))",
                     "tau_p": "(4 mu + 2 nrm_a h + abs(A0) h**2)/epsilon"}
     symbols = {
-        "a": "ρ ε v_τ, the advective velocity of the momentum equation, v_τ the velocity at the current time level "
-             "(lagged: false) or at the previous one (lagged: true)",
+        "a": "ρ ε v_τ, the advective velocity of the momentum equation in τ and in the adjoint terms (q_velocity_sge), "
+             "v_τ the velocity at the current time level (lagged: false) or at the previous one (lagged: true; the "
+             "first step is unlagged: SubgridError nStepsToDelay 1). With lagged: true the adjoint terms take the "
+             "previous velocity too, which is more than the decided meaning of lagged (τ's velocity alone); the "
+             "other arguments of τ keep the current iterate",
         "A0": "the time derivative of the momentum mass coefficient plus the porous drag source, dm_t + dS/du "
               "(ρ ε/Δt in backward Euler, ρ the density)",
         "vGv": "aᵀ G a, G the element metric (G = J⁻ᵀ J⁻¹ of the reference map)",
