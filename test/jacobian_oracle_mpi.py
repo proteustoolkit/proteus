@@ -1,0 +1,97 @@
+#!/usr/bin/env python
+"""Run a step_retry_mpi.py deck (DIR, SO, DECK, OPTS, FT ... as there) and, after the run, difference every model's Jacobian
+(jacobian_oracle.check_all). Writes jacobian_oracle.json in the working directory. JAC_H, JAC_PERTURB, JAC_MAXDOF set the
+step, the perturbation (fraction of each component's range) and the largest model checked. Run serially in an empty directory."""
+import json
+import os
+import runpy
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import jacobian_oracle
+import proteus.NumericalSolution as NS
+
+_calculateSolution = NS.NS_base.calculateSolution
+_init = NS.NS_base.__init__
+KINDS = os.environ.get("JAC_KINDS", "")   # weak | strong | none | mixed: every Dirichlet face of a kinds-capable model declared so
+
+
+_THIRDS = [0.0, 1.0]   # x[0] range of the domain, set from the first deck's domain in init()
+
+
+def _kind(mode, flag, x=None):
+    """mixed: weak on the first third of the domain in x, strong on the middle one, none on the last (a face is small, so its points agree
+    but for the faces that straddle a third)."""
+    if mode != "mixed":
+        return mode
+    t = (x[0] - _THIRDS[0]) / (_THIRDS[1] - _THIRDS[0])
+    return ("weak", "strong", "none")[min(2, max(0, int(3.0 * t - 1.0e-9)))]
+
+
+def _kinded(setter, mode):
+    from proteus import BoundaryKinds as bk
+
+    def declared(x, flag):
+        g = setter(x, flag)
+        if g is None or isinstance(g, tuple):
+            return g
+        kind = _kind(mode, flag, x)
+        return bk.OPEN if kind == "none" else (bk.strong(g) if kind == "strong" else bk.weak(g))
+    return bk.declare(declared)
+
+
+def _open_has_no_flux(setter, mode):
+    """A face declared open carries no flux datum either."""
+    return lambda x, flag: None if _kind(mode, flag, x) == "none" else setter(x, flag)
+
+
+def init(self, so, pList, nList, *args, **kwargs):
+    if KINDS:
+        dom = pList[0].domain
+        if hasattr(dom, "L") and hasattr(dom, "x"):
+            _THIRDS[:] = [dom.x[0], dom.x[0] + dom.L[0]]
+        for p in pList:
+            if getattr(getattr(p, "LevelModelType", None), "implementsBoundaryKinds", False) and type(p.LevelModelType).__dict__ is not None:
+                lm = p.LevelModelType
+                if not bool(lm.__dict__.get("implementsBoundaryKinds", False)):
+                    continue
+                p.dirichletConditions = {ci: (_kinded(s, KINDS) if s is not None else None) for ci, s in p.dirichletConditions.items()}
+                if KINDS in ("none", "mixed"):
+                    p.advectiveFluxBoundaryConditions = {ci: (_open_has_no_flux(s, KINDS) if callable(s) else s) for ci, s in p.advectiveFluxBoundaryConditions.items()}
+                    p.diffusiveFluxBoundaryConditions = {ci: {ck: _open_has_no_flux(s, KINDS) for ck, s in d.items()} for ci, d in p.diffusiveFluxBoundaryConditions.items()}
+    return _init(self, so, pList, nList, *args, **kwargs)
+
+
+NS.NS_base.__init__ = init
+
+if os.environ.get("JAC_USEEXACT"):
+    # RANS2P's sharp interface (the cut-cell branches): from construction on, since the sparsity pattern (Transport.hasCutCells, the ghost
+    # penalty's couplings across faces) is built with the model
+    from proteus.kernels import RANS2P
+    _coefficients_init = RANS2P.Coefficients.__init__
+
+    def _exact_init(self, *args, **kwargs):
+        kwargs["useExact"] = True
+        _coefficients_init(self, *args, **kwargs)
+        if os.environ.get("JAC_BALL_RADIUS"):
+            self.ball_radius[:] = float(os.environ["JAC_BALL_RADIUS"])
+        if os.environ.get("JAC_BALL_VELOCITY"):
+            self.ball_velocity[:, :] = 0.0
+            for k, v in enumerate(os.environ["JAC_BALL_VELOCITY"].split(",")):
+                self.ball_velocity[:, k] = float(v)
+    RANS2P.Coefficients.__init__ = _exact_init
+
+def calculateSolution(self, *args, **kwargs):
+    out = _calculateSolution(self, *args, **kwargs)
+    recs = jacobian_oracle.check_all(self, h=float(os.environ.get("JAC_H", "1e-6")), perturb=float(os.environ.get("JAC_PERTURB", "1e-2")),
+                                     maxdof=int(os.environ.get("JAC_MAXDOF", "3000")))
+    with open("jacobian_oracle.json", "w") as f:
+        json.dump(recs, f, indent=1, sort_keys=True)
+    if os.environ.get("JAC_POST"):   # a script to run on the finished run (a debugging hook): sees ns, recs
+        exec(compile(open(os.environ["JAC_POST"]).read(), os.environ["JAC_POST"], "exec"), dict(ns=self, recs=recs, jacobian_oracle=jacobian_oracle))
+    return out
+
+
+NS.NS_base.calculateSolution = calculateSolution
+runpy.run_path(os.path.join(HERE, "step_retry_mpi.py"), run_name="__main__")
