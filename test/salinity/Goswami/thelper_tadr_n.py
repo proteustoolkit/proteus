@@ -63,8 +63,10 @@ else:
         femSpaces = {0:C0_AffineQuadraticOnSimplexWithNodalBasis}
     else:
         print("pDegree = %s not recognized " % pDegree_tadr)
-    elementQuadrature = SimplexGaussQuadrature(nd,tadr_quad_order)
-    elementBoundaryQuadrature = SimplexGaussQuadrature(nd-1,tadr_quad_order)
+    # the flow model (flow_n / CCS_n) uses nodal Lobatto quadrature and the coupled velocity is exchanged
+    # as a raw quadrature array: the transport must use the same rule, not Gauss(tadr_quad_order)
+    elementQuadrature = SimplexLobattoQuadrature(nd,1)
+    elementBoundaryQuadrature = SimplexLobattoQuadrature(nd-1,1)
 
 numericalFluxType = TADR.NumericalFlux
 #numericalFluxType = DoNothing
