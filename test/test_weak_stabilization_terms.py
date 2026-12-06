@@ -5,58 +5,74 @@ import pytest
 from proteus import ADRProblem
 
 
-def _formula(text, **values):
-    """A record's tau formula, evaluated: ``|x|`` the symbols' norms, products written side by side."""
-    from sympy.parsing.sympy_parser import implicit_multiplication_application, parse_expr, standard_transformations
-    text = (text.replace("|ρ_t|", "abs_rho_t").replace("|v|", "nrm_v")
-            .replace("ρ", "rho").replace("μ", "mu").replace("²", "**2"))
-    expr = parse_expr(text, transformations=standard_transformations + (implicit_multiplication_application,),
-                      local_dict={})
-    return float(expr.subs({k: float(v) for k, v in values.items()}))
+def _channel_run():
+    """A steady equal-order SUPG/PSPG run of plane Poiseuille flow (periodic ends), serial: ``(model, record)``."""
+    import os
+    import tempfile
+    ymf = pytest.importorskip("ymf.symbolic")
+    from ymf.closure import load
+    import test_weak_closure
+    path = os.path.join(tempfile.mkdtemp(), "channel.ymf")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(test_weak_closure.POISEUILLE % "")
+    doc, _, _ = load(path)
+    problem = ymf.adr_problem(doc)
+    spaces = {"v_0": ("CG", 1), "v_1": ("CG", 1), "p": ("CG", 1)}
+    _, model, _ = ADRProblem.run(problem, spaces, 4, stabilization="supg/pspg")
+    return model, ADRProblem.stabilization_record("supg/pspg")
 
 
-@pytest.mark.parametrize("dim", [2, 3])
-def test_the_recorded_tau_is_the_kernels(dim):
-    """The formulas of ADRProblem.stabilization_record, evaluated, equal calculateSubgridErrorNavierStokes2D_GLS_tau (the
-    kernel's name; SubgridError calls it for nd 3 too, it reads nSpace from its arrays) and its ``_sd`` twin, on a sample
-    element, for steady and transient solves."""
-    csubgridError = pytest.importorskip("proteus.csubgridError")
-    record = ADRProblem.stabilization_record("supg/pspg")
+def test_the_recorded_asgs_tau_is_the_one_the_class_computes_in_a_run():
+    """The formulas of ADRProblem.stabilization_record("supg/pspg"), evaluated at every quadrature point of a run's last
+    iterate (G = J⁻ᵀ J⁻¹, a = ρ v), equal ``MetricASGS``'s tau_v and tau_p, which ``numerics()`` installs."""
+    from proteus import DispatchWeak
+    model, record = _channel_run()
+    sge, q = model.stabilization, model.q
+    assert type(sge).__name__ == "MetricASGS" and record["tau"] == "metric"
     c = record["constants"]
-    rng = numpy.random.default_rng(3)
-    for dmt in (0.0, 50.0):
-        rho, mu, h_k = 1.3, 0.07, 0.21
-        v = rng.uniform(-1, 1, dim)
-        h = c["hFactor"] * h_k
-        nrm = float(numpy.linalg.norm(v))
-        values = dict(c_nu=c["c_nu"], c_a=c["c_a"], rho=rho, mu=mu, h=h, nrm_v=nrm, abs_rho_t=abs(dmt))
-        tau_v = _formula(record["tau_formulas"]["tau_v"], **values)
-        tau_p = _formula(record["tau_formulas"]["tau_p"], **values)
-        n = 1
-        elementDiameter = numpy.array([h_k])
-        dm = numpy.full((1, n), rho)
-        dmt_ = numpy.full((1, n), dmt)
-        f = v.reshape(1, n, dim).copy()
-        a = numpy.zeros((1, n, dim, dim))
-        a[..., :, :] = numpy.diag([mu] * dim)
-        a = a.reshape(1, n, dim * dim)
-        tau0, tau1, cfl = (numpy.zeros((1, n)) for _ in range(3))
-        kernel = csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tau
-        kernel(c["hFactor"], elementDiameter, dmt_, dm, f, a, tau0, tau1, cfl)
-        assert tau0[0, 0] == pytest.approx(tau_v, rel=1e-13)
-        assert tau1[0, 0] == pytest.approx(tau_p, rel=1e-13)
-        # the diagonal-diffusion twin reads the entries of a on the diagonal only
-        sd0, sd1 = numpy.zeros((1, n)), numpy.zeros((1, n))
-        csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tau_sd(
-            c["hFactor"], elementDiameter, dmt_, dm, f, numpy.full((1, n, dim), mu), sd0, sd1, cfl)
-        assert (sd0[0, 0], sd1[0, 0]) == (tau0[0, 0], tau1[0, 0])
+    assert c == {"Ct": ADRProblem.ASGS["Ct"], "Cd": ADRProblem.ASGS["Cd"], "epsilon": ADRProblem.ASGS["epsilon"]}
+    G = numpy.einsum("...ki,...kj->...ij", q["inverse(J)"], q["inverse(J)"])
+    a = q[("dm", 1, 1)][..., None] * q[("f", 0)]
+    checked = 0
+    for e in range(G.shape[0]):
+        for k in range(G.shape[1]):
+            g = G[e, k]
+            values = dict(c, vGv=a[e, k] @ g @ a[e, k], GdG=numpy.sum(g * g), trG=numpy.trace(g),
+                          mu=q[("a", 1, 1)][e, k].min(), A0=q[("dmt", 1, 1)][e, k])
+            tau_v = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
+            tau_p = DispatchWeak.evaluate(record["tau_formulas"]["tau_p"], tau_v=tau_v, **values)
+            assert sge.tau[0][e, k] == pytest.approx(tau_v, rel=1e-12)
+            assert sge.tau[1][e, k] == pytest.approx(tau_p, rel=1e-12)
+            checked += 1
+    assert checked == 32 * 6
+
+
+def test_the_asgs_tau_is_the_generators_template_and_rans2ps():
+    """One example (a skewed element, a ρ that is not 1, a time term): ``metric_asgs_taus`` against the template's own
+    words (written out here, not run: the compiled template needs the adrh build; c19's vms_test.py checks it against
+    RANS2P's kernel, and weak_tau_probe.py checks this record's formula against that kernel) (``experimental/adrh/vms.h``: a*_I = ρ v_I, nu_a the smallest diagonal diffusion entry, tau_v = 1/sqrt(Ct dm_t² +
+    a*ᵀG a* + 1e-12 + Cd nu_a² G:G), tau_p = 1/(c_p tr(G) tau_v)), and the constants against the ones RANS2P's record
+    (verified against the kernel, test/dispatch) states."""
+    from proteus import DispatchWeak
+    rng = numpy.random.default_rng(11)
+    for dim in (2, 3):
+        J_inv = rng.uniform(-1, 1, (dim, dim)) + 2 * numpy.eye(dim)
+        v, rho, dmt, nu = rng.uniform(-1, 1, dim), 1.7, 60.0, 0.3
+        tau_v, tau_p, _ = ADRProblem.metric_asgs_taus(v, numpy.array(rho), numpy.array(dmt), J_inv, numpy.array(nu))
+        Gm = [[sum(J_inv[K][I] * J_inv[K][J] for K in range(dim)) for J in range(dim)] for I in range(dim)]
+        astar = [rho * x for x in v]
+        vGv = sum(astar[I] * astar[K] * Gm[I][K] for I in range(dim) for K in range(dim))
+        G_dd_G = sum(Gm[I][K] ** 2 for I in range(dim) for K in range(dim))
+        tr_G = sum(Gm[I][I] for I in range(dim))
+        ref_v = 1.0 / numpy.sqrt(4.0 * dmt * dmt + vGv + 1.0e-12 + nu * nu * (36.0 * G_dd_G))
+        assert float(tau_v) == pytest.approx(ref_v, rel=1e-13)
+        assert float(tau_p) == pytest.approx(1.0 / (1.0 * tr_G * ref_v), rel=1e-13)
+    assert (ADRProblem.ASGS["Ct"], ADRProblem.ASGS["Cd"]) == (DispatchWeak.RANS2P_CT, DispatchWeak.RANS2P_CD)
 
 
 def test_the_asgs_numbers_are_the_ones_numerics_gives_the_class():
     import inspect
-    from proteus import SubgridError
-    signature = inspect.signature(SubgridError.NavierStokesASGS_velocity_pressure.__init__)
-    assert signature.parameters["hFactor"].default == ADRProblem.ASGS["hFactor"]
+    signature = inspect.signature(ADRProblem.MetricASGS.__init__)
     assert signature.parameters["lag"].default == ADRProblem.ASGS["lag"]
 
 

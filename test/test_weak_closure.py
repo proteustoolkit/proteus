@@ -174,10 +174,10 @@ solution_paths:
 AGREEING_BLOCK = """\
       stabilization:
         method: ASGS
-        tau: element_size
+        tau: metric
         lagged: false
         shock_capturing: none
-        constants: {c_nu: 4.0, c_a: 2.0, hFactor: 1.0}
+        constants: {Ct: 4.0, Cd: 36.0, epsilon: 1.0}
         terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx"}"""
 
 
@@ -234,8 +234,8 @@ def test_the_supg_pspg_record_states_its_tau_as_terms_not_prose(tmp_path):
     weak = output["transformations"]["discrete_to_weak"]["weak_form"]
     block = weak["stabilization"]
     assert (block["method"], block["tau"], block["lagged"], block["shock_capturing"]) == (
-        "ASGS", "element_size", False, "none")
-    assert block["constants"] == {"c_nu": 4.0, "c_a": 2.0, "hFactor": 1.0}
+        "ASGS", "metric", False, "none")
+    assert block["constants"] == {"Ct": 4.0, "Cd": 36.0, "epsilon": 1.0}
     assert set(block["tau_formulas"]) == {"tau_v", "tau_p"} and set(block["terms"]) == {"momentum", "pressure"}
     assert "NavierStokesASGS" not in weak["bilinear"] and "τ_v" in weak["bilinear"]
     assert output["transformations"]["discrete_to_weak"]["input_weak_form"] == "stabilized"
@@ -282,12 +282,12 @@ def test_an_input_weak_form_that_states_what_is_solved_agrees(tmp_path):
 
 
 @pytest.mark.parametrize("block, message", [
-    (AGREEING_BLOCK.replace("tau: element_size", "tau: metric"),
-     "states stabilization tau 'metric', and Proteus solved 'element_size'"),
+    (AGREEING_BLOCK.replace("tau: metric", "tau: element_size"),
+     "states stabilization tau 'element_size', and Proteus solved 'metric'"),
     (AGREEING_BLOCK.replace("lagged: false", "lagged: true"), "states stabilization lagged True"),
-    (AGREEING_BLOCK.replace("c_nu: 4.0", "c_nu: 8.0"), "states stabilization constants"),
-    (AGREEING_BLOCK.replace("method: ASGS", "method: none").replace("        tau: element_size\n", "")
-     .replace("        lagged: false\n", "").replace("        constants: {c_nu: 4.0, c_a: 2.0, hFactor: 1.0}\n", "")
+    (AGREEING_BLOCK.replace("Ct: 4.0", "Ct: 8.0"), "states stabilization constants"),
+    (AGREEING_BLOCK.replace("method: ASGS", "method: none").replace("        tau: metric\n", "")
+     .replace("        lagged: false\n", "").replace("        constants: {Ct: 4.0, Cd: 36.0, epsilon: 1.0}\n", "")
      .replace('        terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx"}', ""),
      "states stabilization method none, and Proteus solved ASGS"),
 ], ids=["tau", "lagged", "constants", "method"])

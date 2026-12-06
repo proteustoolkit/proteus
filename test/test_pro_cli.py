@@ -760,8 +760,8 @@ def test_weak_writes_both_formulations_of_a_velocity_pressure_system(tmp_path):
     assert forms["proteus_supg_pspg"]["stabilization_method"] == "SUPG/PSPG"
     # the stabilization as terms (C51), with Proteus's tau, not a sentence naming a class
     block = forms["proteus_supg_pspg"]["stabilization"]
-    assert (block["method"], block["tau"], block["lagged"]) == ("ASGS", "element_size", False)
-    assert block["constants"] == {"c_nu": 4.0, "c_a": 2.0, "hFactor": 1.0}
+    assert (block["method"], block["tau"], block["lagged"]) == ("ASGS", "metric", False)
+    assert block["constants"] == {"Ct": 4.0, "Cd": 36.0, "epsilon": 1.0}
     assert forms["proteus_galerkin"]["stabilization"] == {"method": "none", "shock_capturing": "none"}
 
 
