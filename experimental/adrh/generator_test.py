@@ -49,7 +49,9 @@ GENERATED = ['vof_2d', 'ncls_2d', 'rdls_2d', 'mcorr_2d'] + GENERATED[2:6] + ['po
 GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'flow_alias_2d', 'flow_sc_alias_2d',
               'flow_nc_3d', 'flow_proteus_3d', 'flow_unlagged_3d', 'flow_alias_3d', 'flow_sc_alias_3d',
               # the spec's boundary form / penalty (faces_test.py) and shock-capturing lag words (shock_lag_variants below)
-              'flow_nonsym_2d', 'flow_incomplete_2d', 'vof_unlagged_2d', 'ncls_unlagged_2d']
+              'flow_nonsym_2d', 'flow_incomplete_2d', 'vof_unlagged_2d', 'ncls_unlagged_2d',
+              # RDLS with proteus's background diffusion stated as a diffusion term (engine_level.py, engine_level_test.py)
+              'rdls_proteus_2d']
 
 
 def say(*a):
@@ -351,6 +353,15 @@ def rdls_gen(d):
     return gen.generated_supg('rdls' if d['nd'] == 2 else 'porous_rdls', d['nd'], d['xn'], d['u'], d['qp'], d['qw'], f2, z, z, d['h'], 0.0, False)[:4]
 
 
+def rdls_proteus_gen(d):
+    """The generated rdls_proteus: the spec's redistancing + the background diffusion factor h_e [|phi| > 2 eps] proteus adds (fields
+    phi, h_phi, h_e)."""
+    nE, nQ = d['hq'].shape
+    f3 = np.ascontiguousarray(np.stack([d['phi'], d['hq'], np.broadcast_to(d['h'][:, None], (nE, nQ))], axis=-1))
+    z = np.zeros((nE, nQ))
+    return gen.generated_supg('rdls_proteus', d['nd'], d['xn'], d['u'], d['qp'], d['qw'], f3, z, z, d['h'], 0.0, False)[:4]
+
+
 def mcorr_hand(d, por):
     nE, nQ = d['hq'].shape
     he = np.broadcast_to(d['h'][:, None], (nE, nQ))
@@ -374,11 +385,16 @@ def slice3(f_rdls, f_mcorr, rng):
         d = dict(nd=nD - 1, xn=f_rdls['mesh_dof'][l2g], u=f_rdls['phi_dof'][l2g] * 0 + f_rdls['u_dof'][l2g] if 'u_dof' in f_rdls else f_rdls['phi_dof'][l2g],
                  qp=np.ascontiguousarray(psi[:, 1:]), qw=f_rdls['dV_ref'], h=f_rdls['elementDiameter'], hq=h_phi, phi=f_rdls['phi_ls'])
         compare("RDLS, proteus's fixture (%d elements), no background diffusion" % nE, rdls_gen(d), rdls_hand(d, 0.0), 1e-9)
+        compare("RDLS with the stated background diffusion (rdls_proteus), proteus's fixture (%d elements)" % nE, rdls_proteus_gen(d),
+                rdls_hand(d, float(f_rdls['backgroundDiffusionFactor'])), 1e-9)
         gap = max(np.abs(a - b).max() / np.abs(b).max() for a, b in zip(rdls_gen(d)[:2], rdls_hand(d, float(f_rdls['backgroundDiffusionFactor']))[:2]))
         say('  %-70s %.2e' % ('  (with proteus\'s background diffusion %.2f the spec does not state: R, J differ by)' % float(f_rdls['backgroundDiffusionFactor']), gap))
     for nd in (2, 3):
         d = rdls_case(per_point_h(random_case(rng, nd), rng), rng)
         compare('RDLS, random state, %dD, %d elements' % (nd, d['xn'].shape[0]), rdls_gen(d), rdls_hand(d, 0.0), 1e-9)
+        if nd == 2:
+            compare('RDLS with the stated background diffusion (rdls_proteus) vs hand-written with it, random state, 2D', rdls_proteus_gen(d),
+                    rdls_hand(d, 0.01), 1e-9)
     say('  MCorr (spec: reaction theta (H_eps(phi + u) - chi) with eps = 1.5 h, diffusion 10 h, no stabilization: Galerkin)')
     if f_mcorr is not None:
         l2g, psi = f_mcorr['mesh_l2g'], f_mcorr['u_trial_ref']

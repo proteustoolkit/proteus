@@ -4,8 +4,10 @@ kernels of RANS2P, VOF and NCLS answered by the engine: the generated flow funct
 integrals (the spec's flow sub-problem with the non-conservative inertia form and proteus's viscosity law, generator/make_inputs.py)
 and the exterior faces of the same functor (vms_faces.h, generated from the boundary declaration: ENGINE_FACES=hand takes rans2p.h's
 hand-written ones), and the SUPG element template and face kernel of the generated `vof` and `ncls` functors (engine_scalar.py).
-ENGINE_MODELS (default rans2p,vof,ncls) picks which models the engine answers. Everything else is proteus: RDLS and MCorr, the
-assembly, the solves. engine_kernel.py and engine_scalar.py do what the C++ kernels do to their output arrays.
+and the generated `rdls_proteus` and `mcorr` functors for RDLS's and MCorr's residual and Jacobian calls (engine_level.py).
+ENGINE_MODELS (default rans2p,vof,ncls,rdls,mcorr) picks which models the engine answers. Everything else is proteus: the assembly,
+the solves, MCorr's mass sum and write-back. engine_kernel.py, engine_scalar.py and engine_level.py do what the C++ kernels do to
+their output arrays.
 
   ENGINE_RUN=<mode> [FI_PROVIDER=tcp PETSC_OPTIONS="-mat_partitioning_type current"] [mpiexec -n R] \\
       python engine_run.py OUT_PREFIX [he=0.05] [T=final time]
@@ -17,11 +19,13 @@ runs it and the C++ kernel answers on copies: lists the outputs that differ, and
 does not), probe (which arrays the residual kernel writes).
 Needs the proteus extensions built in the worktree (the environment's Python version), `sh build.sh gen`, and a ymf with the
 archive writer proteus main needs (PYTHONPATH). Writes OUT_PREFIX.<rank>.npz at the end of the run: the RANS2P dofs (p, u, v), the
-volume fraction at the quadrature points, the residual norm and alphaBDF of every call; `compare` prints the largest relative
-differences per rank. The deck runs in the directory of OUT_PREFIX.
+volume fraction at the quadrature points, the residual norm and alphaBDF of every call, every model's dofs after every time step
+(hist_<model>_<component>, hist_t) and the wall time of each model's residual and Jacobian calls; `compare` prints the largest
+relative differences per rank, per field and per step. The deck runs in the directory of OUT_PREFIX.
 """
 import os
 import sys
+import time
 
 import numpy as np
 
@@ -51,6 +55,27 @@ def compare(a, b):
                 worst = max(worst, err)
                 print('%s %-6s max |diff| / max |ref| = %.2e   (max |ref| = %.3e)' % (os.path.basename(fa), key[:-4], err, np.abs(db[key]).max()))
         print('%s time %.6f vs %.6f, steps %d vs %d' % (os.path.basename(fa), float(da['t']), float(db['t']), int(da['nsteps']), int(db['nsteps'])))
+        # every field after every time step: the largest difference over the dofs of the step relative to the field's largest value at
+        # that step, then the worst step
+        names = sorted(k[5:] for k in da if k.startswith('hist_') and k != 'hist_t' and k in db)
+        if names and da['hist_t'].shape == db['hist_t'].shape:
+            print('%s per step (%d steps; worst step: max |diff| / max |ref| of that step; t of the two runs differ by %.1e):'
+                  % (os.path.basename(fa), len(da['hist_t']), np.abs(da['hist_t'] - db['hist_t']).max()))
+            for k in names:
+                x, y = da['hist_' + k], db['hist_' + k]
+                err = np.abs(x - y).max(axis=1) / np.maximum(np.abs(y).max(axis=1), 1e-300)
+                step = int(err.argmax())
+                absolute = np.abs(x - y).max(axis=1)
+                print('    %-14s worst %.2e at step %d (final step %.2e); largest absolute %.2e, field max %.2e'
+                      % (k, err[step], step + 1, err[-1], absolute.max(), np.abs(y).max()))
+                worst = max(worst, err[step])
+        elif names:
+            print('%s: the runs took different numbers of steps (%d and %d): no per-step comparison' % (os.path.basename(fa), len(da['hist_t']), len(db['hist_t'])))
+            worst = max(worst, 1.0)
+        for key in sorted(k for k in da if k.startswith('time_') and k in db):
+            print('%s %-18s %.3f s vs %.3f s' % (os.path.basename(fa), key, float(da[key]), float(db[key])))
+        for key in sorted(k for k in da if k.endswith('_generated')):
+            print('%s %-18s %.3f s (of it in the generated functors; the rest is the numpy around them)' % (os.path.basename(fa), key, float(da[key])))
     return worst
 
 
@@ -60,7 +85,7 @@ class Stop(Exception):
 
 def main(argv):
     mode = os.environ.get('ENGINE_RUN', 'engine')
-    models = set(os.environ.get('ENGINE_MODELS', 'rans2p,vof,ncls').split(','))
+    models = set(os.environ.get('ENGINE_MODELS', 'rans2p,vof,ncls,rdls,mcorr').split(','))
     out = os.path.abspath(argv[0])
     opts = dict(a.split('=', 1) for a in argv[1:])
     he = float(opts.get('he', 0.05))
@@ -84,6 +109,8 @@ def main(argv):
     import proteus.kernels.RANS2P as R2
     import proteus.kernels.VOF as VOFmod
     import proteus.kernels.NCLS as NCLSmod
+    import proteus.kernels.RDLS as RDLSmod
+    import proteus.kernels.MCorr as MCorrmod
     import rans2p_test as rt
     import vms_test as vt
 
@@ -184,14 +211,17 @@ def main(argv):
     # kernel on copies of the outputs (mode check). state[name] holds the recorded arguments of the last residual call and the worst
     # differences.
     scalar_outputs = {'vof': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_flux'),
-                      'ncls': ('globalResidual', 'q_u', 'q_m', 'q_n', 'q_dH', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_grad_u', 'interface_locator')}
-    scalar_methods = {'vof': ('calculateResidualElementBased', 'calculateJacobian'), 'ncls': ('calculateResidual', 'calculateJacobian')}
+                      'ncls': ('globalResidual', 'q_u', 'q_m', 'q_n', 'q_dH', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_grad_u', 'interface_locator'),
+                      'rdls': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'ebqe_u', 'ebqe_n'),
+                      'mcorr': ('globalResidual', 'q_u', 'q_r', 'q_n', 'ebqe_u', 'ebqe_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')}
+    scalar_methods = {'vof': ('calculateResidualElementBased', 'calculateJacobian'), 'ncls': ('calculateResidual', 'calculateJacobian'),
+                      'rdls': ('calculateResidual', 'calculateJacobian'), 'mcorr': ('calculateResidual', 'calculateJacobian')}
     engines = {}
 
     def scalar_factory(name, real):
         outs = scalar_outputs[name]
         resid_name, jac_name = scalar_methods[name]
-        info = state.setdefault(name, {'calls': 0, 'worst': {}, 'abs_r': 0.0, 'max_r': 0.0, 'worst_j': 0.0, 'rseen': None, 'u': None, 'fallback': {}})
+        info = state.setdefault(name, {'calls': 0, 'worst': {}, 'abs_r': 0.0, 'max_r': 0.0, 'worst_j': 0.0, 'rseen': None, 'u': None, 'fallback': {}, 'time': 0.0})
 
         class ScalarProxy(object):
             def __init__(self, *a, **k):
@@ -206,20 +236,25 @@ def main(argv):
 
             def residual(self, args, *extra):
                 d = args.seen
-                good, why = engines[name][0].supported(d) if mode in ('engine', 'check') else (False, '')
+                good, why = engines[name][0].supported(d, *extra) if mode in ('engine', 'check') else (False, '')
                 if mode in ('engine', 'check') and not good:
                     info['fallback'][why] = info['fallback'].get(why, 0) + 1
                     mode_here = 'proteus'
                 else:
                     mode_here = mode
+                t0 = time.perf_counter()
                 if mode_here == 'check':
                     pre = {k: np.array(d[k], copy=True) for k in outs}
+                    every = {k: np.array(v, copy=True) for k, v in d.items() if isinstance(v, np.ndarray) and v.dtype != object}
                     getattr(self.k, resid_name)(args, *extra)
                     post = {k: np.array(d[k], copy=True) for k in outs}
+                    # every other array the C++ kernel changed: the engine does not write it (reported once at the end)
+                    info.setdefault('unwritten', set()).update(k for k, v in every.items() if k not in outs and v.shape == d[k].shape
+                                                               and not np.array_equal(v, d[k], equal_nan=True))
                     for k in outs:
                         d[k][:] = pre[k]
-                    engines[name][0](d)
-                    info.setdefault('per', {})[info['calls']] = [bool(d['lag_shockCapturing']), 0.0, 0.0]
+                    engines[name][0](d, *extra)
+                    info.setdefault('per', {})[info['calls']] = [bool(d.get('lag_shockCapturing', 0)), 0.0, 0.0]
                     for k in outs:
                         err = np.abs(d[k] - post[k]).max() / max(np.abs(post[k]).max(), 1e-300)
                         info['worst'][k] = max(err, info['worst'].get(k, 0.0))
@@ -230,9 +265,10 @@ def main(argv):
                             info['max_r'] = max(np.abs(post[k]).max(), info['max_r'])
                         d[k][:] = post[k]
                 elif mode_here == 'engine':
-                    engines[name][0](d)
+                    engines[name][0](d, *extra)
                 else:
                     getattr(self.k, resid_name)(args, *extra)
+                info['time'] += time.perf_counter() - t0
                 info['calls'] += 1
                 info['last_here'] = mode_here
                 info['rseen'] = d
@@ -242,21 +278,23 @@ def main(argv):
                 d = dict(info['rseen'])
                 d.update(args.seen)
                 mode_here = info['last_here'] if info['last_here'] == 'proteus' else mode     # the residual's call decides (same lag)
+                t0 = time.perf_counter()
                 if mode_here == 'check':
                     G = args.seen['globalJacobian']
                     pre = np.array(G, copy=True)
                     getattr(self.k, jac_name)(args, *extra)
                     post = np.array(G, copy=True)
                     G[:] = pre
-                    engines[name][1](d)
+                    engines[name][1](d, *extra)
                     ej = np.abs(G - post).max() / max(np.abs(post).max(), 1e-300)
                     info['worst_j'] = max(ej, info['worst_j'])
-                    info.setdefault('per', {}).setdefault(info['calls'] - 1, [bool(d['lag_shockCapturing']), 0.0, 0.0])[2] = ej
+                    info.setdefault('per', {}).setdefault(info['calls'] - 1, [bool(d.get('lag_shockCapturing', 0)), 0.0, 0.0])[2] = ej
                     G[:] = post
                 elif mode_here == 'engine':
-                    engines[name][1](d)
+                    engines[name][1](d, *extra)
                 else:
                     getattr(self.k, jac_name)(args, *extra)
+                info['time'] += time.perf_counter() - t0
         return ScalarProxy
 
     if mode in ('engine', 'check', 'proteus'):          # proteus mode records the dofs of VOF and NCLS for the comparison
@@ -264,6 +302,10 @@ def main(argv):
             VOFmod.cVOF_base = scalar_factory('vof', VOFmod.cVOF_base)
         if 'ncls' in models or mode == 'proteus':
             NCLSmod.cNCLS_base = scalar_factory('ncls', NCLSmod.cNCLS_base)
+        if 'rdls' in models or mode == 'proteus':
+            RDLSmod.cRDLS_base = scalar_factory('rdls', RDLSmod.cRDLS_base)
+        if 'mcorr' in models or mode == 'proteus':
+            MCorrmod.cMCorr_base = scalar_factory('mcorr', MCorrmod.cMCorr_base)
 
     def engine_residual(d):
         raise NotImplementedError
@@ -276,10 +318,27 @@ def main(argv):
         engine_residual, engine_jacobian = engine_kernel.make(vt, rt, kernel)
     if mode in ('engine', 'check'):
         import engine_scalar
+        import engine_level
         for name in ('vof', 'ncls'):
             if name in models:
                 engines[name] = engine_scalar.make(rt.adrh, name)
+        for name in ('rdls', 'mcorr'):
+            if name in models:
+                engines[name] = engine_level.make(rt.adrh, name)
 
+    # every model's dofs after every time step (after the last model's postStep, which is when MCorr has written back into VOF and NCLS)
+    import proteus.NumericalSolution as NSmod
+    hist = {'t': []}
+    real_post = NSmod.NS_base.postStep
+
+    def post_step(self, model):
+        real_post(self, model)
+        if model is self.modelList[-1]:
+            hist['t'].append(float(model.stepController.t_model))
+            for m in self.modelList:
+                for ci, u in m.levelModelList[-1].u.items():
+                    hist.setdefault('%s_%d' % (m.name, ci), []).append(np.array(u.dof, copy=True))
+    NSmod.NS_base.postStep = post_step
     from proteus.cli import main as pro
     case = os.path.join(HERE, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet.py')
     final = float(opts.get('T', 0.5))
@@ -288,37 +347,48 @@ def main(argv):
     os.makedirs(wd, exist_ok=True)
     cwd = os.getcwd()
     os.chdir(wd)
+    wall0 = time.perf_counter()
     try:
         status = pro(['run', case, '-C', ctx, '-l', '1', '-v'])
     except Stop:
         status = 0
     finally:
         os.chdir(cwd)
+    wall = time.perf_counter() - wall0
     rank = comm.rank()
     last = state['last']
     tl = os.path.join(wd, 'timeHistory.txt')
     nsteps = sum(1 for _ in open(tl)) if os.path.exists(tl) else -1
     if last is not None:
-        extra = {name + '_dof': state[name]['u'] for name in ('vof', 'ncls') if name in state and state[name]['u'] is not None}
-        np.savez_compressed('%s.%d.npz' % (out, rank), rnorm=np.array(state['rnorm']), alpha=np.array(state['alpha']), t=np.array(final), nsteps=np.array(nsteps), **extra, **last)
+        extra = {name + '_dof': state[name]['u'] for name in ('vof', 'ncls', 'rdls', 'mcorr') if name in state and state[name]['u'] is not None}
+        times = {'time_' + name: np.array(state[name]['time']) for name in ('vof', 'ncls', 'rdls', 'mcorr') if name in state}
+        times.update({'time_' + name + '_generated': np.array(engines[name][0].clock.seconds) for name in ('rdls', 'mcorr') if name in engines})
+        hists = {'hist_' + k: np.array(v) for k, v in hist.items()}
+        np.savez_compressed('%s.%d.npz' % (out, rank), rnorm=np.array(state['rnorm']), alpha=np.array(state['alpha']), t=np.array(final), nsteps=np.array(nsteps),
+                            time_wall=np.array(wall), **times, **hists, **extra, **last)
     print('rank %d: status %s, %d residual calls' % (rank, status, state['calls']))
     if mode == 'shadow':
         print('arrays the C++ kernel changed that the engine does not write:', sorted(state['other']))
         for c, bad in state['shadow'][:20]:
             print(c, bad)
     if mode in ('engine', 'check'):
-        for name in ('vof', 'ncls'):
+        for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state:
                 print('rank %d: %s: %d residual calls, %s' % (rank, name, state[name]['calls'], 'calls left to proteus: ' + str(state[name]['fallback']) if state[name]['fallback'] else 'all answered by the engine'))
     if mode == 'check':
-        for name in ('vof', 'ncls'):
+        for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state:
                 i = state[name]
                 print('rank %d: %s: %d calls; residual: largest |engine - proteus| %.2e, relative to the largest residual of the run (%.2e) %.2e; worst relative difference of the outputs %s, jacobian %.2e'
                       % (rank, name, i['calls'], i['abs_r'], i['max_r'], i['abs_r'] / max(i['max_r'], 1e-300),
                          {k: '%.1e' % v for k, v in i['worst'].items() if k != 'globalResidual'}, i['worst_j']))
     if mode == 'check':
-        for name in ('vof', 'ncls'):
+        for name in ('rdls', 'mcorr'):
+            if name in models and name in state and state[name].get('unwritten') is not None:
+                print('rank %d: %s: arrays the C++ kernel changed that the engine does not write: %s' % (rank, name, sorted(state[name]['unwritten'])))
+    print('rank %d: wall %.2f s; residual + Jacobian calls: %s' % (rank, wall, {n: '%.2f s' % state[n]['time'] for n in ('vof', 'ncls', 'rdls', 'mcorr') if n in state}))
+    if mode == 'check':
+        for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state and state[name].get('per'):
                 per = state[name]['per']
                 top = sorted(per.items(), key=lambda kv: -kv[1][2])[:3]

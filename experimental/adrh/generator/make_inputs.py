@@ -84,6 +84,31 @@ def shock_unlagged(doc, subproblem):
     return doc
 
 
+#: proteus's RDLS adds a background diffusion factor * h_e to the viscosity where |phi| > 2 eps (RDLS.h: eps = epsFact h_phi,
+#: backgroundDiffusionFactor 0.01 in the deck); the spec's redistancing says neither (an ask of C42: a word for it). The engine takes it
+#: as a stated diffusion term of the sub-problem, the way the flow variants state what the spec does not: a coefficient
+#: factor h_e [|phi_s| > 2 eps] with the element diameter h_e the second size of the sub-problem (the first, `h`, is h_phi, the node
+#: diameters interpolated to the point: what the spec's sign width 0.75 h is written in).
+RDLS_BACKGROUND_FACTOR = 0.01
+
+
+def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR):
+    """kernel_input of the rdls sub-problem with proteus's background diffusion stated: a diffusion term a = factor h_e
+    [|phi_s| > 2 eps] (isotropic, independent of u), a second mesh symbol h_e, and no other change."""
+    spec = copy.deepcopy(spec)
+    width = spec["regularized"]["sign"]["width"]                       # "0.75*h": eps = epsFact h
+    eps_fact = float(width.split("*")[0])
+    sign = spec["reads"]["φs"]["components"][0]
+    code = ("%r*h_e*numpy.select([numpy.less(%r*h, numpy.absolute(%s)),True], [1,0], default=numpy.nan)"
+            % (factor, 2.0 * eps_fact, sign))
+    entry = spec["adr"]["equations"][0]
+    entry["diffusion"] = {entry["component"]: {"rowptr": list(range(spec["dim"] + 1)), "colind": list(range(spec["dim"])),
+                                               "a": [code] * spec["dim"], "da": {}, "depends_on": {}}}
+    spec["mesh_symbols"] = list(spec["mesh_symbols"]) + ["h_e"]
+    spec["kernel"] = "RdlsProteus"
+    return spec
+
+
 def without_shock_capturing(doc, subproblem):
     """The spec's sub-problem with `shock_capturing: none` (nu = 0), so that the Jacobian of a nonlinear Hamiltonian can be checked
     against finite differences of the residual: the viscosity is not differentiated by the template (it is lagged, or proteus's)."""
@@ -181,6 +206,8 @@ def main(fixtures, only=None):
         write("%s_unlagged_2d" % name, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name), name.title() + "Unlagged"))
     split = split_problem(without_shock_capturing(base, "rdls"), DISCRETIZATION)
     write("rdls_nosc_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RdlsNosc"))
+    split = split_problem(base, DISCRETIZATION)
+    write("rdls_proteus_2d", rdls_proteus(kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RDLS")))
     if only == "variants":
         return
     write_flows(base, (2, 3))
