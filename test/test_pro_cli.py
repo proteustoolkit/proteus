@@ -718,9 +718,10 @@ def test_weak_list_says_what_applies_and_writes_nothing(tmp_path):
     _spec(tmp_path)
     report = _weak("poisson.ymf", "--list", cwd=tmp_path)
     applies = {f["label"]: f["applies"] for f in report["formulations"]}
-    assert applies == {"proteus_galerkin": True, "proteus_supg_pspg": False}
-    why = [f["why"] for f in report["formulations"] if not f["applies"]][0]
-    assert "velocity-pressure" in why
+    assert applies == {"proteus_galerkin": True, "proteus_supg": False, "proteus_supg_pspg": False}
+    why = {f["label"]: f["why"] for f in report["formulations"]}
+    assert "velocity-pressure" in why["proteus_supg_pspg"]
+    assert "advection" in why["proteus_supg"]          # SUPG is offered where there is an advection term to stabilize
     assert report["written"] is None and sorted(os.listdir(tmp_path)) == ["poisson.ymf"]
 
 

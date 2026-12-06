@@ -58,3 +58,42 @@ def test_the_asgs_numbers_are_the_ones_numerics_gives_the_class():
     signature = inspect.signature(SubgridError.NavierStokesASGS_velocity_pressure.__init__)
     assert signature.parameters["hFactor"].default == ADRProblem.ASGS["hFactor"]
     assert signature.parameters["lag"].default == ADRProblem.ASGS["lag"]
+
+
+@pytest.mark.parametrize("dim", [2, 3])
+def test_the_scalar_supg_tau_is_the_kernels(dim):
+    """The formula of ADRProblem.stabilization_record("supg"), evaluated with the element metric G = J⁻ᵀ J⁻¹, equals
+    ``calculateSubgridError_ADR_generic_tau_sd`` (the kernel the dispatched ADR coefficients' ``sd`` path calls), at
+    random quadrature points with a nonlinear-diffusion drift, a reaction and a time derivative."""
+    csubgridError = pytest.importorskip("proteus.csubgridError")
+    from proteus import DispatchWeak
+    record = ADRProblem.stabilization_record("supg")
+    assert (record["method"], record["tau"], record["lagged"]) == ("SUPG", "metric", ADRProblem.SUPG["lag"])
+    assert record["constants"] == {"CI": ADRProblem.SUPG["CI"]}
+    rng = numpy.random.default_rng(5)
+    n = 6
+    inverse_j = rng.uniform(-1, 1, (1, n, dim, dim)) + 3 * numpy.eye(dim)
+    df, grad_phi = rng.uniform(-1, 1, (1, n, dim)), rng.uniform(-1, 1, (1, n, dim))
+    a = rng.uniform(0.01, 0.3, (1, n, dim))          # the diagonal of the diffusion tensor (rowptr 0..dim)
+    da = rng.uniform(-0.2, 0.2, (1, n, dim))
+    dphi, dr, dmt = (rng.uniform(0.5, 2.0, (1, n)) for _ in range(3))
+    rowptr = numpy.arange(dim + 1, dtype=ADRProblem.CSR_INDEX_DTYPE)
+    colind = numpy.arange(dim, dtype=ADRProblem.CSR_INDEX_DTYPE)
+    tau, pe, cfl = (numpy.zeros((1, n)) for _ in range(3))
+    csubgridError.calculateSubgridError_ADR_generic_tau_sd(
+        rowptr, colind, inverse_j.reshape(1, n, dim * dim), dmt, df, a, da, grad_phi, dphi, dr, pe, cfl, tau)
+    for k in range(n):
+        g = inverse_j[0, k].T @ inverse_j[0, k]
+        v = df[0, k] - da[0, k] * grad_phi[0, k]      # f' - a' ∇φ, a' diagonal
+        recorded = DispatchWeak.evaluate(
+            record["tau_formulas"]["tau"], vGv=v @ g @ v, GdG=numpy.sum(g * g), nu=a[0, k].max() * dphi[0, k],
+            R0=dr[0, k], A0=dmt[0, k], CI=record["constants"]["CI"])
+        assert tau[0, k] == pytest.approx(recorded, rel=1e-13)
+
+
+def test_the_scalar_supg_numbers_are_the_ones_numerics_gives_the_class():
+    import inspect
+    from proteus import SubgridError
+    signature = inspect.signature(SubgridError.AdvectionDiffusionReaction_ASGS.__init__)
+    assert signature.parameters["lag"].default == ADRProblem.SUPG["lag"]
+    assert signature.parameters["stabFlag"].default == "1"      # the generic metric tau ignores the flag

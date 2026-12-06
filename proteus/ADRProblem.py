@@ -537,7 +537,13 @@ def reorder(problem, first):
 
 
 #: weak-form stabilization methods numerics() can install
-STABILIZATIONS = ("none", "supg/pspg")
+STABILIZATIONS = ("none", "supg", "supg/pspg")
+
+#: The scalar SUPG that "supg" installs (``SubgridError.AdvectionDiffusionReaction_ASGS``): ``lag`` is the argument
+#: numerics() gives the class (its tau is then the previous time level's, the advective velocity included);
+#: ``CI`` is the constant of ``calculateSubgridError_ADR_generic_tau`` (and its ``_sd`` twin: 36 squared) that scales the
+#: diffusive term of its tau. test_adr_problem checks the formula of :func:`stabilization_record` against that kernel.
+SUPG = {"lag": False, "CI": 36.0 * 36.0}
 
 #: The velocity-pressure ASGS that "supg/pspg" installs (``SubgridError.NavierStokesASGS_velocity_pressure``), as the
 #: numbers its tau is made of: ``lag`` and ``hFactor`` are the arguments numerics() gives the class; ``c_nu`` and
@@ -561,6 +567,8 @@ def stabilization_record(stabilization):
     stabilization = (stabilization or "none").lower()
     if stabilization == "none":
         return {"method": "none", "shock_capturing": "none"}
+    if stabilization == "supg":
+        return _supg_record()
     if stabilization != "supg/pspg":
         raise ValueError("stabilization %r is not wired up (have %s)" % (stabilization, ", ".join(STABILIZATIONS)))
     return {
@@ -583,6 +591,67 @@ def stabilization_record(stabilization):
     }
 
 
+def _supg_record():
+    """The stabilization block of ``supg``: the scalar residual-based method, with the metric tau of the kernel.
+
+    ``R`` is the equation's strong residual ``∂m/∂t + ∇·(f - a∇φ) + r`` (the second derivatives of u included) at
+    the current iterate; it is tested with the adjoint of the operator Proteus assembles, which has no time term (the
+    sub-scales are not tracked): ``a·∇w`` for the advection, ``∇·(A∇w)`` for the diffusion (from the Hessian of w)
+    and ``-r' w`` for the reaction, and weighted by the metric tau
+    ``τ = (v_τᵀ G v_τ + CI ν² G:G + 4 r'² + 4 m_t'² + ε)^(-1/2)``, whose advective velocity ``v_τ = f' - a'∇φ`` is the
+    present one or, when ``lag`` is set, the one of the previous time level (the meaning of ``lagged``: ymf's
+    problem-specification.md; the residual and the adjoint keep the present velocity either way).
+    """
+    return {
+        "method": "SUPG", "tau": "metric", "lagged": SUPG["lag"], "shock_capturing": "none",
+        "tau_formulas": {"tau": "1/sqrt(vGv + CI nu**2 GdG + 4 R0**2 + 4 A0**2 + 1e-8)"},
+        "constants": {"CI": SUPG["CI"]},
+        "symbols": {
+            "v": "the advective velocity f' - a'∇φ (f' the derivative of the advective flux with respect to u, a' "
+                 "that of the diffusion tensor) at the current iterate: the adjoint terms use it",
+            "v_τ": "the advective velocity of τ: the current iterate's, or the previous time level's when lagged is "
+                   "true (τ is then frozen within the step's nonlinear iterations; R, the adjoint terms and the "
+                   "other arguments of τ keep the current iterate)",
+            "vGv": "v_τᵀ G v_τ, G the element metric (G = J⁻ᵀ J⁻¹ of the reference map)",
+            "GdG": "G:G, the sum of the squared entries of G",
+            "nu": "the largest diagonal entry of the diffusion tensor a, times dφ/du",
+            "R0": "r', the derivative of the reaction r with respect to u",
+            "A0": "m_t', the derivative of the time derivative of the mass m with respect to u (m'/Δt in backward "
+                  "Euler, 0 in a steady solve)",
+            "R": "the strong residual ∂m/∂t + ∇·(f - a∇φ) + r at the current iterate",
+            "A": "the diffusion tensor (∇·(A∇w) uses the Hessian of w; gradients of A are not included)",
+        },
+        "terms": {"supg": "+ Σ_K ∫K τ R (v·∇w + ∇·(A∇w) - r' w) dx"},
+    }
+
+
+def check_problem(problem, stabilization):
+    """``problem`` if Proteus can install ``stabilization`` for it (see :func:`check_stabilization`)."""
+    check_stabilization(problem, stabilization)
+    return problem
+
+
+def with_supg_blocks(problem):
+    """The problem with the zero coefficient blocks the scalar SUPG's tau reads: mass, advection and reaction.
+
+    ``AdvectionDiffusionReaction_ASGS`` takes ``dm_t``, ``df`` and ``dr`` of every equation, so an equation that
+    lacks a term gets that term zero: a block that adds nothing to the residual or the Jacobian.
+    """
+    import copy
+    adr = problem["adr"]
+    eq = adr["equations"][0]
+    zero = {"mass": {"m": "0.0", "dm": {}, "depends_on": {}},
+            "advection": {"f": ["0.0"] * adr["dim"], "df": {}, "depends_on": {}},
+            "reaction": {"r": "0.0", "dr": {}, "depends_on": {}}}
+    missing = [k for k in zero if k not in eq]
+    if not missing:
+        return problem
+    problem = copy.deepcopy(problem)
+    for k in missing:
+        problem["adr"]["equations"][0][k] = zero[k]
+    return problem
+
+
 def velocity_pressure(problem):
     """(velocity components, pressure component) of a velocity-pressure system."""
     vectors = [c for c in problem["unknowns"].values() if len(c) > 1]
@@ -603,6 +672,17 @@ def check_stabilization(problem, stabilization):
     if stabilization not in STABILIZATIONS:
         raise ValueError("stabilization %r is not wired up (have %s)"
                          % (stabilization, ", ".join(STABILIZATIONS)))
+    if stabilization == "supg":
+        adr = problem["adr"]
+        if len(adr["components"]) != 1:
+            raise ValueError("SUPG is wired for one scalar equation, not %d unknowns (%s); a velocity-pressure "
+                             "system takes SUPG/PSPG" % (len(adr["components"]), ", ".join(adr["components"])))
+        eq = adr["equations"][0]
+        if "hamiltonian" in eq:
+            raise ValueError("SUPG does not take a hamiltonian term: Proteus's adjoint of it is not wired up here")
+        if "diffusion" not in eq:
+            raise ValueError("SUPG needs the equation's diffusion term (its tau reads the diffusion tensor); "
+                             "a purely hyperbolic equation is not wired up")
     if stabilization == "supg/pspg":
         velocity, _ = velocity_pressure(problem)
         # The stabilization reads the density from the momentum equations'
@@ -1061,6 +1141,9 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
                              "(reorder the problem); got %s" % names)
         n.subgridError = SubgridError.NavierStokesASGS_velocity_pressure(
             coefficients, dim, lag=ASGS["lag"], hFactor=ASGS["hFactor"])
+    elif stabilization == "supg":
+        from proteus import SubgridError
+        n.subgridError = SubgridError.AdvectionDiffusionReaction_ASGS(coefficients, dim, lag=SUPG["lag"])
     if time is None:
         n.timeIntegration = TimeIntegration.NoIntegration
     else:
@@ -1279,6 +1362,8 @@ def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
     if (stabilization or "none").lower() == "supg/pspg":
         velocity, pressure = velocity_pressure(problem)
         problem = reorder(problem, [pressure] + velocity)
+    elif (stabilization or "none").lower() == "supg":
+        problem = with_supg_blocks(check_problem(problem, "supg"))
     solver, _ = linear_solver_choice(problem, spaces, linear_solver, petsc_options)
     if (solver != "superlu" and not any(f == "DG" for f, _ in spaces.values())
             and weak_dirichlet(problem) is None):
@@ -1749,10 +1834,14 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
     elif n.numericalFluxType is not default_n.numericalFluxType:
         N.append("numericalFluxType = %s" % _spelled(NumericalFlux, n.numericalFluxType))
     if n.subgridError is not None:
-        if not isinstance(n.subgridError, SubgridError.NavierStokesASGS_velocity_pressure):
+        if isinstance(n.subgridError, SubgridError.AdvectionDiffusionReaction_ASGS):
+            N.append("subgridError = SubgridError.AdvectionDiffusionReaction_ASGS("
+                     "coefficients, nd, lag=%r)" % SUPG["lag"])
+        elif isinstance(n.subgridError, SubgridError.NavierStokesASGS_velocity_pressure):
+            N.append("subgridError = SubgridError.NavierStokesASGS_velocity_pressure("
+                     "coefficients, nd, lag=False)")
+        else:
             raise ValueError("emit_pn does not know how to write %s" % type(n.subgridError).__name__)
-        N.append("subgridError = SubgridError.NavierStokesASGS_velocity_pressure("
-                 "coefficients, nd, lag=False)")
     if n.timeIntegration is TimeIntegration.NoIntegration:
         N.append("timeIntegration = TimeIntegration.NoIntegration   # steady")
     else:
