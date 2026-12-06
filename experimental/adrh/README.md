@@ -908,5 +908,49 @@ residual and a Jacobian with `.supported(...)` and a `clock`), the way `engine_s
 * **Stabilization terms, for C51 round 2.** The generator takes them as words of the sub-problem and as template constants, not as slots: `stabilization.method`
   (ASGS for the flow system) and `tau`'s metric form are in `vms.h`; the scalar SUPG template takes `tauForm` (0 = element size, 1 = metric), the shock-capturing
   factor, exponent (`scBeta`) and reference, and its lag (`shock_capturing.lagged`, which the spec states and `make_inputs.py` writes as `*_unlagged`
-  variants); the scalar SUPG `lagged` word waits on cekees's decision. Background diffusion that proteus adds outside the spec (RDLS) is a diffusion
+  variants); the scalar SUPG `lagged` word is the next section. Background diffusion that proteus adds outside the spec (RDLS) is a diffusion
   entry of a constructed variant.
+
+
+## Scalar SUPG `lagged: true` (`vof.h`, `supg_reference.py`, `engine_scalar.py`; C19 lagged round, 2026-12-06)
+
+**The word** (cekees, 2026-12-06): `stabilization: {lagged: true}` on a scalar SUPG sub-problem means *the advective velocity in tau is the previous time level's*. With
+`a = df + dH` (the velocity of the strong residual), `R(u) = m_t + a . grad u`, `L*(w) = -a . grad w` and `G = J^-T J^-1`:
+
+    tau = 1 / sqrt(Ct (alpha dm)^2 + a_n . G a_n + 1e-8)      a_n = a at time level n (the start of the step), constant over the step's Newton iterations
+    R_i = sum_q [ m_t w_i - f . grad w_i + H w_i + tau R(u) L*(w_i) + nu grad u . grad w_i ] dV      (R, L*, f, H with the current a)
+
+(`tauForm` 1, no time term: `tau = 1 / (sqrt(a_n . G a_n) + 1e-8)`.) Only the velocity in tau is lagged: `alpha dm` is the current integrator's, the strong residual, the adjoint
+and the weak form use the current iterate's velocity, and the Jacobian does not differentiate tau (it is a constant of the step; the strong residual and adjoint still depend on u
+through `a` where `a` depends on grad u, which the `exactJacobian` slot of nonlinear Hamiltonians keeps). Shock capturing has its own word (`shock_capturing.lagged`).
+
+**Generator.** `stabilization.lagged` is no longer a refusal for SUPG: the functor says `static constexpr bool subgridLagged` (`functor_info`'s `subgridLagged`) and its
+`supgParameters` set `SUPGParameters::lag_tau`. The kernel (`scalarSUPGElement`) takes the previous level's `a` as `aLast (nQ, nS)` and writes this call's `a` to `aOut`; a
+lagging functor without `aLast` is an error, not a silent fall back to the current velocity. Module: `generated_supg_lag(..., aLast)` returns `aOut` as its sixth output
+(`generated_supg` refuses a lagging functor). Variants (generator/make_inputs.py `subgrid_lagged`): `vof_sglag`, `ncls_sglag`, `vof_unlagged_sglag`, `ncls_unlagged_sglag` (the shock-capturing
+lag as stated, and not lagged for the first calls), `rdls_proteus_sglag`.
+
+**Which of proteus's lags matches** (read in this tree):
+* RDLS's kernel `lag_subgridError` = 1 **is the word**: tau's `dH` from `q_dH_last` (the previous step's), the strong residual and the adjoint from the current `dH`. `lag_subgridError` = 2
+  also lags the strong residual and adjoint: not the word (the call stays proteus's). proteus's deck never switches it on: `RDLS.SubgridError` pins `lag = False` and aliases `dH_sge` to `dH`.
+  `engine_run.py ... rdls_lag=1` swaps in a lagging subgrid-error class (history refreshed at initialization and after each step, as `HamiltonJacobi_ASGS_opt(lag=True)` does) so that the
+  hand-written kernel runs lagged: the oracle.
+* The Python `AdvectionDiffusionReaction_ASGS(lag=True)` (`tau_last`, set from the last iterate of the previous step, then used in `tau R`) lags the whole tau, `alpha dm` and `G` included:
+  it equals the word for a constant dt on a fixed mesh and differs when the step changes (the word keeps the current `alpha`). Nothing in the mprans kernels uses it.
+* **proteus's VOF and NCLS kernels have no subgrid-error lag** (no `lag_subgridError` argument): there is no hand-written run to compare the generated VOF/NCLS lag with. They are checked
+  against an independent numpy transcription of the formula (`supg_reference.py`, no code shared with the kernel) on the unit cases and on every lagged call of the real run.
+
+**Driver** (`engine_scalar.py`, `engine_run.py`): `ENGINE_TAU_LAG=1` makes the engine's VOF and NCLS lagged: `LagState` keeps the previous level's `a` (the `aOut` of the last call of the previous
+accepted step, handed over by `commit()` from `NS_base.postStep` of that model; the velocity is another model's, fixed by the time VOF/NCLS solve). Before the first step there is no
+previous level and the first step uses its own `a` (tau as unlagged). `ENGINE_LAG_REFERENCE=1` compares each lagged element residual with `supg_reference.py`. For RDLS
+(`engine_level.py`) `supported` takes `lag_subgridError` 0 and 1 and writes `q_dH`.
+
+**Measured** (Mac arm64, `conda-dev-mpich`, damBreakLevelSet T = 1 (127-128 steps), he = 0.05, pinned partition):
+* unit (`generator_test.py` 3b3, 2D random states): `aLast = a` gives the unlagged functor *bitwise* (VOF, NCLS, both shock-capturing lags, RDLS); lagged against the transcription 3.4e-16 (VOF) and
+  2.5e-16 (NCLS), unlagged control 4.0e-16 / 3.6e-16; lagged vs unlagged differ by 1.7e-1 / 1.5e-1 (the lag acts); the lagged Jacobian against central differences 2.8e-10 / 3.9e-10 (exact).
+* real run, engine VOF/NCLS lagged, `ENGINE_LAG_REFERENCE=1`: 381 VOF and 508 NCLS lagged element residuals (all calls of 128 handed-over steps) agree with the transcription to 1.8e-14 and 3.8e-13.
+  The lag changes the run by VOF 1.4e-5, NCLS 4.0e-6 (final dofs relative to proteus's unlagged run), at most 4e-5 per step for VOF, 2.8e-4 NCLS/RDLS, 4.2e-3 MCorr (relative; absolute 1.5e-6).
+* real run, RDLS `lag_subgridError` = 1, generated vs hand-written, same run: RDLS dofs per step at most 1.2e-11 (serial) and 1.3e-11 (2 ranks) relative (largest absolute 2.1e-11, field max 2.4);
+  NCLS 1.2e-11, VOF 4.3e-11, MCorr 2.4e-9 relative (5.5e-13 absolute), RANS2P p 7.9e-13 final; `check` mode, 385 RDLS calls: residual 1.3e-13 absolute (4.5e-15 of the run's largest), `q_dH` 3.5e-12, Jacobian 9.8e-14.
+  (The lag amplifies the 1e-12 `|grad phi|` difference of `rdls_proteus` from 1.7e-12 to 1.2e-11.) proteus's own lag changes the run by 2.7e-2 (VOF), 8.6e-2 (p) and one step.
+* time in the kernel calls (1 rank, T = 1, s): VOF 0.047 (proteus) / 0.08 (engine) / 0.07 (engine, lagged), NCLS 0.051 / 0.14 / 0.13, RDLS 0.047 / 0.12 (lagged: 0.12), wall 4.9 / 3.8 / 3.7; the lag costs nothing measurable (the numpy glue is the cost). Not on ceds-model: seconds-long runs.

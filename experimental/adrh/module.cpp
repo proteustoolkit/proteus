@@ -24,6 +24,13 @@ template <int nS> using NCLSFunctor = adrh::generated::NCLSCoefficients<nS>;
 // the same sub-problems with the shock-capturing viscosity not lagged (proteus evaluates it at the current iterate until its lag switches on)
 template <int nS> using VOFUnlaggedFunctor = adrh::generated::VofUnlaggedCoefficients<nS>;
 template <int nS> using NCLSUnlaggedFunctor = adrh::generated::NclsUnlaggedCoefficients<nS>;
+// the scalar SUPG lag (`stabilization: {lagged: true}`: the advective velocity in tau is the previous time level's, the driver's aLast),
+// with the shock-capturing viscosity as stated (lagged) and not lagged
+template <int nS> using VOFSglagFunctor = adrh::generated::VofSglagCoefficients<nS>;
+template <int nS> using NCLSSglagFunctor = adrh::generated::NclsSglagCoefficients<nS>;
+template <int nS> using VOFUnlaggedSglagFunctor = adrh::generated::VofUnlaggedSglagCoefficients<nS>;
+template <int nS> using NCLSUnlaggedSglagFunctor = adrh::generated::NclsUnlaggedSglagCoefficients<nS>;
+template <int nS> using RdlsProteusSglagFunctor = adrh::generated::RdlsProteusSglagCoefficients<nS>;
 template <int nS> using PorousVOFFunctor = adrh::generated::PorousVOFCoefficients<nS>;
 template <int nS> using PorousNCLSFunctor = adrh::generated::PorousNCLSCoefficients<nS>;
 // constructed problems (generator/make_inputs.py): a state coefficient kappa(u) in the flux, free, lagged to the previous iterate,
@@ -131,7 +138,7 @@ template <class C> constexpr bool kGalerkin = std::is_base_of_v<adrh::DenseMasks
 // NCLS's sign-change flag per element. A functor the spec did not state for this dimension is refused.
 template <class C, class S>
 py::tuple supgElements(Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr numDiffLast, Arr h, const adrh::SUPGParameters &P,
-                       bool withCut)
+                       bool withCut, const double *aLast = nullptr, bool withA = false)
 {
   constexpr int nS = S::nS, nD = S::nDOF;
   if constexpr (!adrh::Available<C>::value || kGalerkin<C>)
@@ -146,6 +153,8 @@ py::tuple supgElements(Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr 
       throw std::invalid_argument("fields must be (nE, nQ, " + std::to_string(C::nFields) + ") for this functor");
     py::array_t<double> R({nE, nD}), J({nE, nD, nD}), nd_({nE, nQ}), cfl({nE, nQ});
     py::array_t<int> cut(nE);
+    py::array_t<double> aOut({nE, nQ, nS});
+    if (P.lag_tau && !aLast) throw std::invalid_argument("the functor lags tau (stabilization lagged: true): the previous time level's a = df + dH is an input (aLast)");
     double *Rp = R.mutable_data(), *Jp = J.mutable_data(), *np = nd_.mutable_data(), *cp = cfl.mutable_data();
     int *cutp = cut.mutable_data();
     const double *X = xn.data(), *U = u.data(), *F = fields.data(), *B = beta.data(), *NL = numDiffLast.data(), *H = h.data();
@@ -154,10 +163,12 @@ py::tuple supgElements(Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr 
       for (int eN = 0; eN < nE; ++eN)
       {
         adrh::scalarSUPGElement<C, S>(C(), P, X + eN * nD * 3, U + eN * nD, nQ, qp.data(), qw.data(), F + eN * nQ * C::nFields,
-                                      B + eN * nQ, NL + eN * nQ, H[eN], Rp + eN * nD, Jp + eN * nD * nD, np + eN * nQ, cp + eN * nQ);
+                                      B + eN * nQ, NL + eN * nQ, H[eN], Rp + eN * nD, Jp + eN * nD * nD, np + eN * nQ, cp + eN * nQ,
+                                      aLast ? aLast + eN * nQ * nS : nullptr, aOut.mutable_data() + eN * nQ * nS);
         cutp[eN] = withCut && adrh::signChangeElement<nD>(U + eN * nD) ? 1 : 0;
       }
     }
+    if (withA) return py::make_tuple(R, J, nd_, cfl, cut, aOut);       // aOut (nE, nQ, nS): this call's a, the lag's next aLast
     if (withCut) return py::make_tuple(R, J, nd_, cfl, cut);
     return py::make_tuple(R, J, nd_, cfl);
   }
@@ -222,6 +233,11 @@ py::object withGenerated(const std::string &kernel, F &&f)
   if (kernel == "ncls") return f(NCLSFunctor<nS>{});
   if (kernel == "vof_unlagged") return f(VOFUnlaggedFunctor<nS>{});
   if (kernel == "ncls_unlagged") return f(NCLSUnlaggedFunctor<nS>{});
+  if (kernel == "vof_sglag") return f(VOFSglagFunctor<nS>{});
+  if (kernel == "ncls_sglag") return f(NCLSSglagFunctor<nS>{});
+  if (kernel == "vof_unlagged_sglag") return f(VOFUnlaggedSglagFunctor<nS>{});
+  if (kernel == "ncls_unlagged_sglag") return f(NCLSUnlaggedSglagFunctor<nS>{});
+  if (kernel == "rdls_proteus_sglag") return f(RdlsProteusSglagFunctor<nS>{});
   if (kernel == "porous_vof") return f(PorousVOFFunctor<nS>{});
   if (kernel == "porous_ncls") return f(PorousNCLSFunctor<nS>{});
   if (kernel == "transport") return f(TransportFunctor<nS>{});
@@ -977,7 +993,7 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
           py::dict d;
           d["nFields"] = C::nFields; d["galerkin"] = false; d["tauForm"] = C::tauForm; d["face"] = (int)C::face;
           d["hasF"] = C::hasF; d["hasH"] = C::hasH; d["hasR"] = C::hasR; d["usesPoint"] = adrh::Flag_usesPoint<C>::value;
-          d["scFactor"] = C::scFactor; d["scBeta"] = C::scBeta; d["scReference"] = C::scReference; d["scLagged"] = C::scLagged;
+          d["scFactor"] = C::scFactor; d["scBeta"] = C::scBeta; d["scReference"] = C::scReference; d["scLagged"] = C::scLagged; d["subgridLagged"] = C::subgridLagged;
           return d;
         }
         return py::none();
@@ -992,6 +1008,26 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
         using C = decltype(functor);
         if constexpr (!adrh::Available<C>::value || kGalerkin<C>) throw std::invalid_argument("no generated SUPG functor of this name in this dimension");
         else return supgElements<C, S>(xn, u, qp, qw, fields, beta, numDiffLast, h, C::supgParameters(alpha, exactJacobian), true);
+        return py::tuple();
+      });
+    });
+  });
+  // The same with the scalar SUPG lag's input: aLast (nE, nQ, nS) is the previous time level's a = df + dH at the points (what the
+  // functor with `stabilization: {lagged: true}` takes tau's velocity from). Returns R, J, numDiff, cfl, cut and aOut (nE, nQ, nS):
+  // this call's a, which a lagging driver keeps as the next step's aLast. A functor that does not lag ignores aLast.
+  m.def("generated_supg_lag", [](const std::string &kernel, int nd, Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr numDiffLast,
+                                 Arr h, double alpha, bool exactJacobian, Arr aLast) {
+    return dispatchSpace(nd, "p1", [&](auto spaceTag) {
+      using S = decltype(spaceTag);
+      return withGenerated<S::nS>(kernel, [&](auto functor) -> py::tuple {
+        using C = decltype(functor);
+        if constexpr (!adrh::Available<C>::value || kGalerkin<C>) throw std::invalid_argument("no generated SUPG functor of this name in this dimension");
+        else
+        {
+          if (aLast.ndim() != 3 || aLast.shape(0) != xn.shape(0) || aLast.shape(1) != qw.shape(0) || aLast.shape(2) != S::nS)
+            throw std::invalid_argument("aLast must be (nE, nQ, nS)");
+          return supgElements<C, S>(xn, u, qp, qw, fields, beta, numDiffLast, h, C::supgParameters(alpha, exactJacobian), true, aLast.data(), true);
+        }
         return py::tuple();
       });
     });

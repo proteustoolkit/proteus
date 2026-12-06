@@ -8,10 +8,13 @@ output arrays.
          adds and the spec does not state, as a diffusion term; SUPG template, Hamiltonian S |grad u| with proteus's frozen-a Jacobian,
          shock capturing at the current u). Written: globalResidual / globalJacobian (+=), q_numDiff_u, q_cfl, q_m, q_u, and the face
          kernel's trace and normalized gradient ebqe_u, ebqe_n (the kernel has no boundary term).
+         The scalar SUPG lag: `lag_subgridError` = 1 (tau's dH from q_dH_last, the previous step's; the strong residual and the adjoint
+         the current one) is the spec's `stabilization: {lagged: true}`, the functor `rdls_proteus_sglag`, with q_dH_last as its aLast;
+         q_dH (dH at the points) is written, as the kernel does. `lag_subgridError` = 2 (the strong residual lagged too) is not the
+         spec's meaning: the call stays proteus's.
          NOT the functor's: the interface pin (RDLS.h freezeLevelSet: after an element's quadrature the rows of its nodes whose frozen
          value is within eps of zero become (u - u_last) weakDirichletFactor h_e), which is an operation on rows, not a term of the
-         weak form (gap note G9; ymf has no word for it), done here in numpy; and q_dH (read only by the subgrid-error lag: a call
-         with lag_subgridError set stays proteus's).
+         weak form (gap note G9; ymf has no word for it), done here in numpy.
   mcorr  the generated `mcorr` functor (Galerkin, engine.h's element kernel; the spec's regularized Heaviside and Dirac of width
          1.5 h, the diffusion 10 h), with q_u, q_r (the functor's reaction) and q_n (grad u / sqrt(1e-8 + |grad u|^2)) at the points
          from the same functor (module `generated_galerkin_points`), and the active marks (1: no solid). NOT the functor's: MCorr's
@@ -84,7 +87,7 @@ def make(adrh, name):
 
 # ---------------------------------------------------------------------------------------------------------------------
 def _make_rdls(adrh):
-    functor = 'rdls_proteus'
+    functors = ('rdls_proteus', 'rdls_proteus_sglag')           # by lag_subgridError 0 | 1
     spec = _spec('rdls_proteus')
     eps_fact = float(spec['regularized']['sign']['width'].split('*')[0])       # eps = 0.75 h_phi
     background = float(re.match(r'([0-9.eE+-]+)\*h_e', spec['adr']['equations'][0]['diffusion']['φ']['a'][0]).group(1))
@@ -100,20 +103,24 @@ def _make_rdls(adrh):
         if int(d['useTimeIntegration']) != 0:
             why.append('a time term (useTimeIntegration): the spec\'s redistancing is steady')
         if int(d['lag_shockCapturing']) != 0:
-            why.append('lag_shockCapturing: the spec states a scalar SUPG lag as no word yet (C19: waits on cekees)')
-        # q_dH (aliased by q_dH_last) is the one array of the kernel's the engine does not write: only a subgrid-error lag reads it,
-        # and a call that reads what the engine left would be silently wrong, so this is an error and not a fall-back
-        assert int(d['lag_subgridError']) == 0, 'lag_subgridError: the engine does not write q_dH, which the lag reads'
+            why.append('lag_shockCapturing: the generated rdls_proteus states the viscosity at the current iterate (the spec: lagged false)')
+        if int(d['lag_subgridError']) not in (0, 1):
+            why.append('lag_subgridError %d: only tau\'s lag (1) is the spec\'s `lagged`; lagging the strong residual too is proteus\'s' % int(d['lag_subgridError']))
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
         if nS != 2:
             why.append('%dD: the generated rdls_proteus is read in 2D' % nS)
         return (not why), '; '.join(why)
 
+    def functor_of(d):
+        return functors[int(d['lag_subgridError'])]
+
     def check_configuration(d):
         nS = d['mesh_l2g'].shape[1] - 1
-        info = adrh.functor_info(functor, nS)
-        assert info['nFields'] == 3 and not info['scLagged']
+        for functor in functors:
+            info = adrh.functor_info(functor, nS)
+            assert info['nFields'] == 3 and not info['scLagged']
+            assert info['subgridLagged'] == (functor == functors[1])
         stated = {'shockCapturingDiffusion': info['scFactor'], 'epsFact_redist': eps_fact, 'backgroundDiffusionFactor': background}
         for k, v in stated.items():
             assert float(d[k]) == v, '%s: the deck sets %r, the spec states %r' % (k, d[k], v)
@@ -136,7 +143,10 @@ def _make_rdls(adrh):
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
         qp = np.ascontiguousarray(d['u_trial_ref'][:, 1:])
         z = np.zeros((nE, nQ))
-        R, J, numDiff, cfl = adrh.generated_supg(functor, nS, xn, ue, qp, d['dV_ref'], fld, z, z, d['elementDiameter'], 0.0, False)[:4]
+        args = (functor_of(d), nS, xn, ue, qp, d['dV_ref'], fld, z, z, d['elementDiameter'], 0.0, False)
+        # aLast: the previous step's dH, read by the lagging functor only (the other ignores it); aOut is dH at this iterate (q_dH)
+        aLast = np.ascontiguousarray(d['q_dH_last'][..., :nS]) if int(d['lag_subgridError']) == 1 else np.zeros((nE, nQ, nS))
+        R, J, numDiff, cfl, _, dH = adrh.generated_supg_lag(*args, aLast)
         R, J = np.array(R), np.array(J)
         # the pin: eps is the element's value at its LAST quadrature point (RDLS.h reuses the loop variable)
         last = d['u_weak_internal_bc_dofs'][l2g]
@@ -146,18 +156,19 @@ def _make_rdls(adrh):
         J = np.where(pinned[:, :, None], 0.0, J)
         diag = np.arange(l2g.shape[1])
         J[:, diag, diag] = np.where(pinned, wdf_he[:, None], J[:, diag, diag])
-        return R, J, numDiff, cfl, ue
+        return R, J, numDiff, cfl, ue, np.asarray(dH)
 
     def residual(d, useExact=0):
         l2g = d['mesh_l2g']
         nS = l2g.shape[1] - 1
-        R, J, numDiff, cfl, ue = elements(d)
+        R, J, numDiff, cfl, ue, dH = elements(d)
         _scatter(d['globalResidual'], l2g, R)
         uq = ue @ np.asarray(d['u_trial_ref']).T
         d['q_u'][:] = uq.reshape(d['q_u'].shape)
         d['q_m'][:] = uq.reshape(d['q_m'].shape)
         d['q_numDiff_u'][:] = np.asarray(numDiff).reshape(d['q_numDiff_u'].shape)
         d['q_cfl'][:] = np.asarray(cfl).reshape(d['q_cfl'].shape)
+        d['q_dH'][..., :nS] = dH
         # the faces: no boundary term, the trace and its normalized gradient (the functor's face kind is None)
         nExt = int(d['nExteriorElementBoundaries_global'])
         ebN = d['exteriorElementBoundariesArray'][:nExt]
@@ -166,7 +177,7 @@ def _make_rdls(adrh):
         xi = np.ascontiguousarray(d['u_trial_trace_ref'][:, :, 1:])
         nQf = xi.shape[1]
         zf = np.zeros((nExt, nQf))
-        out = adrh.generated_faces(functor, nS, d['mesh_dof'][l2g[eN]], d['u_dof'][l2g[eN]], k, xi, d['dS_ref'],
+        out = adrh.generated_faces(functor_of(d), nS, d['mesh_dof'][l2g[eN]], d['u_dof'][l2g[eN]], k, xi, d['dS_ref'],
                                    np.zeros((nExt, nQf, 3)), np.zeros((nExt, nQf), dtype=np.int32), zf,
                                    np.zeros((nExt, nQf), dtype=np.int32), zf, zf)
         uT, gN = out[2], out[3]

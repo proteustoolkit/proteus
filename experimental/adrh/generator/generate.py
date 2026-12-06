@@ -164,21 +164,21 @@ _SC_DEFAULTS = {"beta": 1.0, "reference": 1.0, "lagged": True}
 
 
 def _stabilization(stab, problems):
-    """-> the constants of the SUPG template, and the keys the engine defaulted."""
+    """-> the constants of the SUPG template, and the keys the engine defaulted. `lagged: true` (the scalar SUPG word, cekees's
+    meaning of 2026-12-06): the advective velocity in tau is the previous time level's, a per-point input the driver supplies
+    (`aLast`); tau is then a constant of the step's Newton iterations, and the residual's own velocity is the current one."""
     method = stab.get("method")
     if method not in ("SUPG", None):
         problems.append("stabilization %s: the template implements SUPG (the other methods are other templates: ASGS/VMS, "
                         "entropy viscosity and graph viscosity are the edge-based paths)" % method)
-    if stab.get("lagged"):
-        problems.append("stabilization lagged: true (the subgrid error from the previous step): the template evaluates it at "
-                        "the current iterate (only shock capturing can be lagged)")
     if stab.get("tau", "metric") != "metric":
         problems.append("tau: %s: the template implements the metric tau (proteus useMetrics = 1)" % stab.get("tau"))
     sc = stab.get("shock_capturing")
     defaulted = []
     if not isinstance(sc, dict):
-        return {"factor": 0.0, "beta": 1.0, "reference": 1.0, "lagged": True}, ["shock_capturing (none stated: factor 0)"]
-    out = {"factor": float(sc.get("factor", 0.0))}
+        return {"factor": 0.0, "beta": 1.0, "reference": 1.0, "lagged": True, "tau_lagged": bool(stab.get("lagged"))}, \
+            ["shock_capturing (none stated: factor 0)"]
+    out = {"factor": float(sc.get("factor", 0.0)), "tau_lagged": bool(stab.get("lagged"))}
     if "factor" not in sc:
         defaulted.append("factor")
     for k, d in _SC_DEFAULTS.items():
@@ -537,11 +537,12 @@ def _emit_supg(s):
             "    // what the spec states of the stabilization (%s)" % ("the engine's defaults for: " + ", ".join(s["defaulted"])
                                                                       if s["defaulted"] else "all stated"),
             "    static constexpr double scFactor = %r, scBeta = %r, scReference = %r;" % (sc["factor"], float(sc["beta"]), float(sc["reference"])),
-            "    static constexpr bool scLagged = %s;" % str(bool(sc["lagged"])).lower(),
+            "    static constexpr bool scLagged = %s, subgridLagged = %s;" % (str(bool(sc["lagged"])).lower(), str(bool(sc["tau_lagged"])).lower()),
             "    ADRH_FN static SUPGParameters supgParameters(double alpha, bool exactJacobian = false)",
             "    {",
             "      SUPGParameters P{alpha, scFactor, scReference, scBeta, 0.0, 4.0};",
             "      P.lag_sc = scLagged ? 1 : 0;",
+            "      P.lag_tau = subgridLagged ? 1 : 0;",
             "      P.exactJacobian = exactJacobian ? 1 : 0;",
             "      return P;",
             "    }"]

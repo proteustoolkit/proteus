@@ -5,7 +5,13 @@ integrals (the spec's flow sub-problem with the non-conservative inertia form an
 and the exterior faces of the same functor (vms_faces.h, generated from the boundary declaration: ENGINE_FACES=hand takes rans2p.h's
 hand-written ones), and the SUPG element template and face kernel of the generated `vof` and `ncls` functors (engine_scalar.py).
 and the generated `rdls_proteus` and `mcorr` functors for RDLS's and MCorr's residual and Jacobian calls (engine_level.py).
-ENGINE_MODELS (default rans2p,vof,ncls,rdls,mcorr) picks which models the engine answers. Everything else is proteus: the assembly,
+ENGINE_MODELS (default rans2p,vof,ncls,rdls,mcorr) picks which models the engine answers. The scalar SUPG lag (the spec's
+`stabilization: {lagged: true}`: the advective velocity in tau is the previous time level's): ENGINE_TAU_LAG=1 switches it on in the
+engine's VOF and NCLS (proteus's kernels have no such lag: the engine run then differs from proteus's by the lag, and
+ENGINE_LAG_REFERENCE=1 checks each lagged element residual against an independent numpy transcription, supg_reference.py); the option
+`rdls_lag=1` switches proteus's own RDLS lag on (`lag_subgridError` = 1: tau's dH from the previous step; proteus's deck pins it to 0)
+in every mode, with a lagging subgrid-error class standing in for RDLS.SubgridError, so that the generated lagged functor answers a
+call the hand-written kernel also answers. Everything else is proteus: the assembly,
 the solves, MCorr's mass sum and write-back. engine_kernel.py, engine_scalar.py and engine_level.py do what the C++ kernels do to
 their output arrays.
 
@@ -86,9 +92,12 @@ class Stop(Exception):
 def main(argv):
     mode = os.environ.get('ENGINE_RUN', 'engine')
     models = set(os.environ.get('ENGINE_MODELS', 'rans2p,vof,ncls,rdls,mcorr').split(','))
+    tau_lag = os.environ.get('ENGINE_TAU_LAG', '0') == '1'
+    lag_reference = os.environ.get('ENGINE_LAG_REFERENCE', '0') == '1'
     out = os.path.abspath(argv[0])
     opts = dict(a.split('=', 1) for a in argv[1:])
     he = float(opts.get('he', 0.05))
+    rdls_lag = opts.get('rdls_lag', '0') == '1'
     kernel = opts.get('kernel', 'flow_proteus')
     from proteus import Comm
     Comm.init()
@@ -111,6 +120,29 @@ def main(argv):
     import proteus.kernels.NCLS as NCLSmod
     import proteus.kernels.RDLS as RDLSmod
     import proteus.kernels.MCorr as MCorrmod
+    if rdls_lag:
+        import proteus.SubgridError as SGEmod
+
+        class LaggedRDLSSubgridError(SGEmod.SGE_base):
+            """proteus's RDLS.SubgridError with its lag switched on (the class pins lag = False and aliases dH_sge to dH): dH_sge is the
+            Hamiltonian's derivative of the previous step (the history is refreshed at initialization and after each step), the
+            kernel's `lag_subgridError` = 1: tau from dH_sge, the strong residual and its adjoint from the current dH."""
+
+            def __init__(self, coefficients, nd):
+                SGEmod.SGE_base.__init__(self, coefficients, nd, True)
+
+            def initializeElementQuadrature(self, mesh, t, cq):
+                self.cq = cq
+                for ci in range(self.nc):
+                    cq[('dH_sge', ci, ci)] = np.array(cq[('dH', ci, ci)], copy=True)
+
+            def calculateSubgridError(self, q):
+                pass
+
+            def updateSubgridErrorHistory(self, initializationPhase=False):
+                for ci in range(self.nc):
+                    self.cq[('dH_sge', ci, ci)][:] = self.cq[('dH', ci, ci)]
+        RDLSmod.SubgridError = LaggedRDLSSubgridError
     import rans2p_test as rt
     import vms_test as vt
 
@@ -212,7 +244,7 @@ def main(argv):
     # differences.
     scalar_outputs = {'vof': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_flux'),
                       'ncls': ('globalResidual', 'q_u', 'q_m', 'q_n', 'q_dH', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_grad_u', 'interface_locator'),
-                      'rdls': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'ebqe_u', 'ebqe_n'),
+                      'rdls': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'q_dH', 'ebqe_u', 'ebqe_n'),
                       'mcorr': ('globalResidual', 'q_u', 'q_r', 'q_n', 'ebqe_u', 'ebqe_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')}
     scalar_methods = {'vof': ('calculateResidualElementBased', 'calculateJacobian'), 'ncls': ('calculateResidual', 'calculateJacobian'),
                       'rdls': ('calculateResidual', 'calculateJacobian'), 'mcorr': ('calculateResidual', 'calculateJacobian')}
@@ -321,7 +353,7 @@ def main(argv):
         import engine_level
         for name in ('vof', 'ncls'):
             if name in models:
-                engines[name] = engine_scalar.make(rt.adrh, name)
+                engines[name] = engine_scalar.make(rt.adrh, name, tau_lag=tau_lag, reference=lag_reference)
         for name in ('rdls', 'mcorr'):
             if name in models:
                 engines[name] = engine_level.make(rt.adrh, name)
@@ -333,6 +365,10 @@ def main(argv):
 
     def post_step(self, model):
         real_post(self, model)
+        # the accepted step's velocity in tau is the next step's previous level (the scalar SUPG lag)
+        for name in ('vof', 'ncls'):
+            if tau_lag and name in engines and model.name == name:
+                engines[name][0].lag.commit()
         if model is self.modelList[-1]:
             hist['t'].append(float(model.stepController.t_model))
             for m in self.modelList:
@@ -375,6 +411,13 @@ def main(argv):
         for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state:
                 print('rank %d: %s: %d residual calls, %s' % (rank, name, state[name]['calls'], 'calls left to proteus: ' + str(state[name]['fallback']) if state[name]['fallback'] else 'all answered by the engine'))
+    if mode == 'engine' and tau_lag:
+        for name in ('vof', 'ncls'):
+            if name in engines:
+                lg = engines[name][0].lag
+                print('rank %d: %s tau lag: %d steps handed over; %s' % (rank, name, lg.commits,
+                      ('%d lagged element residuals vs the numpy transcription (supg_reference.py): worst relative difference %.2e' % (lg.ref_calls, lg.ref_worst))
+                      if lag_reference else 'reference not requested'))
     if mode == 'check':
         for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state:

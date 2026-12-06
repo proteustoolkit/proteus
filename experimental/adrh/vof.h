@@ -108,15 +108,20 @@ namespace adrh
     double Ct_sge;      // 4 in proteus
     int lag_sc = 1;     // 1: nu = numDiffLast (VOF, NCLS); 0: nu = the numDiff computed here (RDLS)
     int exactJacobian = 0;   // 1: differentiate the subgrid term through a = dH(grad u) when the functor has hasDDH (nu is never)
+    int lag_tau = 0;         // 1: the advective velocity in tau is the previous time level's (aLast); the strong residual, its adjoint
+                             //    and the Jacobian use the current one (cekees's meaning of the spec's `stabilization.lagged`, 2026-12-06)
   };
 
   // One element. X (nDOF,3) node coordinates; ue (nDOF); per point q: fields (nQ, nFields), beta (nQ), numDiffLast (nQ);
   // h the element diameter (cfl only). R (nDOF), J (nDOF, nDOF), numDiff (nQ), cfl (nQ) out.
+  // aLast (nQ, nS): the previous time level's a = df + dH at the points, read only when P.lag_tau; aOut (nQ, nS): this call's a (what a
+  // lagging driver keeps as aLast for the next step), written when not null. With lag_tau the Jacobian does not differentiate tau.
   template <class Coefficients, class Space>
   ADRH_FN ADRH_FORCE_INLINE void scalarSUPGElement(const Coefficients &C, const SUPGParameters &P, const double *X, const double *ue,
                                                   int nQ, const double *qp, const double *qw, const double *fields,
                                                   const double *beta, const double *numDiffLast, double h,
-                                                  double *R, double *J, double *numDiff, double *cfl)
+                                                  double *R, double *J, double *numDiff, double *cfl,
+                                                  const double *aLast = nullptr, double *aOut = nullptr)
   {
     constexpr int nS = Space::nS, nD = Space::nDOF, nF = Coefficients::nFields;
     static_assert(Coefficients::nSpace == nS, "coefficient space dimension");
@@ -152,6 +157,11 @@ namespace adrh
         else if constexpr (Coefficients::hasH) a[I] = T.dH[I];
         else a[I] = T.df[I];
       }
+      if (aOut)
+        for (int I = 0; I < nS; ++I) aOut[q * nS + I] = a[I];
+      // the velocity of tau: the previous time level's when lagged, the current one otherwise
+      double aTau[nS];
+      for (int I = 0; I < nS; ++I) aTau[I] = (P.lag_tau && aLast) ? aLast[q * nS + I] : a[I];
       // the metric tensor G = Jinv^T Jinv (CompKernel calculateG)
       double Gm[nS][nS], G_dd_G = 0.0;
       for (int I = 0; I < nS; ++I)
@@ -169,7 +179,7 @@ namespace adrh
         dfgu += a[I] * gu[I];
         for (int K = 0; K < nS; ++K)
         {
-          vGv += a[I] * Gm[I][K] * a[K];
+          vGv += aTau[I] * Gm[I][K] * aTau[K];
           guGgu += gu[I] * Gm[I][K] * gu[K];
         }
       }
@@ -270,7 +280,8 @@ namespace adrh
               // d/du_j of tau R(u) (a . gw_i): dR gets gu . B gw_j, a . gw_i gets gw_i . B gw_j, tau gets -tau^2 (a G B gw_j)/|a|_G
               // (tauForm 1) or -tau^3 (a G B gw_j) (tauForm 0)
               double dtau = 0.0;
-              if constexpr (Coefficients::tauForm == 1) dtau = vGv > 0.0 ? -tau * tau * aGBgw[j] / std::sqrt(vGv) : 0.0;
+              if (P.lag_tau) dtau = 0.0;                 // tau is the previous level's: a constant of the step
+              else if constexpr (Coefficients::tauForm == 1) dtau = vGv > 0.0 ? -tau * tau * aGBgw[j] / std::sqrt(vGv) : 0.0;
               else dtau = -tau * tau * tau * aGBgw[j];
               const double agwi = -Lstar[i] / dV;
               dsub += (tau * gubgw[j] * agwi + tau * pdeResidual * gwBgw[i][j] + dtau * pdeResidual * agwi) * dV;

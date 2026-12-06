@@ -51,7 +51,9 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # the spec's boundary form / penalty (faces_test.py) and shock-capturing lag words (shock_lag_variants below)
               'flow_nonsym_2d', 'flow_incomplete_2d', 'vof_unlagged_2d', 'ncls_unlagged_2d',
               # RDLS with proteus's background diffusion stated as a diffusion term (engine_level.py, engine_level_test.py)
-              'rdls_proteus_2d']
+              'rdls_proteus_2d',
+              # the scalar SUPG lag (`stabilization: {lagged: true}`; scalar_supg_lag below)
+              'vof_sglag_2d', 'ncls_sglag_2d', 'vof_unlagged_sglag_2d', 'ncls_unlagged_sglag_2d', 'rdls_proteus_sglag_2d']
 
 
 def say(*a):
@@ -283,6 +285,79 @@ def shock_lag_variants():
         dR = np.abs(unl[0] - stale[0]).max() / np.abs(stale[0]).max()
         say('  %-70s %.2e' % ('%s: not lagged vs lagged with the last step\'s viscosity (must differ)' % name, dR))
         check('%s: the lag words are read' % name, dR > 1e-6)
+
+
+def scalar_supg_lag():
+    """The scalar SUPG lag, `stabilization: {lagged: true}` (cekees's meaning, 2026-12-06): tau's advective velocity is the previous time
+    level's (aLast), the residual's own velocity (strong residual, adjoint, weak form) the current one. 2D random states.
+    1. what the engine reads (functor_info.subgridLagged) and that a lagging functor refuses to run without aLast;
+    2. aLast = the current a: the lagged functor is the unlagged one, bitwise (VOF, NCLS, both shock-capturing lags; RDLS);
+    3. aLast != a: R against an independent numpy transcription of the formula (supg_reference.py), VOF and NCLS;
+    4. the Jacobian is exactly the derivative of the residual (tau is a constant of the step): central differences, VOF and NCLS;
+    5. it is a change: lagged with aLast != a differs from unlagged; and a returns this call's a (the driver's next aLast)."""
+    import supg_reference as ref
+    rng = np.random.default_rng(23)
+    d = random_case(rng, 2)
+    nE, nQ = d['v'].shape[:2]
+    args = (d['nd'], d['xn'], d['u'], d['qp'], d['qw'], d['v'], d['beta'], d['nl'], d['h'], ALPHA, False)
+    prev = d['v'] * rng.uniform(0.5, 1.5, d['v'].shape)           # the previous level's velocity
+    for name in ('vof', 'ncls', 'rdls_proteus'):
+        check('%s: functor_info says tau is lagged; the unlagged one says not' % name,
+              gen.functor_info(name + '_sglag', 2)['subgridLagged'] and not gen.functor_info(name, 2)['subgridLagged'])
+    try:
+        gen.generated_supg('vof_sglag', *args)
+        refusal = False
+    except ValueError:
+        refusal = True
+    except Exception as e:                                         # pybind11 maps std::invalid_argument to ValueError
+        refusal = 'aLast' in str(e)
+    check('a lagging functor without aLast is refused (generated_supg)', refusal)
+    for name in ('vof', 'ncls'):
+        for variant in ('', '_unlagged'):
+            unl = gen.generated_supg(name + variant, *args)
+            lag = gen.generated_supg_lag(name + variant + '_sglag' if variant == '' else name + '_unlagged_sglag', *args, d['v'])
+            compare('%s%s: aLast = a is the unlagged functor: R, J, numDiff, cfl' % (name, variant), unl[:4], lag[:4], 0.0)
+        # RDLS: the Hamiltonian is the spec's S |grad u| (nonlinear): fields (phi_s, h_phi, h_e)
+    f3 = np.concatenate([np.abs(rng.normal(size=d['v'].shape[:2] + (1,))) * 0.05, d['hq'][..., None] if 'hq' in d else d['h'][:, None, None] * np.ones((1, nQ, 1)),
+                         d['h'][:, None, None] * np.ones((1, nQ, 1))], axis=-1)
+    z = np.zeros((nE, nQ))
+    rargs = (2, d['xn'], d['u'], d['qp'], d['qw'], f3, z, z, d['h'], 0.0, False)
+    unl = gen.generated_supg('rdls_proteus', *rargs)
+    own_a = gen.generated_supg_lag('rdls_proteus', *rargs, np.zeros((nE, nQ, 2)))[5]
+    lag = gen.generated_supg_lag('rdls_proteus_sglag', *rargs, own_a)
+    compare('rdls_proteus: aLast = dH is the unlagged functor: R, J, numDiff, cfl', unl[:4], lag[:4], 0.0)
+    other = gen.generated_supg_lag('rdls_proteus_sglag', *rargs, own_a * rng.uniform(0.5, 1.5, own_a.shape))
+    dR = np.abs(other[0] - unl[0]).max() / np.abs(unl[0]).max()
+    say('  %-70s %.2e' % ('rdls_proteus: lagged with another aLast vs unlagged (must differ)', dR))
+    check('rdls_proteus: tau reads aLast', dR > 1e-6)
+    # 3-5: VOF and NCLS against the numpy transcription
+    for name, element in (('vof', ref.vof_element), ('ncls', ref.ncls_element)):
+        gargs = (d['nd'], d['xn'], d['u'], d['qp'], d['qw'], d['v'], d['beta'], d['nl'], d['h'], ALPHA, False)
+        out = gen.generated_supg_lag(name + '_sglag', *gargs, prev)
+        R = element(d['xn'], d['u'], d['qp'], d['qw'], d['v'], d['beta'], d['nl'][..., :], ALPHA, aLast=prev)
+        worst = np.abs(out[0] - R).max() / np.abs(R).max()
+        say('  %-70s %.2e' % ('%s lagged: R vs the numpy transcription (aLast != a)' % name, worst))
+        check('%s lagged = the transcription' % name, worst < 1e-12)
+        R0 = element(d['xn'], d['u'], d['qp'], d['qw'], d['v'], d['beta'], d['nl'], ALPHA)
+        un = gen.generated_supg(name, *gargs)[0]
+        say('  %-70s %.2e' % ('%s unlagged: R vs the transcription (a control)' % name, np.abs(un - R0).max() / np.abs(R0).max()))
+        check('%s unlagged = the transcription' % name, np.abs(un - R0).max() / np.abs(R0).max() < 1e-12)
+        dLag = np.abs(out[0] - un).max() / np.abs(un).max()
+        say('  %-70s %.2e' % ('%s: lagged vs unlagged (must differ)' % name, dLag))
+        check('%s: the lag changes the residual' % name, dLag > 1e-6)
+        check('%s: aOut is this call\'s a (the velocity)' % name, np.array_equal(np.asarray(out[5]), d['v']))
+        # the viscosity is lagged (nl): the residual is a function of u alone, so central differences give the Jacobian
+        fd = np.zeros_like(out[1])
+        for j in range(fd.shape[2]):
+            up, um = d['u'].copy(), d['u'].copy()
+            up[:, j] += 1e-6
+            um[:, j] -= 1e-6
+            Rp = gen.generated_supg_lag(name + '_sglag', d['nd'], d['xn'], up, *gargs[3:], prev)[0]
+            Rm = gen.generated_supg_lag(name + '_sglag', d['nd'], d['xn'], um, *gargs[3:], prev)[0]
+            fd[:, :, j] = (Rp - Rm) / 2e-6
+        eJ = np.abs(out[1] - fd).max() / np.abs(fd).max()
+        say('  %-70s %.2e' % ('%s lagged: Jacobian vs central differences of the residual' % name, eJ))
+        check('%s lagged: the Jacobian is exact' % name, eJ < 1e-8)
 
 
 def finite_difference(name, d, fields, alpha, exact, eps=1e-6):
@@ -551,7 +626,6 @@ def refusals():
         check('%s is refused, naming: %s' % (label, ', '.join(words)), p.returncode == 1 and all(w in p.stderr for w in words))
 
     refused('ASGS', lambda s: s['stabilization'].update(method='ASGS'), ['stabilization ASGS'])
-    refused('a lagged subgrid error', lambda s: s['stabilization'].update(lagged=True), ['lagged: true'])
     refused('tau: element_size', lambda s: s['stabilization'].update(tau='element_size'), ['tau: element_size'])
     refused('a weak Dirichlet condition', lambda s: s['boundary_conditions'].append(
         {'variable': 'χ', 'kind': 'weak', 'type': 'dirichlet'}), ['weak Dirichlet'])
@@ -604,6 +678,8 @@ def main(argv):
     lagged()
     say('3b2. the shock-capturing lag as a word of the spec (vof, ncls not lagged)')
     shock_lag_variants()
+    say('3b3. the scalar SUPG lag (stabilization lagged: true): tau from the previous time level\'s velocity')
+    scalar_supg_lag()
     say('3c. slots: h per point, dr, diffusion, d(dH)/d(grad u)')
     slots()
     say('3d. RDLS and MCorr from their sub-problems')

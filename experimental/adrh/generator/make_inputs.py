@@ -84,6 +84,20 @@ def shock_unlagged(doc, subproblem):
     return doc
 
 
+def subgrid_lagged(doc, subproblem):
+    """The spec's sub-problem with `stabilization: {lagged: true}`: the scalar SUPG word, cekees's meaning (2026-12-06): the advective
+    velocity in tau is the previous time level's, a per-point input of the driver (the kernel's `aLast`); the residual's own velocity
+    is the current one. proteus's VOF and NCLS kernels have no such lag (the decks that lag it do so in a driver, engine_run.py); RDLS's
+    kernel has it as `lag_subgridError` = 1."""
+    doc = copy.deepcopy(doc)
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    sub = next(s for s in entry["subproblems"] if s["name"] == subproblem)
+    stab = dict(sub.get("stabilization") or entry.get("stabilization"))
+    stab["lagged"] = True
+    sub["stabilization"] = stab
+    return doc
+
+
 #: proteus's RDLS adds a background diffusion factor * h_e to the viscosity where |phi| > 2 eps (RDLS.h: eps = epsFact h_phi,
 #: backgroundDiffusionFactor 0.01 in the deck); the spec's redistancing says neither (an ask of C42: a word for it). The engine takes it
 #: as a stated diffusion term of the sub-problem, the way the flow variants state what the spec does not: a coefficient
@@ -92,7 +106,7 @@ def shock_unlagged(doc, subproblem):
 RDLS_BACKGROUND_FACTOR = 0.01
 
 
-def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR):
+def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR, kernel="RdlsProteus"):
     """kernel_input of the rdls sub-problem with proteus's background diffusion stated: a diffusion term a = factor h_e
     [|phi_s| > 2 eps] (isotropic, independent of u), a second mesh symbol h_e, and no other change."""
     spec = copy.deepcopy(spec)
@@ -105,7 +119,7 @@ def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR):
     entry["diffusion"] = {entry["component"]: {"rowptr": list(range(spec["dim"] + 1)), "colind": list(range(spec["dim"])),
                                                "a": [code] * spec["dim"], "da": {}, "depends_on": {}}}
     spec["mesh_symbols"] = list(spec["mesh_symbols"]) + ["h_e"]
-    spec["kernel"] = "RdlsProteus"
+    spec["kernel"] = kernel
     return spec
 
 
@@ -204,6 +218,15 @@ def main(fixtures, only=None):
     for name in ("vof", "ncls"):
         split = split_problem(shock_unlagged(base, name), DISCRETIZATION)
         write("%s_unlagged_2d" % name, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name), name.title() + "Unlagged"))
+    # the scalar SUPG lag: tau from the previous time level's advective velocity, with the shock-capturing lag as stated and not lagged
+    for name in ("vof", "ncls"):
+        for suffix, make in (("_sglag", lambda d, n: d), ("_unlagged_sglag", shock_unlagged)):
+            split = split_problem(subgrid_lagged(make(base, name), name), DISCRETIZATION)
+            write("%s%s_2d" % (name, suffix), kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name),
+                                                           name.title() + suffix.title().replace("_", "")))
+    split = split_problem(subgrid_lagged(base, "rdls"), DISCRETIZATION)
+    write("rdls_proteus_sglag_2d", rdls_proteus(kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RDLS"),
+                                                kernel="RdlsProteusSglag"))
     split = split_problem(without_shock_capturing(base, "rdls"), DISCRETIZATION)
     write("rdls_nosc_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RdlsNosc"))
     split = split_problem(base, DISCRETIZATION)
