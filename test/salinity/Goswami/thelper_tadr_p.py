@@ -20,7 +20,8 @@ def a(x):
 aOfX = {0:a}
 coefficients = MyCoefficients(
     aOfX,
-    V_model=0,  
+    V_model=0,
+    specified_velocity=False,
     checkMass=checkMass,
     FCT=ct.FCT,
     LUMPED_MASS_MATRIX=ct.LUMPED_MASS_MATRIX, 

@@ -21,7 +21,7 @@ ct=Context.Options([
     ("STABILIZATION_TYPE","Galerkin","Galerkin, VMS, TaylorGalerkinEV, EntropyViscosity, SmoothnessIndicator, Kuzmin, "),
     ("LUMPED_MASS_MATRIX",False,"Flag to lumped the mass matrix"),
     ("ENTROPY_TYPE","POWER","POWER, LOG"),
-    ("FCT",True,"Use Flux Corrected Transport"),
+    ("FCT",False,"Use Flux Corrected Transport (edge-based STABILIZATION_TYPE > 1 only; Galerkin is not)"),
     # Numerical parameters #
     ("cE",0.1,"Entropy viscosity constant"),
     ("cK",1.0,"Artificial compression constant"),
@@ -103,38 +103,7 @@ soname="tadr_level_"+repr(ct.refinement)
         # logEvent("Richards boundary velocity (ebqe_v):", self.ebqe_v)
         # #self.q_v = np.zeros(self.model.q[('grad(u)',0)].shape,'d')
         #self.ebqe_v = np.zeros(self.model.ebqe[('grad(u)',0)].shape,'d')
-class MyCoefficients(TADR.Coefficients):
-    def attachModels(self, modelList):
-        """
-        Attach the Richards model to TADR and pass the velocity field (grad(u)).
-        """
-        # Attach Richards model
-        self.model = modelList[0]  # Richards model
-        self.rdModel = self.model  # Alias for convenience
-            # Log modelList for inspection
-        logEvent(f"Model list contains {len(modelList)} models:")
-        for i, model in enumerate(modelList):
-            logEvent(f"Model {i}: {model.name}, Type: {type(model)}")
-
-        # Reference velocity fields directly from Richards model
-        if ('grad(u_v)', 0) in self.model.q:
-            self.q_v = self.model.q[('grad(u_v)', 0)]  # Reference gradient of u (velocity)
-            self.q_v *= 1.241e-9
-        else:
-            raise KeyError("Richards model q[('grad(u_v)', 0)] not found!")
-
-        if ('grad(u)', 0) in self.model.ebqe:
-            self.ebqe_v = self.model.ebqe[('grad(u)', 0)]  # Reference boundary gradient of u (velocity)
-        else:
-            raise KeyError("Richards model ebqe[('grad(u)', 0)] not found!")
-
-        # Ensure quadrature volumes exist
-        if 'dV' not in self.model.q:
-            self.model.q['dV'] = np.ones(self.model.q[('u', 0)].shape, 'd')
-
-        if 'dV_last' not in self.model.q:
-            self.model.q['dV_last'] = np.zeros_like(self.model.q['dV'])
-
-        # Log for debugging
-        logEvent(f"Richards velocity (q_v): mean={self.q_v.mean()}, min={self.q_v.min()}, max={self.q_v.max()}")
-        logEvent(f"Richards boundary velocity (ebqe_v): mean={self.ebqe_v.mean()}, min={self.ebqe_v.min()}, max={self.ebqe_v.max()}")
+# The stock Richards -> TADR coupling (V_model=0, specified_velocity=False): TADR reads the flow model's
+# Darcy velocity ('velocity_couple') and water content.  The attachModels override that used to be here
+# (model = modelList[0], q_v from grad(u_v)) attached the transport to the FLOW model's LevelModel.
+MyCoefficients = TADR.Coefficients

@@ -127,6 +127,9 @@ for i in range(nMediaTypes+1):
         KsTypes[i,:]    = [dimensionless_conductivity2,dimensionless_conductivity2]#m/d?    
     
 
+# Raingarden_n.py reads this (ThetaScheme unless Galerkin)
+galerkin = False
+
 LevelModelType = Richards.LevelModel
 coefficients = Richards.Coefficients(nd,
                                      KsTypes,

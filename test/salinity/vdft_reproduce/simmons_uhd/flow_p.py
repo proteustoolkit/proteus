@@ -477,7 +477,7 @@ class RandomFieldCoefficients(Richards.Coefficients):
                  % (DRAIN, n_before_g - n_after_g, n_before_g, n_after_g,
                     n_after_g * cases.LX / float(nx_elements),
                     100.0 * n_after_g / float(nx_elements), n_after))
-        if n_after_g == 0 and SIDE_BC != "head":
+        if n_after_g == 0 and SIDE_BC != "head" and not case.saturated:
             raise RuntimeError(
                 "Simmons: the UNSAT case has NO drain faces anywhere.  "
                 "Infiltration would have no outlet and the tank would fill to "
