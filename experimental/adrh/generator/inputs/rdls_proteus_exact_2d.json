@@ -1,0 +1,101 @@
+{
+ "kernel": "RdlsProteusExact",
+ "dim": 2,
+ "subproblem": "rdls",
+ "adr": {
+  "dim": 2,
+  "components": [
+   "φ"
+  ],
+  "equations": [
+   {
+    "component": "φ",
+    "reaction": {
+     "r": "1 - 2*(Sx/2 + 1/2)",
+     "dr": {},
+     "depends_on": {}
+    },
+    "hamiltonian": {
+     "H": "2*numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)*(Sx/2 + 1/2) - numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)",
+     "dH": {
+      "φ": [
+       "2*grad_φ_0*(Sx/2 + 1/2)/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2) - grad_φ_0/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)",
+       "2*grad_φ_1*(Sx/2 + 1/2)/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2) - grad_φ_1/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)"
+      ]
+     },
+     "depends_on": {
+      "φ": "nonlinear"
+     }
+    },
+    "diffusion": {
+     "φ": {
+      "rowptr": [
+       0,
+       1,
+       2
+      ],
+      "colind": [
+       0,
+       1
+      ],
+      "a": [
+       "0.01*h_e*numpy.select([numpy.less(1.5*h, numpy.absolute(φs)),True], [1,0], default=numpy.nan)",
+       "0.01*h_e*numpy.select([numpy.less(1.5*h, numpy.absolute(φs)),True], [1,0], default=numpy.nan)"
+      ],
+      "da": {},
+      "depends_on": {}
+     }
+    }
+   }
+  ]
+ },
+ "reads": {
+  "φs": {
+   "at": "current_step",
+   "via": "ncls",
+   "of": "φ",
+   "components": [
+    "φs"
+   ]
+  },
+  "Sx": {
+   "at": "current_step",
+   "via": "driver",
+   "of": "φ",
+   "components": [
+    "Sx"
+   ]
+  }
+ },
+ "stabilization": {
+  "method": "SUPG",
+  "tau": "metric",
+  "lagged": false,
+  "shock_capturing": {
+   "factor": 0.9,
+   "lagged": false
+  }
+ },
+ "regularized": {
+  "sign": {
+   "by": "exact_cut_cells",
+   "width": "0.75*h"
+  }
+ },
+ "unknowns": {
+  "φ": [
+   "φ"
+  ]
+ },
+ "finite_element": {
+  "fields": {
+   "family": "CG",
+   "order": 1
+  }
+ },
+ "mesh_symbols": [
+  "h",
+  "h_e"
+ ],
+ "boundary_conditions": []
+}

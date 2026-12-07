@@ -157,6 +157,28 @@ namespace adrh
     }
   };
 
+  // RDLS's sign at the points of one element with useExact (RDLS.h: gf.calculate(element_phi, element_nodes, x_ref), then per point
+  // gf.set_quad(k), S = gf.H(eps, phi) - gf.ImH(eps, phi), gf the moment fit of degree 2 (GeneralizedFunctions<nSpace, 2, ...>)):
+  // on a cut element the sharp Heaviside integrated exactly by equivalent polynomials, on the others the regularized one. A
+  // per-point input of the generated rdls_proteus_exact functor (it is the cut-cell Heaviside, not a pointwise function of phi).
+  // X: nD nodes x 3; phi_e: phi at the element's nodes; xref: nQ x 3 reference points; eps, phi_q: per point.
+  template <int nS, int nQ>
+  struct RdlsSign
+  {
+    equivalent_polynomials::GeneralizedFunctions_mix<nS, 2, 2, nQ, 1, false> gf;
+    explicit RdlsSign(bool useExact) : gf(useExact) {}
+    int element(const double *X, const double *phi_e, const double *xref, const double *eps, const double *phi_q, double *S)
+    {
+      const int icase = gf.calculate(phi_e, X, xref, false);
+      for (int q = 0; q < nQ; ++q)
+      {
+        gf.set_quad(q);
+        S[q] = gf.H(eps[q], phi_q[q]) - gf.ImH(eps[q], phi_q[q]);
+      }
+      return icase;
+    }
+  };
+
   // 2. The cut faces, in MCorr.h's order (a std::set of face numbers). icase (nE); phi_s at the nodes; l2g (nE, nD);
   // elementBoundaries (nE, nD): the element's faces, face f opposite node f; boundaryElements (nEB, 2), -1 outside.
   inline std::vector<int> mcorrCutFaces(int nE, int nD, const int *icase, const double *phi_s, const int *l2g,
