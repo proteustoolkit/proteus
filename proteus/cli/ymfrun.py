@@ -350,12 +350,14 @@ def differences(recorded, rerun, outdir):
 
 
 def add_weak_form(output, record, env):
-    """Give an output of an ADR form that predates the record its ``discrete_to_weak`` (derived from the input, so
-    no solve is needed); True if it was added. An output with no ADR form (a split discretization's) is left alone."""
+    """Give an output of an ADR form, or of a dispatch, that predates the record its ``discrete_to_weak`` (derived
+    from the input, or from the dispatch, so no solve is needed); True if it was added."""
     steps = output["transformations"]
-    if "adr_to_discrete" not in steps or "discrete_to_weak" in steps:
+    if ("adr_to_discrete" not in steps and "dispatch" not in steps) or "discrete_to_weak" in steps:
         return False
     steps["discrete_to_weak"] = weak_step(record, env)
+    if "dispatch" in steps:
+        steps["discrete_to_weak"]["by"] = "proteus.DispatchWeak %s" % env["proteus"]
     return True
 
 
@@ -454,6 +456,7 @@ def split_blockers(doc, entry):
         return ["%s, and the dispatch refuses it: %s" % (head, e)]
     try:
         precheck(doc, found, split_problem(doc, name))
+        split_weak_record(found)
     except (DispatchError, SymbolicError) as e:
         # what the run would be refused on, said before anything runs
         return ["%s. It dispatches to %s, and cannot run: %s" % (head, dispatches_to(found), e)]
@@ -473,6 +476,18 @@ def _listed(value):
     return value if isinstance(value, list) else [value]
 
 
+def split_weak_record(found):
+    """The weak form each sub-problem of a dispatched discretization solves (proteus.DispatchWeak), as
+    ``discrete_to_weak`` holds it (without ``by``); a ValueError is a DispatchError: a blend of taus, or a module the
+    weak-form table lacks, is refused before anything runs."""
+    from proteus import DispatchWeak
+    from proteus.Dispatch import DispatchError
+    try:
+        return {"weak_forms": DispatchWeak.weak_forms(found)}
+    except ValueError as e:
+        raise DispatchError(str(e)) from None
+
+
 def solve_split(doc, name, realization, outdir, files, env):
     """Run one split discretization on one realization from its dispatch,
     through the deck machinery (proteus.DispatchRun); return its output
@@ -488,6 +503,7 @@ def solve_split(doc, name, realization, outdir, files, env):
     Profiling.verbose = False
     found = dispatch(doc, name)
     split = split_problem(doc, name)
+    weak = split_weak_record(found)
     opts = runtime.RunOptions(dataDir=outdir)
     cwd = os.getcwd()
     os.chdir(outdir)
@@ -511,6 +527,7 @@ def solve_split(doc, name, realization, outdir, files, env):
                              **_plain(found.as_dict())),
             "realize": dict({"by": "proteus.DispatchRun %s" % env["proteus"]},
                             **_plain(realized.record)),
+            "discrete_to_weak": dict({"by": "proteus.DispatchWeak %s" % env["proteus"]}, **_plain(weak)),
             "solve": {"by": env, "created": now()},
         },
         "storage": files + ".h5",
@@ -903,11 +920,15 @@ def _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, e
     from ymf import closure
     from proteus.Dispatch import dispatch
     name = entry["name"]
-    print("\n%s -- split, dispatched to %s" % (name, dispatches_to(dispatch(doc, name))))
+    found = dispatch(doc, name)
+    print("\n%s -- split, dispatched to %s" % (name, dispatches_to(found)))
+    weak = split_weak_record(found)
     for key, realization in [(k, r) for k, n, r in planned if n == name]:
         mesh = ", ".join("%s %s" % (k, v) for k, v in realization.items())
         if key in outputs and not args.check:
-            print("  %s  %s  in the archive" % (mesh, key.split("/")[-1]))
+            print("  %s  %s  in the archive%s" % (mesh, key.split("/")[-1],
+                                                 ", weak form added" if add_weak_form(outputs[key], weak, env)
+                                                 else ""))
             continue
         n = 1
         while ("%s~%d" % (key, n) if n > 1 else key) in outputs:
@@ -926,6 +947,7 @@ def _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, e
                     discard(output, outdir)
                 outputs[key].setdefault("reproduced", []).append(
                     {"created": output["transformations"]["solve"]["created"], "by": env})
+                add_weak_form(outputs[key], weak, env)
                 status = "reproduced, bitwise"
             elif args.keep_different:
                 outputs[slot] = output

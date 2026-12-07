@@ -21,7 +21,8 @@ one line per scalar component, each term in the spec's own notation
 prose that nothing checks; this one is derived, and its digest says from
 what.
 
-The formulations: Galerkin always; SUPG/PSPG (Proteus's residual-based
+The formulations: Galerkin always; SUPG (Proteus's residual-based scalar
+stabilization, one scalar equation with an advection term) and SUPG/PSPG (its residual-based
 velocity-pressure stabilization) where ``ADRProblem.check_stabilization``
 says it would run. The stabilization is written as terms, not prose: each
 weak form carries a ``stabilization`` block (ymf's weak-form schema) with
@@ -53,6 +54,7 @@ NEEDS = ("ymf.symbolic", "ymf.generated", "sympy", "strictyaml")
 #: (label, stabilization method as the spec spells it, name to show)
 FORMULATIONS = (
     ("proteus_galerkin", "none", "Galerkin"),
+    ("proteus_supg", "SUPG", "SUPG (Proteus scalar ASGS)"),
     ("proteus_supg_pspg", "SUPG/PSPG", "SUPG/PSPG (Proteus ASGS)"),
 )
 
@@ -90,6 +92,10 @@ def formulations(problem):
     for label, method, name in FORMULATIONS:
         try:
             check_stabilization(problem, method)
+            if method == "SUPG" and not any("advection" in eq for eq in problem["adr"]["equations"]):
+                # offered where it differs from Galerkin: on a purely diffusive problem SUPG's terms vanish on
+                # the elements it can run on (a run that asks for it by name is not refused)
+                raise ValueError("SUPG stabilizes advection, and this problem has none")
             applies, why = True, None
         except ValueError as exc:
             applies, why = False, str(exc)
@@ -255,13 +261,14 @@ def weak_form(problem, space, residuals, formulation, versions):
     """The weak form entry for one formulation, as the spec's schema has it."""
     tests = _tests(problem, space)
     bilinear, linear = _lines(space, residuals, tests)
-    supg = formulation["method"] == "SUPG/PSPG"
+    supg = formulation["method"] in ("SUPG", "SUPG/PSPG")
+    pspg = formulation["method"] == "SUPG/PSPG"
     saddle = "q" in tests.values()
     from proteus.ADRProblem import stabilization_record
     stabilization = stabilization_record(formulation["method"])
     if supg:
         bilinear.append("stabilization: " + " ".join(stabilization["terms"].values()))
-    trial, test = _spaces(problem, space, saddle and not supg)
+    trial, test = _spaces(problem, space, saddle and not pspg)
     entry = {
         "label": formulation["label"],
         "provenance": "proteus_derived",
@@ -289,7 +296,7 @@ def weak_form(problem, space, residuals, formulation, versions):
     }
     if saddle:
         entry["inf_sup_stability"] = (
-            "circumvented by PSPG stabilization" if supg else
+            "circumvented by PSPG stabilization" if pspg else
             "requires an inf-sup stable pair, such as Taylor-Hood (P2/P1)")
     return entry
 
