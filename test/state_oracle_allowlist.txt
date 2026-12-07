@@ -30,6 +30,7 @@ levee_small_fct | tranport_p.levelModel.compatibleBudget* | dead | - | output-on
 levee_small_ev* | *levelModel._solute_mass_0 | dead | - | the reference of the solute-mass drift in the log line: the first report of the run, which a hot start makes its own
 levee_small_ev* | *levelModel._cont_spurious_int | dead | - | running total of the continuity diagnostic (reported, nothing reads it back)
 levee_small_ev* | *levelModel.continuityStats* | dead | - | the diagnostic dict built from the two above
+levee_small_ev4_fct | *levelModel.mAccepted | dead | - | the limited mass of the last step whose FCT correction stood: read only while fctCorrectionApplied, which preStep clears and only an accepted correction sets (acceptedMass); with the predictor acting every correction of this deck after the hot point is rejected (du_inf 2.8 > FCT_DU_MAX), so the array holds an earlier step's value in the full run and zeros after a hot start
 levee_small* | *levelModel.nzval | noise | - | uninitialised memory (1e-314)
 levee_small* | *levelModel.fct_fallback_count | noise | - | counter of the implicit FCT's fallbacks
 cylinder_sbm | *.dof_last_last | decided | - | 2026-11-06: nothing reads dof_last_last; an archive hot start collapses it to dof_last

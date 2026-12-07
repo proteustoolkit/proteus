@@ -18,6 +18,9 @@ This module gives the state that key:
 * the dofs are written once more in element-local layout (``m1/<item>``: ``dof[l2g]``), which is a layout keyed by element.
 * the header, per rank: ``m1/elementInput`` (the key of each local element, owned first), ``m1/nOwned``,
   ``m1/exteriorKeys`` (element key, local face, owned) and ``m1/spaces`` (the space of each item, as JSON).
+* the box of each rank's nodes (``bounds``: ``[[min x, y, z], [max x, y, z]]``) in a records dataset of its own that
+  a rank reads whole in one read: a hot start reads the headers of the old ranks whose box meets its own only (an
+  archive without the boxes reads them all).
 
 Reading, a rank takes the rows of its elements (and faces) from every old rank, preferring the old owner's row (so that
 every copy is the owner's value, as after a ghost update); scalars come from old rank 0 and were checked equal across the
@@ -25,6 +28,7 @@ old ranks when written. A face the partition cut (flag -1) is exterior to one pa
 keeps what it was given when no old rank has it as an exterior face.
 """
 import json
+import time
 
 import numpy
 
@@ -241,6 +245,14 @@ def header(lm, spaces):
             ("m1/spaces", numpy.frombuffer(json.dumps(spaces, sort_keys=True).encode(), dtype='uint8'))]
 
 
+def bounds(lm):
+    """(2, 3) float64: the lower and upper corner of the box that holds this rank's nodes (overlap included)."""
+    nodes = numpy.asarray(_mesh(lm).nodeArray, dtype='d').reshape(-1, 3)
+    if not len(nodes):
+        return numpy.array([[numpy.inf] * 3, [-numpy.inf] * 3])
+    return numpy.stack([nodes.min(axis=0), nodes.max(axis=0)])
+
+
 def refusal_item(reason):
     return ("m1/spaces", numpy.frombuffer(json.dumps({"refused": reason}).encode(), dtype='uint8'))
 
@@ -267,13 +279,22 @@ class _Rows(object):
         return old, new, write
 
 
-def redistribute(lm, n_old, read, spaces, free_template, elements_new):
+def redistribute(lm, n_old, read, spaces, free_template, elements_new, stats=None, boxes=None):
     """The state of this rank, ``{item key: array}`` for every item of ``spaces`` except the scalars (which are
     the same everywhere: the caller reads them from one old rank).
 
     ``read(r, keys)`` gives ``{key: array}`` of old rank ``r``'s records for those keys (``n_old`` ranks wrote them).
     The headers of every old rank are read, the arrays only of the old ranks that hold an element or a face of this
-    rank. Raises Ineligible when an element of this rank is in no old rank (another mesh or numbering)."""
+    rank. Raises Ineligible when an element of this rank is in no old rank (another mesh or numbering).
+
+    ``boxes`` is the ``(n_old, 2, 3)`` array of the old ranks' boxes (``bounds``), or None for an archive written
+    without them: the header of an old rank whose box does not meet this rank's is not read (a shared element's
+    vertices are in both boxes), where None reads every header.
+
+    ``stats``, a dict, receives what the read cost on this rank: ``headers`` (old ranks whose header was read),
+    ``overlapping`` (old ranks whose arrays were read), ``t_headers`` and ``t_arrays`` (seconds in ``read``)."""
+    stats = {} if stats is None else stats
+    stats.update(headers=0, overlapping=0, t_headers=0.0, t_arrays=0.0)
     mesh = _mesh(lm)
     nE = mesh.nElements_global
     erows = _Rows(elements_new)
@@ -283,8 +304,14 @@ def redistribute(lm, n_old, read, spaces, free_template, elements_new):
     layout_out = {}
     header = [k for k in HEADER if k != "m1/spaces"]
     moved = [(item, space) for item, space in spaces.items() if space != "S"]
+    mine = bounds(lm)
     for r in range(n_old):
+        if boxes is not None and (numpy.any(boxes[r, 1] < mine[0]) or numpy.any(boxes[r, 0] > mine[1])):
+            continue
+        t0 = time.time()
         old = read(r, header)
+        stats["t_headers"] += time.time() - t0
+        stats["headers"] += 1
         old_in = numpy.asarray(old["m1/elementInput"])
         n_owned = int(numpy.asarray(old["m1/nOwned"]).ravel()[0])
         old_owned = numpy.arange(len(old_in)) < n_owned
@@ -299,7 +326,10 @@ def redistribute(lm, n_old, read, spaces, free_template, elements_new):
             continue
         wanted = [(LAYOUT_PREFIX + item if (space.startswith("D") or space == "U") else item, item, space)
                   for item, space in moved]
+        t0 = time.time()
         rows = read(r, [w[0] for w in wanted])
+        stats["t_arrays"] += time.time() - t0
+        stats["overlapping"] += 1
         for key, item, space in wanted:
             value = numpy.asarray(rows[key])
             target = layout_out if (space.startswith("D") or space == "U") else out

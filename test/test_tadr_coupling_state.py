@@ -7,7 +7,8 @@ firstStep is False, so nothing re-seeds it. Measured one output interval after a
   q_v             explicit EV with FCT (STAB 4), whose low-order flux lags against q_v_old
   M_dof, rho_nodal  edge-flux STAB 4: the carried mass and the nodal density the flow model's next preStep takes
   (and Richards' rho_nodal_old, ThetaScheme.state: test_richards_theta_state.py), STAB 4 and 5
-q_rho, nodal_rho and q_porosity_old were measured not to matter and are not carried.
+q_rho and nodal_rho were measured not to matter and are not carried; q_porosity_old (the previous step's porosity, read by
+the first transport residual) did not matter either until the flow model's predictor acted (C14 round 5), and is carried.
 
 This is the round trip, with the carried-mass owners of the edge-flux modes.
 """
@@ -21,7 +22,7 @@ from proteus.kernels import TADR
 def _coefficients(edge_flux=True, compatible=True):
     rng = np.random.RandomState(7)
     c = TADR.Coefficients.__new__(TADR.Coefficients)
-    for name, shape in (("q_v", (6, 4, 2)), ("q_v_old", (6, 4, 2))):
+    for name, shape in (("q_v", (6, 4, 2)), ("q_v_old", (6, 4, 2)), ("q_porosity_old", (6, 4))):
         setattr(c, name, rng.rand(*shape))
     c.model = types.SimpleNamespace(M_dof=rng.rand(9), rho_nodal=rng.rand(9), _use_edge_flux=int(edge_flux),
                                     _M_carried=edge_flux)

@@ -1181,6 +1181,7 @@ class AR_base(object):
         """
         import hashlib, json, zlib
         from mpi4py import MPI
+        self.__dict__.setdefault("_records_cache", {}).pop(name, None)
         comm_world = self.comm.comm.tompi4py()
         keys = [str(k) for k, _ in records]
         arrays = [numpy.ascontiguousarray(a) for _, a in records]
@@ -1292,8 +1293,16 @@ class AR_base(object):
             return None
         rank = self.rank if rank is None else int(rank)
         hdf = self.hdfFile
-        meta = json.loads(bytes(hdf[name + self.RECORDS_KEYS_SUFFIX][...]).decode())
-        index = hdf[name + self.RECORDS_INDEX_SUFFIX]
+        # the keys and the index are read once per file: a hot start on another partition reads one row of the
+        # index and a few bytes for each of the (up to thousands of) old ranks, and each read parsed the keys' JSON
+        # and went back to the file for the row
+        cache = self.__dict__.setdefault("_records_cache", {})   # {name: (file, keys, index, bytes dataset)}
+        cached = cache.get(name)
+        if cached is None or cached[0] is not hdf:
+            meta = json.loads(bytes(hdf[name + self.RECORDS_KEYS_SUFFIX][...]).decode())
+            cached = (hdf, meta, hdf[name + self.RECORDS_INDEX_SUFFIX][...], hdf[name])
+            cache[name] = cached
+        _, meta, index, data = cached
         row = None
         if rank < index.shape[0]:
             row = index[rank]
@@ -1306,7 +1315,7 @@ class AR_base(object):
             return None
         lo, n = int(row[1]), int(row[2])
         wanted = None if keys is None else set(keys)
-        whole = hdf[name][lo:lo + n] if (n and wanted is None) else None
+        whole = data[lo:lo + n] if (n and wanted is None) else None
         keys_all, dtypes = meta["keys"], [numpy.dtype(d) for d in meta["dtypes"]]
         maxndim = (index.shape[1] - 3) // len(keys_all) - 2 if keys_all else 0
         out = []
@@ -1320,13 +1329,49 @@ class AR_base(object):
             if count:
                 if whole is None:
                     nbytes = count * dtype.itemsize
-                    piece = hdf[name][lo + offset:lo + offset + nbytes]
+                    piece = data[lo + offset:lo + offset + nbytes]
                     value = numpy.frombuffer(piece, dtype=dtype, count=count).reshape(shape).copy()
                 else:
                     value = numpy.frombuffer(whole, dtype=dtype, count=count, offset=offset).reshape(shape).copy()
             else:
                 value = numpy.empty(shape, dtype=dtype)
             out.append((key, value))
+        return out
+
+    def read_all_rank_records(self, name, key):
+        """The array under ``key`` of every writing rank, stacked by rank, or None.
+
+        One read of the whole records dataset: for records that are small and the same shape on every rank (a box of
+        nodes, 48 bytes) that is one read where :meth:`read_rank_records` is one per rank, and a read of a few bytes
+        in a file of tens of gigabytes took 20 ms (Mike, Lustre, 1,536 old ranks: half a minute per model).
+        None when the file holds no records under ``name``, ``key`` is not one of them or the ranks' shapes differ.
+        Not collective."""
+        import json
+        if not self.has_rank_records(name):
+            return None
+        hdf = self.hdfFile
+        meta = json.loads(bytes(hdf[name + self.RECORDS_KEYS_SUFFIX][...]).decode())
+        if key not in meta["keys"]:
+            return None
+        j = meta["keys"].index(key)
+        dtype = numpy.dtype(meta["dtypes"][j])
+        index = hdf[name + self.RECORDS_INDEX_SUFFIX][...]
+        maxndim = (index.shape[1] - 3) // len(meta["keys"]) - 2
+        c = 3 + j * (2 + maxndim)
+        ndims = index[:, c + 1]
+        if not len(index) or not numpy.all(ndims == ndims[0]):
+            return None
+        shape = index[:, c + 2:c + 2 + int(ndims[0])]
+        if not numpy.all(shape == shape[0]):
+            return None
+        index = index[numpy.argsort(index[:, 0], kind="stable")]       # by writing rank
+        total = int((index[:, 1] + index[:, 2]).max())
+        data = hdf[name][0:total] if total else numpy.zeros(0, dtype='uint8')
+        count = int(numpy.prod(shape[0], dtype='int64'))
+        out = numpy.empty((len(index),) + tuple(int(s) for s in shape[0]), dtype=dtype)
+        for r, row in enumerate(index):
+            first = int(row[1]) + int(row[c])
+            out[r] = numpy.frombuffer(data, dtype=dtype, count=count, offset=first).reshape(out.shape[1:])
         return out
 
     def _store(self, name, array):
