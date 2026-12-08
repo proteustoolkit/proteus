@@ -60,6 +60,10 @@ KERNELS = {
     # hydrostatic column, two-phase compositional flow; direct LU, its deck needs it): step_retry_mpi.py runs the deck under parun
     "richards": ("step_retry_mpi.py", {"DIR": "richards", "SO": "re_vgm_sand_10m_1d_p.py re_vgm_sand_10m_1d_c0p1_n.py",
                                        "OPTS": "num='galerkin'"}, (2, 3)),
+    # the monitor-function mesh motion (MoveMeshMonitor: five fixed steps, each displacing the mesh): its time scalars
+    # (t, t_last, nt, dt_last, ...) and the model's mesh time are state a failed attempt moves (C14 round 6)
+    "movemesh_monitor": ("step_retry_mpi.py", {"DIR": "MoveMeshMonitor", "SO": "movemesh_monitor_steps_so.py -O petsc.options.asm",
+                                               "OPTS": "", "STEPEXACT": "1"}, (2, 3)),
     "m_comp_co2": ("step_retry_mpi.py", {"DIR": "m_comp_co2", "SO": "m_comp_co2_p.py m_comp_co2_n.py", "OPTS": "case='hydrostatic'",
                                          "PETSC_OPTIONS": "-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type superlu"},
                    (3, 5)),
