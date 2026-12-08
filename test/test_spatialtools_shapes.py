@@ -440,10 +440,6 @@ def test_assemble_two_cuboids_that_touch_share_the_common_vertices():
     npt.assert_allclose(d.L, [2., 1., 1.])
 
 
-@pytest.mark.xfail(strict=True, reason='_assembleGeometry renumbers the facets of a shape that shares vertices on a '
-                   'numpy array it never uses afterwards (it copies shape.facets first, then edits the original), '
-                   'so the facets of the second cuboid name vertices 12-15 of a 12-vertex domain; and it updates '
-                   '`verticesFlags` (typo) so vertexFlags keeps 16 entries for 12 vertices (found by C49 R4; C0)')
 def test_assemble_two_cuboids_that_touch_gives_valid_facets_and_flags():
     d = PiecewiseLinearComplexDomain()
     Cuboid(d, dim=(1., 1., 1.), coords=(0.5, 0.5, 0.5))
@@ -456,6 +452,23 @@ def test_assemble_two_cuboids_that_touch_gives_valid_facets_and_flags():
     xm = {tuple(d.vertices[i]) for i in d.facets[6 + 4][0]}
     xp = {tuple(d.vertices[i]) for i in d.facets[2][0]}
     assert xm == xp
+
+
+def test_assemble_twice_gives_the_same_domain_and_leaves_the_shapes_alone():
+    # the merge of the shared vertices works on a copy of each shape's facets: the shapes keep their own numbering
+    for d, make, kws in ((PiecewiseLinearComplexDomain(), Cuboid, [dict(dim=(1., 1., 1.), coords=(0.5, 0.5, 0.5)),
+                                                                   dict(dim=(1., 1., 1.), coords=(1.5, 0.5, 0.5))]),
+                         (PlanarStraightLineGraphDomain(), Rectangle, [dict(dim=(1., 1.), coords=(0.5, 0.5)),
+                                                                       dict(dim=(1., 1.), coords=(1.5, 0.5))])):
+        made = [make(d, **kw) for kw in kws]
+        own = [m.facets.tolist() for m in made]
+        assembleDomain(d)
+        first = (d.vertices, d.vertexFlags, d.facets, d.facetFlags, d.segments)
+        assembleDomain(d)
+        assert (d.vertices, d.vertexFlags, d.facets, d.facetFlags, d.segments) == first
+        assert [m.facets.tolist() for m in made] == own
+        assert len(d.vertexFlags) == len(d.vertices)
+        assert all(0 <= i < len(d.vertices) for fac in d.facets for i in fac[0])
 
 
 def test_assemble_two_rectangles_that_touch_share_vertices_and_segments():
