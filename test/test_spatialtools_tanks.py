@@ -322,13 +322,19 @@ def test_tank_with_two_obstacles_joins_the_corners_between_them():
     assert _inside(t.vertices.tolist(), t.regions[0])
 
 
-@pytest.mark.xfail(strict=True, raises=KeyError,
-                   reason="TankWithObstacles2D: an obstacle that starts at a corner of the tank (documented as "
-                          "allowed) looks its tag up as boundaryTags['x-y-'], which does not exist (found by C49 "
-                          "R4; kernel territory: C0)")
-def test_tank_with_an_obstacle_that_starts_in_a_corner():
-    t = _obstacle_tank([[[0., 0.], [0., 1.]]])
-    assert _shoelace(t.vertices) == pytest.approx(30.)
+@pytest.mark.parametrize('obstacle, area', [
+    ([[0., 0.], [1., 1.], [3., 0.]], 30. - 1.5),        # a wedge that starts in the x-y- corner and ends on the floor
+    ([[10., 0.], [10., 1.5]], 30.),                    # a segment of the x+ wall that starts in the x+y- corner
+    ([[10., 3.], [8., 3.]], 30.),                      # a segment of the ceiling from the x+y+ corner
+    ([[0., 3.], [0., 2.]], 30.),                       # a segment of the x- wall from the x-y+ corner
+])
+def test_tank_with_an_obstacle_that_starts_in_a_corner(obstacle, area):
+    # the obstacles run counterclockwise, as documented; a corner start takes the tag of the floor/ceiling there
+    t = _obstacle_tank([obstacle])
+    assert _shoelace(t.vertices) == pytest.approx(area)
+    assert t.vertices[0].tolist() == obstacle[0]
+    assert t.vertexFlags[0] == t.boundaryTags['y-' if obstacle[0][1] == 0. else 'y+']
+    # (the tank's region point is not checked: with a corner on an obstacle the class documents it as pseudorandom)
 
 
 def test_tank_with_obstacles_on_all_four_walls_joins_them_in_order():

@@ -3221,7 +3221,12 @@ class TankWithObstacles2D(Tank2D):
             # ---- Obstacle ---- #
             if self.hole is True:
                 vertices += obstacle
-                vertexFlags += [self.boundaryTags[start]
+                # an obstacle that starts in a corner takes the tag of the
+                # floor/ceiling there, as the corner vertices do (addCorner)
+                start_tag = start
+                if start in self.corners:
+                    start_tag = 'y-' if start in ('x-y-', 'x+y-') else 'y+'
+                vertexFlags += [self.boundaryTags[start_tag]
                                 for i in range(len(obstacle))]
             elif self.hole is False:
                 vertices += obstacle
