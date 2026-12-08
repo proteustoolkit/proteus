@@ -94,7 +94,7 @@ def test_a_blend_of_taus_is_refused():
         DispatchWeak.weak_forms(found)
 
 
-@pytest.mark.parametrize("sub_name", ["vof", "ncls", "rdls"])
+@pytest.mark.parametrize("sub_name", ["vof", "ncls"])
 def test_a_lag_the_kernel_does_not_implement_is_refused(sub_name):
     from proteus.Dispatch import DispatchError, dispatch
     doc = _doc()
@@ -102,11 +102,26 @@ def test_a_lag_the_kernel_does_not_implement_is_refused(sub_name):
     for sub in entry["subproblems"]:
         if sub["name"] == sub_name:
             sub["stabilization"] = dict(sub["stabilization"], lagged=True)
-    with pytest.raises(DispatchError, match="current time level") as raised:
+    with pytest.raises(DispatchError, match="current time level"):
         dispatch(doc, "level_set_five")
-    if sub_name == "rdls":
-        # the kernel's lag_subgridError = 1 would match the word; the model's SubgridError pins lag=False
-        assert "pins lag=False" in str(raised.value) and "lag_subgridError = 1 would match" in str(raised.value)
+
+
+def test_rdls_lagged_true_is_dispatched_and_recorded():
+    """RDLS's kernel lags tau's dH (lag_subgridError = 1) and its SubgridError takes ``lag``: C0 r24 (it was refused
+    until then). The dispatch sets ``subgridError.lag`` (TwoPhaseFlow's SubgridErrorOptions), the weak form records it."""
+    from proteus import DispatchWeak
+    from proteus.Dispatch import dispatch
+    doc = _doc()
+    entry = [d for d in doc["solution_paths"]["discretizations"] if d["name"] == "level_set_five"][0]
+    for sub in entry["subproblems"]:
+        if sub["name"] == "rdls":
+            sub["stabilization"] = dict(sub["stabilization"], lagged=True)
+    found = dispatch(doc, "level_set_five")
+    assert found["rdls"].numerics["subgridError.lag"] is True
+    forms = DispatchWeak.weak_forms(found)
+    assert forms["rdls"]["stabilization"]["lagged"] is True
+    # the other scalar transport models still state what their kernels do
+    assert forms["vof"]["stabilization"]["lagged"] is False and forms["ncls"]["stabilization"]["lagged"] is False
 
 
 def _probe(tmp_path):

@@ -18,18 +18,41 @@ import proteus.Transport
 import proteus.TransportCoefficients
 
 class SubgridError(proteus.SubgridError.SGE_base):
-    def __init__(self, coefficients, nd):
-        proteus.SubgridError.SGE_base.__init__(self, coefficients, nd, False)
+    """The redistancing SUPG's subgrid error: the kernel computes tau and the residual terms itself.
+
+    ``lag=False`` (the default): ``dH_sge`` is ``dH``, tau takes the Hamiltonian's derivative of the current iterate.
+    ``lag=True``: ``dH_sge`` is its own array, copied from ``dH`` once per accepted step (``updateSubgridErrorHistory``,
+    and the two evaluations ``Coefficients.preStep`` makes after resetting the level set), and the kernel's
+    ``lag_subgridError = 1`` takes tau's dH from it; the residual and the adjoint keep the current dH."""
+    def __init__(self, coefficients, nd, lag=False):
+        proteus.SubgridError.SGE_base.__init__(self, coefficients, nd, lag)
 
     def initializeElementQuadrature(self, mesh, t, cq):
+        self.cq = cq
         for ci in range(self.nc):
-            cq[('dH_sge', ci, ci)] = cq[('dH', ci, ci)]
+            if self.lag:
+                cq[('dH_sge', ci, ci)] = cq[('dH', ci, ci)].copy()
+            else:
+                cq[('dH_sge', ci, ci)] = cq[('dH', ci, ci)]
 
     def calculateSubgridError(self, q):
         pass
 
     def updateSubgridErrorHistory(self, initializationPhase=False):
-        pass
+        if self.lag:
+            for ci in range(self.nc):
+                self.cq[('dH_sge', ci, ci)][:] = self.cq[('dH', ci, ci)]
+
+    def state(self):
+        """The lagged dH_sge, the only history this class keeps; None when not lagging (dH_sge is then dH itself)."""
+        if not self.lag:
+            return None
+        return {'dH_sge_%d' % ci: np.array(self.cq[('dH_sge', ci, ci)], copy=True) for ci in range(self.nc)}
+
+    def set_state(self, state):
+        if self.lag and state:
+            for ci in range(self.nc):
+                self.cq[('dH_sge', ci, ci)][:] = state['dH_sge_%d' % ci]
 
 
 class ShockCapturing(proteus.ShockCapturing.ShockCapturing_base):

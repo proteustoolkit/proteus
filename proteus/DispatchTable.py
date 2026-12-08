@@ -147,7 +147,7 @@ def _scalar_transport(cell, role, module, name, coefficients, stabilization, ext
 
 # lag_fixed: the kernel's tau takes the advective velocity of the current time level whatever lag is requested (its
 # SubgridError class is a placeholder, or takes no lag); a spec that states lagged: true is refused, not dropped.
-# lag_reason (optional) replaces the generic reason in the refusal: RDLS's kernel can lag (see its entry).
+# lag_reason (optional) replaces the generic reason in the refusal (no cell sets one now: RDLS lags, see its entry).
 _SUPG = {"options": ["SUPG"], "default": "SUPG", "lag_fixed": False,
          "shock_capturing": {"factor": 0.5, "lag": True, "sc_uref": 1.0, "sc_beta": 1.5}}
 
@@ -278,14 +278,9 @@ CELLS = [
         "components": ["fields"],
         # pseudo-time to steady state: no physical time integration, a Newton step controller
         "time_integration": {"options": _NO_TIME, "default": "none"},
-        "stabilization": {"options": ["SUPG"], "default": "SUPG", "lag_fixed": False,
-                          # RDLS.h's lag_subgridError = 1 lags tau's dH alone, once per accepted step (dH_sge is
-                          # copied by updateSubgridErrorHistory), which is the word; RDLS.py's SubgridError pins
-                          # lag=False and aliases dH_sge to dH, and the Dispatch path sets nothing else
-                          "lag_reason": "the RDLS model's SubgridError pins lag=False (RDLS.py:20-31), so tau takes the "
-                                        "advective velocity of the current time level; the kernel's "
-                                        "lag_subgridError = 1 would match the word, but no lagging SubgridError is "
-                                        "wired to it",
+        # RDLS.h's lag_subgridError = 1 lags tau's dH alone, once per accepted step (RDLS.SubgridError(lag=True) keeps
+        # dH_sge, copied by updateSubgridErrorHistory), which is the word: lagged: true reaches subgridError.lag
+        "stabilization": {"options": ["SUPG"], "default": "SUPG",
                           "shock_capturing": {"factor": 0.9, "lag": False}},
         "physics": {
             "coefficients": "{module}.Coefficients",
