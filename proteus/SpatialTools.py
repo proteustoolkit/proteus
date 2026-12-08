@@ -136,7 +136,7 @@ class Shape(object):
         list_of_lists: list
         """
         assert len(list_of_lists[0]) == self.nd, 'must have be a list of: ' \
-            'lists of length ' + self.nd
+            'lists of length ' + str(self.nd)
 
     def _checkNd(self, array):
         """
@@ -195,8 +195,8 @@ class Shape(object):
         if regionFlags is not None:
             self._checkFlags(regionFlags)
         else:
-            regionFLags = self.regionFlags
-        assert len(regions) == len(regionFlags), 'regions and regionFLags'\
+            regionFlags = self.regionFlags
+        assert len(regions) == len(regionFlags), 'regions and regionFlags '\
             'must have the same length'
         self.regions = np.array(regions)
         self.regionFlags = np.array(regionFlags)

@@ -160,9 +160,6 @@ def test_setRegions_checks_its_flags():
         r.setRegions([[0., 0.], [1., 1.]], [1])  # lengths differ
 
 
-@pytest.mark.xfail(strict=True, raises=(UnboundLocalError, NameError, TypeError),
-                   reason='Shape.setRegions: `regionFLags = self.regionFlags` is a misspelling of regionFlags, so '
-                          'setRegions(regions) without flags fails (found by C49 R4; kernel territory: C0)')
 def test_setRegions_without_flags_keeps_the_existing_flags():
     d = PlanarStraightLineGraphDomain()
     r = Rectangle(d, dim=(1., 1.), coords=(0., 0.))
@@ -170,9 +167,6 @@ def test_setRegions_without_flags_keeps_the_existing_flags():
     npt.assert_array_equal(r.regionFlags, [1])
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError,
-                   reason="Shape._checkListOfLists builds its message with 'str' + int, so a list of the wrong "
-                          "dimension raises TypeError instead of its AssertionError (found by C49 R4; C0)")
 def test_a_region_of_the_wrong_dimension_is_an_assertion_error():
     d = PlanarStraightLineGraphDomain()
     r = Rectangle(d, dim=(1., 1.), coords=(0., 0.))
