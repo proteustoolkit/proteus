@@ -139,3 +139,28 @@ def test_the_number_of_datasets_does_not_grow_with_the_ranks(tmp_path, driver):
         assert index.shape[0] == 3 and list(index[:, 0]) == [0, 1, 2]
         # one rank after the other, rank 0 first
         assert list(index[1:, 1]) == list(np.cumsum(index[:-1, 2]))
+
+
+def test_reads_see_a_rewrite_of_the_records(tmp_path):
+    """``read_rank_records`` keeps the keys and the index of a file it has read (a hot start on another partition
+    reads one row of the index for each of the old ranks); writing the records again under the same name drops them."""
+    from proteus import Comm, Archiver
+    Comm.init()
+    ar = Archiver.XdmfArchive(str(tmp_path), "records", driver="serial")
+    name = "solver_state/m/records"
+    assert ar.create_rank_records(name, [("a", np.arange(3.0)), ("b", np.zeros((2, 2)))])
+    first = dict(ar.read_rank_records(name))
+    np.testing.assert_array_equal(first["a"], np.arange(3.0))
+    assert ar.create_rank_records(name, [("a", np.arange(5.0)), ("c", np.ones(4, dtype="int64"))])
+    second = dict(ar.read_rank_records(name))
+    assert sorted(second) == ["a", "c"]
+    np.testing.assert_array_equal(second["a"], np.arange(5.0))
+    np.testing.assert_array_equal(second["c"], np.ones(4))
+    assert dict(ar.read_rank_records(name, keys=["c"])).keys() == {"c"}
+    # the same shape on every rank (one here): all of them in one read
+    assert ar.create_rank_records("solver_state/m/bounds", [("m1/bounds", np.array([[0.0, 1, 2], [3, 4, 5]]))])
+    boxes = ar.read_all_rank_records("solver_state/m/bounds", "m1/bounds")
+    np.testing.assert_array_equal(boxes, np.array([[[0.0, 1, 2], [3, 4, 5]]]))
+    assert ar.read_all_rank_records("solver_state/m/bounds", "absent") is None
+    assert ar.read_all_rank_records("solver_state/m/none", "m1/bounds") is None
+    ar.close()

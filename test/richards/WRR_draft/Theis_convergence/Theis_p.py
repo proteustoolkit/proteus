@@ -105,6 +105,8 @@ timeScale     = 1.0     #d #1.0/sqrt(g*lengthScale)
 Transmissivity = 5e-4       # m²/s
 b = height     # 3.0 m
 Ks = Transmissivity / b     # m/s
+storavity = 1e-3            # storativity S [-]; Richards.Coefficients has no storavity argument, the confined storage enters as
+                            # the saturated compressibility beta = S/thetaS (m = thetaS exp(beta u))
 
 
 
@@ -173,7 +175,7 @@ coefficients = Richards.Coefficients(nd,
                                      thetaSRtypes,
                                      gravity=dimensionless_gravity,
                                      density=dimensionless_density,
-                                     beta=0.0001,
+                                     beta=storavity/thetaS1, # confined storage S = beta*thetaS (storavity above)
                                      diagonal_conductivity=True,
                                      STABILIZATION_TYPE=2,
                                      ENTROPY_TYPE=1,
@@ -187,8 +189,7 @@ coefficients = Richards.Coefficients(nd,
                                      # FOR ARTIFICIAL COMPRESSION
                                      cK=1.0,
                                      # OUTPUT quantDOFs
-                                     outputQuantDOFs=False,
-                                     storavity= 1e-4) #,
+                                     outputQuantDOFs=False)#,
                                      #getSeepageFace=getSeepageFace)
 #galerkin = False
 
@@ -244,7 +245,6 @@ def exp1_approx(u):
 Q_flux = 1e-5       # pumping rate [m^3/s]
 #T = 5e-4        # transmissivity [m^2/s]
 Transmissivity = 5e-4 
-storavity = 1e-3
 #Storavity = 1e-3        # storativity [-]
 #h0 = 16.0        # initial head [m]
 #pump_radius = 0.6  # distance from center to pump wall

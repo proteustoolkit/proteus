@@ -826,11 +826,14 @@ class Coefficients(TC_base):
         
 
     #: what the next step reads before it refreshes it: preStep copies q_v to q_v_old before it refreshes q_v from the
-    #: flow model (the low-order flux of STABILIZATION_TYPE 2-4 lags against q_v_old). A hot start rebuilds it at attach
-    #: time from a flow model that has not stepped, and firstStep is False, so nothing re-seeds it. (q_rho, nodal_rho and
-    #: q_porosity_old, the other lagged-looking arrays of the coupling, were measured not to matter: the levee decks'
-    #: hot starts are bitwise without them, test_state_oracle.py levee_small*.)
-    _state_arrays = ("q_v",)
+    #: flow model (the low-order flux of STABILIZATION_TYPE 2-4 lags against q_v_old). q_porosity_old is the porosity
+    #: of the previous step's end, which the first residual reads (it is refreshed only in postStep). A hot start
+    #: rebuilds both at attach time from a flow model that has not stepped, and firstStep is False, so nothing re-seeds
+    #: them. q_porosity_old did not matter while the flow model's predictor did nothing (the levee decks' hot starts
+    #: were bitwise without it); with the predictor acting the first Newton solve of Richards starts elsewhere and the
+    #: transport step after the hot start moved by 0.05 in theta, a 1e-7 difference after one output interval
+    #: (test_state_oracle.py levee_small_ev4_fct). (q_rho and nodal_rho are rewritten before they are read.)
+    _state_arrays = ("q_v", "q_porosity_old")
 
     def state(self):
         """The coupling lag of this transport model: the arrays above, and on the level model the carried fluid

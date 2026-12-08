@@ -168,7 +168,7 @@ dimensionless_gravity  = numpy.array([0.0,
                                         -1.0,
                                         0.0])
 #dimensionless_alpha    = mvg_alpha*lengthScale
-nMediaTypes  = 1
+nMediaTypes  = max(regionFlags)  # the region flags 1..16 index these arrays (was 1: out of bounds, NaN residual)
 alphaVGtypes = numpy.zeros((nMediaTypes+1,),'d')
 nVGtypes     = numpy.zeros((nMediaTypes+1,),'d')
 thetaStypes  = numpy.zeros((nMediaTypes+1,),'d')

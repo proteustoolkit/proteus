@@ -21,6 +21,7 @@ opts = Context.Options([
     ("cfl", 0.25, "Desired CFL restriction"),
     ("he", 0.1, "Maximum element diameter (TetGen's volume constraint is he**3/6)"),
     ("useSuperlu", False, "superlu_dist direct solves for every model instead of the iterative defaults"),
+    ("noSlip", False, "no-slip walls instead of free slip (a weak Dirichlet condition on every velocity component: the Jacobian oracle's exterior terms)"),
     ])
 
 tank_dim = (3.22, 1.0, 1.8)
@@ -30,7 +31,7 @@ domain = Domain.PiecewiseLinearComplexDomain()
 tank = st.Tank3D(domain, tank_dim)
 tank.BC['z+'].setAtmosphere()
 for side in ('x-', 'x+', 'y-', 'y+', 'z-'):
-    tank.BC[side].setFreeSlip()
+    (tank.BC[side].setNoSlip if opts.noSlip else tank.BC[side].setFreeSlip)()
 
 he = opts.he
 domain.MeshOptions.he = he

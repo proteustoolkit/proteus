@@ -9,24 +9,49 @@ the recorded arguments of one call and doing what the C++ kernel does to its out
   ncls  residual:  globalResidual, q_u, q_m, q_n (grad u at the points), q_dH (the velocity), q_numDiff_u, cfl, ebqe_u, ebqe_grad_u (the
                    normalized trace gradient), interface_locator, q_dV and q_dV_last's sentinel.
   jacobian:        globalJacobian (+=, in proteus's CSR through csrRowIndeces_u_u / csrColumnOffsets_u_u and the eb map).
+The scalar SUPG lag (`make(adrh, name, tau_lag=True)`, the spec's `stabilization: {lagged: true}`: the advective velocity in tau is the
+previous time level's, the residual's own velocity the current one): proteus's VOF and NCLS kernels have no such lag, so this is the
+engine only, and there is no hand-written run to compare it with (RDLS's kernel has `lag_subgridError`, engine_level.py). The functor
+is the `_sglag` variant of the sub-problem; the driver keeps the previous level's a = df + dH at the points (`LagState`): the a of the
+last call of the previous accepted step, handed over by `commit()` (engine_run.py calls it from the model's postStep); before the first
+step there is none, and the first step uses its own a (tau as unlagged).
 What the spec states is checked against what the deck set on the kernel (shock capturing, lag, no porosity), as rans2p's configuration
 is: the engine does not guess. Not written: the entropy-viscosity / edge-based paths (STABILIZATION_TYPE 0 only), the moving mesh.
 """
 import numpy as np
 
 
-def make(adrh, name):
+class LagState(object):
+    """The previous time level's a = df + dH at the points (nE, nQ, nS) for a functor that lags tau. `now` is the a of the latest call
+    (the same within a step's Newton iterations: the velocity is another model's, fixed by then); commit() makes it the previous
+    level's when the step is accepted."""
+
+    def __init__(self):
+        self.last = None
+        self.now = None
+        self.commits = 0
+        self.ref_worst, self.ref_calls = 0.0, 0     # reference=True: the worst |R - the numpy transcription| / max |R| over the calls
+
+    def commit(self):
+        if self.now is not None:
+            self.last = np.array(self.now, copy=True)
+            self.commits += 1
+
+
+def make(adrh, name, tau_lag=False, reference=False):
     seen = {}
     ncls = name == 'ncls'
+    lag = LagState()
 
     def functor(d):
         """The generated functor whose stated shock-capturing lag is the deck's: proteus evaluates the viscosity at the current iterate
         until its lag switches on (the first calls of a run), so there is a variant of the sub-problem for each (make_inputs.py:
         `shock_capturing: {lagged: false}`). None if the spec has no such variant."""
         nS = d['mesh_l2g'].shape[1] - 1
-        for fname in (name, name + '_unlagged'):
+        for fname in (name + ('_sglag' if tau_lag else ''), name + ('_unlagged_sglag' if tau_lag else '_unlagged')):
             try:
-                if adrh.functor_info(fname, nS)['scLagged'] == bool(d['lag_shockCapturing']):
+                info = adrh.functor_info(fname, nS)
+                if info['scLagged'] == bool(d['lag_shockCapturing']) and info['subgridLagged'] == bool(tau_lag):
                     return fname
             except (ValueError, KeyError, RuntimeError):
                 pass
@@ -36,6 +61,8 @@ def make(adrh, name):
         """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
         if functor(d) is None:
             return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
+        if not ncls and not (np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0)):
+            return False, 'porosity: the generated vof states none (MCorr\'s is the lifted one)'
         return True, ''
 
     def check_configuration(d):
@@ -80,8 +107,22 @@ def make(adrh, name):
         fields = np.ascontiguousarray(d['velocity'][..., :nS])
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
         # static mesh: proteus's history term is beta * dV_last / dV with dV_last the same dV
-        out = adrh.generated_supg(functor(d), nS, xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'],
-                                  d['elementDiameter'], float(d['alphaBDF']), False)
+        args = (functor(d), nS, xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'], d['elementDiameter'],
+                float(d['alphaBDF']), False)
+        if not tau_lag:
+            return adrh.generated_supg(*args), ue
+        if lag.last is None:         # before the first step there is no previous level: its own a (one extra call, once)
+            lag.now = np.array(adrh.generated_supg_lag(*args, np.zeros(fields.shape[:2] + (nS,)) + 1.0)[5], copy=True)
+            lag.last = np.array(lag.now, copy=True)
+        out = adrh.generated_supg_lag(*args, lag.last)
+        lag.now = np.asarray(out[5])
+        if reference and nS == 2 and bool(d['lag_shockCapturing']):
+            # an independent numpy transcription of the lagged element residual (the viscosity is the lagged one: numDiffLast)
+            import supg_reference
+            element = supg_reference.ncls_element if ncls else supg_reference.vof_element
+            R = element(xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'], float(d['alphaBDF']), aLast=lag.last)
+            lag.ref_worst = max(lag.ref_worst, float(np.abs(out[0] - R).max() / max(np.abs(R).max(), 1e-300)))
+            lag.ref_calls += 1
         return out, ue
 
     def faces(d):
@@ -152,4 +193,5 @@ def make(adrh, name):
         np.add.at(G, (rows[:, :, None] + cols).ravel(), Jf.ravel())
 
     residual.supported = jacobian.supported = supported
+    residual.lag = lag
     return residual, jacobian

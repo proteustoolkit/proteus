@@ -56,6 +56,13 @@ KERNELS = {
     # warm starts from the failed attempt's solution and differs in the last bit (6.7e-16 on the mass correction deck)
     "ncls": ("ncls_edge_partition_mpi.py", {}, (4, 6)),
     "ncls_vof_mcorr": ("mcorr_partition_mpi.py", {"PAR": "False"}, (3, 5)),
+    # Richards (the 1D sand column, Galerkin: Newton with the weak flux and the lagged van Genuchten state) and m_comp_co2 (the
+    # hydrostatic column, two-phase compositional flow; direct LU, its deck needs it): step_retry_mpi.py runs the deck under parun
+    "richards": ("step_retry_mpi.py", {"DIR": "richards", "SO": "re_vgm_sand_10m_1d_p.py re_vgm_sand_10m_1d_c0p1_n.py",
+                                       "OPTS": "num='galerkin'"}, (2, 3)),
+    "m_comp_co2": ("step_retry_mpi.py", {"DIR": "m_comp_co2", "SO": "m_comp_co2_p.py m_comp_co2_n.py", "OPTS": "case='hydrostatic'",
+                                         "PETSC_OPTIONS": "-ksp_type preonly -pc_type lu -pc_factor_mat_solver_type superlu"},
+                   (3, 5)),
 }
 
 _clean = {}
