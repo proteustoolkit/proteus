@@ -81,22 +81,23 @@ def test_tank3D_sponge_combinations_are_closed_cells_that_fill_the_extended_box(
     assert (bt['sponge'] in t.facetFlags) == bool(nsp)
 
 
-def _tiling_params():
-    out = []
-    for combo in itertools.product([0, 1], repeat=4):
-        xp, xn, yp, yn = combo
-        marks = []
-        if (xp or xn) and (yp or yn):
-            marks = [pytest.mark.xfail(strict=True, reason=(
-                'Tank3D lists the x sponge cell with the y extent of the whole extended tank (its facet list reaches '
-                'the y sponge facet), so it overlaps the y sponge cell in the corner (x_sponge * y_sponge * height); '
-                'the volumes list is used by gmsh (found by C49 R4; C0)'))]
-        out.append(pytest.param(combo, marks=marks))
-    return out
+def _cell_volume(t, vol):
+    """Volume of a convex cell: the tetrahedra from its centre to the triangles of each facet fan."""
+    facets = [t.facets[f][0] for f in vol[0]]
+    c = t.vertices[sorted({i for f in facets for i in f})].mean(axis=0)
+    v = 0.
+    for f in facets:
+        P = t.vertices[f]
+        fc = P.mean(axis=0)
+        for k in range(len(f)):
+            v += abs(np.linalg.det(np.array([fc - c, P[k] - c, P[(k + 1) % len(f)] - c]))) / 6.
+    return v
 
 
-@pytest.mark.parametrize('combo', _tiling_params())
+@pytest.mark.parametrize('combo', list(itertools.product([0, 1], repeat=4)))
 def test_tank3D_sponge_cells_tile_the_extended_box_without_overlap(combo):
+    # the x and y sponges meet in a corner that is split along the diagonal between the two cells, so the cells are
+    # not boxes: the volume of each is taken from its facets (the bounding boxes of the cells do overlap there)
     xp, xn, yp, yn = combo
     L, W, H = 4., 3., 2.
     sp = dict(x_p=1. if xp else None, x_n=1.5 if xn else None, y_p=2. if yp else None, y_n=0.5 if yn else None)
@@ -105,11 +106,9 @@ def test_tank3D_sponge_cells_tile_the_extended_box_without_overlap(combo):
     t.setSponge(**sp)
     lo = np.array([-(sp['x_n'] or 0.), -(sp['y_n'] or 0.), 0.])
     hi = np.array([L + (sp['x_p'] or 0.), W + (sp['y_p'] or 0.), H])
-    total = 0.
-    for vol in t.volumes:
-        idx = sorted({i for f in vol[0] for i in t.facets[f][0]})
-        total += np.prod(np.ptp(t.vertices[idx], axis=0))
-    npt.assert_allclose(total, np.prod(hi - lo))
+    npt.assert_allclose(sum(_cell_volume(t, vol) for vol in t.volumes), np.prod(hi - lo))
+    # the tank's own cell is untouched by the sponges
+    npt.assert_allclose(_cell_volume(t, t.volumes[0]), L * W * H)
 
 
 def test_tank3D_assemble_and_translate_with_sponges():
