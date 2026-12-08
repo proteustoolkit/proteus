@@ -15,6 +15,8 @@ still approximate in the way they were (a bound from above, so that a change tha
 * the ``fullNewtonFlag=False`` decks (VOF3P, NCLS3P in the TwoStageNewton rising bubble) are exact here because the oracle assembles the
   full Jacobian: the solver's reduced one is not what is checked.
 """
+import os
+
 import pytest
 
 from jacobian_oracle_decks import DECKS
@@ -82,3 +84,23 @@ def test_rans3pf_open_faces_on_a_porous_deck(kinds, scratch):
     assert r["maxErr"] < 1.0e-6, r
     assert r["maxErrAll"] < 1.0e-8, r
     assert_models(recs)
+
+
+@pytest.mark.parametrize("deck", ["adr_sgs", "elastoplastic", "elastoplastic-mcdp"])
+def test_adr_and_elastoplastic_have_the_jacobian_of_their_residual(deck, scratch):
+    """C0 round 24: the kernels that had no deck. ADR (variable diffusion, subgrid error: 3.3e-11), ElastoPlastic (von Mises past yield with
+    load stepping 4.7e-6 of its block, 3.2e-11 of the whole matrix; Mohr-Coulomb / Drucker-Prager with dilation 5.9e-8). Tresca is not pinned:
+    its yield function is not smooth at the confined-compression state (the deck's), see the handoff."""
+    recs = check(deck, scratch)
+    assert recs and "maxErr" in recs[0], recs
+    assert recs[0]["maxErrAll"] < 1.0e-8, recs[0]
+    assert_models(recs)
+
+
+def test_use_exact_set_after_the_model_was_built_is_refused(scratch):
+    """C0 round 24: RANS2P's cut-cell sparsity pattern is built with the model, so ``useExact`` set afterwards would give a Jacobian 8.5e-2
+    off (whole matrix; 3e+2 of its worst block) with nothing said: the model refuses at the first residual."""
+    exact = check("cylinder_cutcell", scratch)
+    assert exact[0]["maxErrAll"] < 1.0e-10, exact[0]
+    late = run_deck("cylinder_cutcell_late", os.path.join(scratch, "late"))
+    assert "error" in late[0] and "useExact is True and was False when the model was built" in late[0]["error"], late
