@@ -276,9 +276,6 @@ def test_cylinder_geometry_and_tags():
     assert abs(area - 0.5 * n * radius ** 2 * np.sin(2 * np.pi / n)) < 1e-14
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason='Cylinder(..., barycenter=None) stores np.array(None) (an object array) instead of '
-                          'defaulting to coords, so the shape cannot be moved (found by C49 R4; kernel territory: C0)')
 def test_cylinder_default_barycenter_is_its_coords():
     d = PiecewiseLinearComplexDomain()
     cyl = Cylinder(d, 0.5, 1., 8, coords=(1., 2., 3.))

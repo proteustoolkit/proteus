@@ -840,7 +840,10 @@ class Cylinder(Shape):
         self.radius = radius
         self.height = height
         self.coords = np.array(coords)
-        self.barycenter = np.array(barycenter)
+        if barycenter is None:
+            self.barycenter = np.array(coords, dtype=float)
+        else:
+            self.barycenter = np.array(barycenter)
         self.nPoints = nPoints
         self.constructShape()
 
