@@ -134,10 +134,25 @@ def install_its_log(ns):
     for model in ns.modelList:
         controller = model.stepController
         original = controller.updateTimeHistory
-        def updateTimeHistory(*args, _orig=original, _model=model, _c=controller, **kwargs):
+        # the Krylov iterations and the linear solves of the step so far (columns 6 and 7: the linear solver's
+        # ``its`` after each solve, summed over the step; a direct solver counts what it reports)
+        linear = {"its": 0, "solves": 0}
+        for level_solver in model.solver.solverList:
+            ls = getattr(level_solver, "linearSolver", None)
+            if ls is None:
+                continue
+            def solve(*args, _orig=ls.solve, _ls=ls, _lin=linear, **kwargs):
+                result = _orig(*args, **kwargs)
+                _lin["its"] += int(getattr(_ls, "its", 0) or 0)
+                _lin["solves"] += 1
+                return result
+            ls.solve = solve
+        def updateTimeHistory(*args, _orig=original, _model=model, _c=controller, _lin=linear, **kwargs):
             with open(os.environ["ITSLOG"], "a") as f:
-                f.write("%s %.17g %.17g %d %d\n" % (_model.name, _c.t_model, _c.dt_model,
-                                                    _model.solver.solverList[-1].its, rank))
+                f.write("%s %.17g %.17g %d %d %d %d\n" % (_model.name, _c.t_model, _c.dt_model,
+                                                          _model.solver.solverList[-1].its, rank,
+                                                          _lin["its"], _lin["solves"]))
+            _lin["its"] = _lin["solves"] = 0
             return _orig(*args, **kwargs)
         controller.updateTimeHistory = updateTimeHistory
 
