@@ -220,6 +220,24 @@ def test_setInertiaTensor_in_3D_needs_a_3x3_array():
     npt.assert_allclose(body.getInertia(vec=(1., 1., 0.)), 2. * (1. + 2.) / 2.)
 
 
+def test_getInertia_about_a_pivot_adds_the_parallel_axis_term():
+    # about the barycenter (the default) and about a pivot at distance d: I = m (It + d^2) in 2D (It per unit mass)
+    body = _body_2d(mass=5., dim=(0.4, 0.2), coords=(1., 2.))
+    It = (0.4 ** 2 + 0.2 ** 2) / 12.
+    npt.assert_allclose(body.getInertia(), 5. * It)
+    npt.assert_allclose(body.getInertia(pivot=body.barycenter), 5. * It)
+    npt.assert_allclose(body.getInertia(pivot=body.Shape.barycenter + [0.2, 0.1, 0.]), 5. * (It + 0.05))
+    # 3D: the axis through the pivot, parallel to vec: m times the squared distance from the barycenter to the axis
+    d = PiecewiseLinearComplexDomain()
+    body = bd.RigidBody(Cuboid(d, dim=(1., 1., 1.), coords=(0., 0., 0.)))
+    body.setMass(2.)
+    body.setInertiaTensor(np.diag([1., 2., 3.]))
+    off = np.array([1., 0., 0.])
+    npt.assert_allclose(body.getInertia(vec=(0., 0., 1.), pivot=off), 2. * 3. + 2. * 1.)
+    npt.assert_allclose(body.getInertia(vec=(1., 0., 0.), pivot=off), 2. * 1.)          # the axis passes through it
+    npt.assert_allclose(body.getInertia(vec=(1., 1., 0.), pivot=off), 2. * 1.5 + 2. * 0.5)
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # springs and dampers with the Runge-Kutta scheme
 # ---------------------------------------------------------------------------------------------------------------------

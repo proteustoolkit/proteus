@@ -10,9 +10,9 @@ from collections import OrderedDict
 class RigidBody(AuxiliaryVariables.AV_base, object):
     """
     Auxiliary variable used to calculate attributes of an associated shape
-    class instance acting as a rigid body. To set a shape as a rigid body, use
-    shape.setRigidBody(). The class instance is created automatically when
-    shape.setRigidBody() has been called and after calling assembleDomain().
+    class instance acting as a rigid body. To set a shape as a rigid body,
+    create RigidBody(shape): it attaches itself to the shape (there is no
+    shape.setRigidBody()) and is taken up by assembleDomain().
 
     Parameters
     ----------
@@ -586,14 +586,18 @@ class RigidBody(AuxiliaryVariables.AV_base, object):
         if pivot is None:
             pivot = self.barycenter
         # Pivot coords relative to shape centre of mass
-        pivot = pivot - np.array(self.barycenter)
+        distance = np.array(pivot, dtype=float) - np.array(self.barycenter)
         # making unity vector/axis of rotation
         vec = vx, vy, vz = np.array(vec)
         length_vec = np.sqrt(vx**2 + vy**2 + vz**2)
         vec = vec/length_vec
+        # parallel axis theorem: m times the squared distance between the
+        # barycenter and the axis (through the pivot, along vec)
         if self.nd == 2:
             I = self.It * self.mass
+            I += self.mass * (distance[0]**2 + distance[1]**2)
         elif self.nd == 3:
+            I_parallel = self.mass * (np.dot(distance, distance) - np.dot(distance, vec)**2)
             # vector relative to original position of shape:
             vec = np.dot(vec, np.linalg.inv(self.Shape.coords_system))
             cx, cy, cz = vec
@@ -603,7 +607,7 @@ class RigidBody(AuxiliaryVariables.AV_base, object):
                            [cx * cy, cy**2, cy * cz],
                            [cx * cz, cy * cz, cz**2]])
             # total moment of inertia
-            I = np.einsum('ij,ij->', self.mass * self.It, vt)
+            I = np.einsum('ij,ij->', self.mass * self.It, vt) + I_parallel
         return I
 
     def setRecordValues(self, filename=None, all_values=False, pos=False,
