@@ -1,0 +1,105 @@
+{
+ "kernel": "RdlsProteusExact",
+ "dim": 3,
+ "subproblem": "rdls",
+ "adr": {
+  "dim": 3,
+  "components": [
+   "φ"
+  ],
+  "equations": [
+   {
+    "component": "φ",
+    "reaction": {
+     "r": "1 - 2*H_φs",
+     "dr": {},
+     "depends_on": {}
+    },
+    "hamiltonian": {
+     "H": "2*numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2)*H_φs - numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2)",
+     "dH": {
+      "φ": [
+       "2*grad_φ_0*H_φs/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2) - grad_φ_0/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2)",
+       "2*grad_φ_1*H_φs/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2) - grad_φ_1/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2)",
+       "2*grad_φ_2*H_φs/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2) - grad_φ_2/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2 + grad_φ_2**2)"
+      ]
+     },
+     "depends_on": {
+      "φ": "nonlinear"
+     }
+    },
+    "diffusion": {
+     "φ": {
+      "rowptr": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "colind": [
+       0,
+       1,
+       2
+      ],
+      "a": [
+       "0.01*h_e*numpy.select([numpy.less(1.5*h, numpy.absolute(φs)),True], [1,0], default=numpy.nan)",
+       "0.01*h_e*numpy.select([numpy.less(1.5*h, numpy.absolute(φs)),True], [1,0], default=numpy.nan)",
+       "0.01*h_e*numpy.select([numpy.less(1.5*h, numpy.absolute(φs)),True], [1,0], default=numpy.nan)"
+      ],
+      "da": {},
+      "depends_on": {}
+     }
+    }
+   }
+  ]
+ },
+ "reads": {
+  "φs": {
+   "at": "current_step",
+   "via": "ncls",
+   "of": "φ",
+   "components": [
+    "φs"
+   ]
+  },
+  "H_φs": {
+   "at": "current_step",
+   "via": "driver",
+   "of": "φs",
+   "components": [
+    "H_φs"
+   ]
+  }
+ },
+ "stabilization": {
+  "method": "SUPG",
+  "tau": "metric",
+  "lagged": false,
+  "shock_capturing": {
+   "factor": 0.9,
+   "lagged": false
+  }
+ },
+ "regularized": {
+  "sign": {
+   "by": "exact_cut_cells",
+   "width": "0.75*h"
+  }
+ },
+ "unknowns": {
+  "φ": [
+   "φ"
+  ]
+ },
+ "finite_element": {
+  "fields": {
+   "family": "CG",
+   "order": 1
+  }
+ },
+ "mesh_symbols": [
+  "h",
+  "h_e"
+ ],
+ "boundary_conditions": []
+}

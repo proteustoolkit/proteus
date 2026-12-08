@@ -55,7 +55,11 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # the scalar SUPG lag (`stabilization: {lagged: true}`; scalar_supg_lag below)
               'vof_sglag_2d', 'ncls_sglag_2d', 'vof_unlagged_sglag_2d', 'ncls_unlagged_sglag_2d', 'rdls_proteus_sglag_2d',
               # item 2: RDLS useExact (the sign a per-point input) and MCorr with the porosity a per-point input
-              'rdls_proteus_exact_2d', 'rdls_proteus_exact_sglag_2d', 'mcorr_theta_2d']
+              'rdls_proteus_exact_2d', 'rdls_proteus_exact_sglag_2d', 'mcorr_theta_2d',
+              # row E: VOF with the porosity a per-point input (the lags as stated)
+              'vof_theta_2d', 'vof_theta_unlagged_2d', 'vof_theta_sglag_2d', 'vof_theta_unlagged_sglag_2d',
+              # row E: RDLS as proteus runs it, in 3D (background diffusion, tau lag, useExact)
+              'rdls_proteus_3d', 'rdls_proteus_sglag_3d', 'rdls_proteus_exact_3d', 'rdls_proteus_exact_sglag_3d']
 
 
 def say(*a):
@@ -364,7 +368,7 @@ def scalar_supg_lag():
 
 def level_lifts():
     """The two lifted refusals of the level-set kernels, 2D random states on a mesh the level set x = 2.3 cuts.
-    RDLS useExact: the sign S = H - ImH is a per-point input of `rdls_proteus_exact` (module rdls_sign = RDLS.h's moment fit):
+    RDLS useExact: the sign S = H - ImH (the functor reads H = (S + 1) / 2) is a per-point input of `rdls_proteus_exact` (module rdls_sign = RDLS.h's moment fit):
     1. useExact = 0: the input is the regularized sign, so the functor is `rdls_proteus` (R, J, numDiff, cfl);
     2. useExact = 1: the sign is the sharp one (the exact Heaviside: S = +-1 on the elements the level set does not cut, a polynomial
        fit on the cut ones), which differs from the regularized sign, and the functor follows it.
@@ -385,7 +389,7 @@ def level_lifts():
     S1, ic1 = gen.rdls_sign(2, xn, phi_e, xref, eps, phi_q, 1)
     hh = h[:, None] * np.ones((1, nQ))
     f3 = np.ascontiguousarray(np.stack([phi_q, hh, hh], axis=-1))
-    f4 = lambda S: np.ascontiguousarray(np.stack([phi_q, S, hh, hh], axis=-1))
+    f4 = lambda S: np.ascontiguousarray(np.stack([phi_q, (S + 1.0) / 2.0, hh, hh], axis=-1))      # the functor reads H = (S + 1) / 2 (ymf's exact_cut_cells)
     z = np.zeros((nE, nQ))
     base = (2, xn, d['u'], qp, d['qw'])
     tail = (z, z, h, 0.0, False)
@@ -429,6 +433,52 @@ def level_lifts():
     eJ = np.abs(np.asarray(Jt) - fd).max() / np.abs(fd).max()
     say('  %-70s %.2e' % ('mcorr_theta: Jacobian vs central differences (theta varying)', eJ))
     check('mcorr_theta: the Jacobian is exact', eJ < 1e-7)
+
+
+def vof_porosity():
+    """VOF with the porosity a per-point input (`vof_theta*`, ymf's `via: driver`), 2D random states, theta varying over the points
+    (the flow model's q_porosity, not a formula of x):
+    1. against the hand-written vof functor with the same (v, theta): R, J, numDiff, cfl (the generated = the hand-written);
+    2. theta = 1 is the plain generated `vof` bitwise, the not-lagged-viscosity variant the plain `vof_unlagged` bitwise;
+    3. the subgrid lag: aLast = a (theta v) is the unlagged `vof_theta` bitwise; another aLast changes the residual; aOut = theta v;
+    4. the lagged Jacobian against central differences of the residual (theta varying), and the exterior faces' flux = the hand-written
+       face kernel's with the porosity at the face points (proteus: df_ext includes porosity)."""
+    rng = np.random.default_rng(47)
+    d = random_case(rng, 2)
+    nE, nQ = d['v'].shape[:2]
+    th = rng.uniform(0.4, 1.0, (nE, nQ))
+    one = np.ones((nE, nQ))
+    fv = lambda t: np.ascontiguousarray(np.concatenate([d['v'], t[..., None]], axis=-1))
+    args = lambda f: (d['nd'], d['xn'], d['u'], d['qp'], d['qw'], f, d['beta'], d['nl'], d['h'], ALPHA, False)
+    gen_out = gen.generated_supg('vof_theta', *args(fv(th)))[:4]
+    compare('vof_theta vs the hand-written vof (theta varying): R, J, numDiff, cfl', gen_out, run_hand('vof', d, th), 1e-13)
+    plain = gen.generated_supg('vof', *args(np.ascontiguousarray(d['v'])))[:4]
+    compare('vof_theta with theta = 1 is vof: R, J, numDiff, cfl', gen.generated_supg('vof_theta', *args(fv(one)))[:4], plain, 0.0)
+    compare('vof_theta_unlagged with theta = 1 is vof_unlagged', gen.generated_supg('vof_theta_unlagged', *args(fv(one)))[:4],
+            gen.generated_supg('vof_unlagged', *args(np.ascontiguousarray(d['v'])))[:4], 0.0)
+    unl = gen.generated_supg('vof_theta', *args(fv(th)))
+    a = d['v'] * th[..., None]
+    lag = gen.generated_supg_lag('vof_theta_sglag', *args(fv(th)), np.ascontiguousarray(a))
+    compare('vof_theta_sglag with aLast = a is vof_theta: R, J, numDiff, cfl', lag[:4], unl[:4], 0.0)
+    check('vof_theta_sglag: aOut is theta v', np.array_equal(np.asarray(lag[5]), a))
+    other = gen.generated_supg_lag('vof_theta_sglag', *args(fv(th)), np.ascontiguousarray(a * rng.uniform(0.5, 1.5, a.shape)))
+    dR = np.abs(other[0] - unl[0]).max() / np.abs(unl[0]).max()
+    say('  %-70s %.2e' % ('vof_theta_sglag: another aLast vs the unlagged residual (must differ)', dR))
+    check('vof_theta_sglag: tau reads aLast', dR > 1e-6)
+    prev = np.ascontiguousarray(a * rng.uniform(0.5, 1.5, a.shape))
+    fd = np.zeros_like(np.asarray(other[1]))
+    f = fv(th)
+    for j in range(fd.shape[2]):
+        up, um = d['u'].copy(), d['u'].copy()
+        up[:, j] += 1e-6
+        um[:, j] -= 1e-6
+        Rp = gen.generated_supg_lag('vof_theta_sglag', d['nd'], d['xn'], up, *args(f)[3:], prev)[0]
+        Rm = gen.generated_supg_lag('vof_theta_sglag', d['nd'], d['xn'], um, *args(f)[3:], prev)[0]
+        fd[:, :, j] = (np.asarray(Rp) - np.asarray(Rm)) / 2e-6
+    Jl = gen.generated_supg_lag('vof_theta_sglag', *args(f), prev)[1]
+    eJ = np.abs(np.asarray(Jl) - fd).max() / np.abs(fd).max()
+    say('  %-70s %.2e' % ('vof_theta_sglag: Jacobian vs central differences (theta varying)', eJ))
+    check('vof_theta_sglag: the Jacobian is exact', eJ < 1e-8)
 
 
 def finite_difference(name, d, fields, alpha, exact, eps=1e-6):
@@ -508,6 +558,50 @@ def rdls_proteus_gen(d):
     return gen.generated_supg('rdls_proteus', d['nd'], d['xn'], d['u'], d['qp'], d['qw'], f3, z, z, d['h'], 0.0, False)[:4]
 
 
+def rdls_variants_3d(d):
+    """Row E, the generated rdls_proteus in 3D: tau's lag (aLast = dH is the unlagged functor bitwise, another aLast changes it) and
+    useExact (the functor reads H = (S + 1) / 2; with the regularized sign of rdls_sign it is rdls_proteus)."""
+    nE, nQ = d['hq'].shape
+    f3 = np.ascontiguousarray(np.stack([d['phi'], d['hq'], np.broadcast_to(d['h'][:, None], (nE, nQ))], axis=-1))
+    z = np.zeros((nE, nQ))
+    args = (3, d['xn'], d['u'], d['qp'], d['qw'], f3, z, z, d['h'], 0.0, False)
+    unl = gen.generated_supg_lag('rdls_proteus', *args, np.zeros((nE, nQ, 3)))
+    lag = gen.generated_supg_lag('rdls_proteus_sglag', *args, np.asarray(unl[5]))
+    compare('rdls_proteus 3D: aLast = dH is the unlagged functor: R, J, numDiff, cfl', unl[:4], lag[:4], 0.0)
+    other = gen.generated_supg_lag('rdls_proteus_sglag', *args, np.asarray(unl[5]) * rng_lag.uniform(0.5, 1.5, np.asarray(unl[5]).shape))
+    dR = np.abs(other[0] - unl[0]).max() / np.abs(unl[0]).max()
+    say('  %-70s %.2e' % ('rdls_proteus 3D: lagged with another aLast vs unlagged (must differ)', dR))
+    check('rdls_proteus 3D: tau reads aLast', dR > 1e-6)
+    xn, qp = d['xn'], d['qp']
+    w = np.concatenate([1.0 - qp.sum(axis=1, keepdims=True), qp], axis=1)
+    # a plane through no node of the Cartesian tetrahedra: nodes exactly on the interface are the degenerate case the fit's permutation asserts on
+    phi_e = np.ascontiguousarray(xn[:, :, 0] + 0.17 * xn[:, :, 1] - 2.347)
+    phi_q = np.ascontiguousarray(phi_e @ w.T)
+    eps = np.ascontiguousarray(0.75 * d['hq'])
+    xref = np.ascontiguousarray(np.concatenate([qp], axis=1))
+    S0, ic0 = gen.rdls_sign(3, xn, phi_e, xref, eps, phi_q, 0)
+    S1, ic1 = gen.rdls_sign(3, xn, phi_e, xref, eps, phi_q, 1)
+    he = np.broadcast_to(d['h'][:, None], (nE, nQ))
+    f4 = lambda S, phi: np.ascontiguousarray(np.stack([phi, (S + 1.0) / 2.0, d['hq'], he], axis=-1))
+    f3q = np.ascontiguousarray(np.stack([phi_q, d['hq'], he], axis=-1))
+    ref = gen.generated_supg('rdls_proteus', 3, xn, d['u'], qp, d['qw'], f3q, z, z, d['h'], 0.0, False)
+    reg = gen.generated_supg('rdls_proteus_exact', 3, xn, d['u'], qp, d['qw'], f4(np.asarray(S0), phi_q), z, z, d['h'], 0.0, False)
+    compare('rdls_proteus_exact 3D with the regularized sign (useExact 0) is rdls_proteus: R, J, numDiff, cfl', ref[:4], reg[:4], 1e-12)
+    cut = np.asarray(ic1) == 0
+    say('  %d of %d tetrahedra are cut' % (cut.sum(), nE))
+    check('3D: the level set cuts some tetrahedra and not all', 0 < cut.sum() < nE)
+    S1 = np.asarray(S1)
+    check('3D useExact: S = +-1 on the uncut tetrahedra', np.array_equal(S1[~cut], np.broadcast_to(np.asarray(ic1)[~cut, None], (int((~cut).sum()), nQ)).astype(float)))
+    ex = gen.generated_supg('rdls_proteus_exact', 3, xn, d['u'], qp, d['qw'], f4(S1, phi_q), z, z, d['h'], 0.0, False)
+    check('3D: the exact functor follows the sign (residual differs on cut tetrahedra)', np.abs(ex[0] - ref[0]).max(axis=1)[cut].max() > 1e-6)
+    exl = gen.generated_supg_lag('rdls_proteus_exact_sglag', 3, xn, d['u'], qp, d['qw'], f4(S1, phi_q), z, z, d['h'], 0.0, False,
+                                 np.asarray(gen.generated_supg_lag('rdls_proteus_exact', 3, xn, d['u'], qp, d['qw'], f4(S1, phi_q), z, z, d['h'], 0.0, False, np.zeros((nE, nQ, 3)))[5]))
+    compare('rdls_proteus_exact_sglag 3D with aLast = dH is rdls_proteus_exact', exl[:4], ex[:4], 0.0)
+
+
+rng_lag = np.random.default_rng(5)
+
+
 def mcorr_hand(d, por):
     nE, nQ = d['hq'].shape
     he = np.broadcast_to(d['h'][:, None], (nE, nQ))
@@ -538,9 +632,9 @@ def slice3(f_rdls, f_mcorr, rng):
     for nd in (2, 3):
         d = rdls_case(per_point_h(random_case(rng, nd), rng), rng)
         compare('RDLS, random state, %dD, %d elements' % (nd, d['xn'].shape[0]), rdls_gen(d), rdls_hand(d, 0.0), 1e-9)
-        if nd == 2:
-            compare('RDLS with the stated background diffusion (rdls_proteus) vs hand-written with it, random state, 2D', rdls_proteus_gen(d),
-                    rdls_hand(d, 0.01), 1e-9)
+        compare('RDLS with the stated background diffusion (rdls_proteus) vs hand-written with it, random state, %dD' % nd, rdls_proteus_gen(d),
+                rdls_hand(d, 0.01), 1e-9)
+        rdls_variants_3d(d) if nd == 3 else None
     say('  MCorr (spec: reaction theta (H_eps(phi + u) - chi) with eps = 1.5 h, diffusion 10 h, no stabilization: Galerkin)')
     if f_mcorr is not None:
         l2g, psi = f_mcorr['mesh_l2g'], f_mcorr['u_trial_ref']
@@ -753,6 +847,8 @@ def main(argv):
     scalar_supg_lag()
     say('3b4. RDLS useExact and MCorr porosity: the sign and the porosity as per-point inputs')
     level_lifts()
+    say('3b5. VOF with the porosity a per-point input (vof_theta)')
+    vof_porosity()
     say('3c. slots: h per point, dr, diffusion, d(dH)/d(grad u)')
     slots()
     say('3d. RDLS and MCorr from their sub-problems')
