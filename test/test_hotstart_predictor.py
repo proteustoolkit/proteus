@@ -136,7 +136,7 @@ def _fake_controller(name, solverFailures):
     c.solverFailures = solverFailures
     c.uListSave = [np.array([2.0, 4.0])]
     c.unm1ListSave = [np.array([1.0, 3.0])]
-    c.t_model, c.t_model_last, c.dt_nm1 = 1.5, 1.0, 1.0
+    c.t_model, c.t_model_last, c.dt_nm1, c.dt_model = 1.5, 1.0, 1.0, 0.5
     # Gustafsson also asks the time integration for its own predictor first
     level.timeIntegration = type("TI", (), {"setInitialGuess": lambda self: None})()
     return c, level
@@ -156,15 +156,33 @@ def test_the_predictor_acts_in_both_controllers(name):
 
 
 @pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
-def test_a_step_retried_after_a_newton_failure_starts_from_u_n(name):
-    """The predictor serves the first attempt of a step only. The levee deck of test_vdft_reproduce_smoke.py cycles
-    between two residual norms on the extrapolated guess, at every step size down to 4e-5, and converges in 3-4
-    iterations from y^n."""
-    c, level = _fake_controller(name, 1)
+def test_a_step_retried_with_another_step_size_starts_from_u_n(name):
+    """The predictor serves the first attempt of a step and a retry that repeats it; a retry that cuts the step starts
+    from y^n. The levee deck of test_vdft_reproduce_smoke.py cycles between two residual norms on the extrapolated guess,
+    at every step size down to 4e-5, and converges in 3-4 iterations from y^n."""
+    c, level = _fake_controller(name, 0)
     u, r = np.array([-9.0, -9.0]), np.zeros(2)
     c.setInitialGuess([u], [r])
-    assert [k for k, _ in level.calls] == ["setUnknowns", "getResidual"]
+    assert np.allclose(u, [2.5, 4.5])
+    # the solve failed: the controller cuts the step, t_model follows
+    c.solverFailures = 1
+    c.dt_model, c.t_model = 0.25, 1.25
+    c.setInitialGuess([u], [r])
     assert np.allclose(u, [2.0, 4.0])
+    assert [k for k, _ in level.calls[2:]] == ["setUnknowns", "getResidual"]
+
+
+@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
+def test_a_step_retried_at_the_same_step_size_repeats_its_guess(name):
+    """The retried step is the step without the failure (test_kernel_retry_state.py: m_comp_co2, bitwise)."""
+    c, level = _fake_controller(name, 0)
+    u, r = np.array([-9.0, -9.0]), np.zeros(2)
+    c.setInitialGuess([u], [r])
+    first = u.copy()
+    c.solverFailures = 1
+    u[:] = -9.0
+    c.setInitialGuess([u], [r])
+    assert np.array_equal(u, first)
 
 
 def test_a_hot_start_continues_the_predictor_serially_bitwise(tmp_path):

@@ -898,6 +898,14 @@ class _InitialGuessPredictorState(object):
     the iterate. Nothing is carried when the predictor is off.
     """
 
+    def _predictOnThisAttempt(self):
+        """The predictor serves the first attempt of a step and a retry that repeats it (same t, same dt); a retry
+        with another step size starts from y^n (see setInitialGuess)."""
+        attempt = (self.t_model, self.dt_model)
+        repeated = (getattr(self, "_attempted", None) == attempt)
+        self._attempted = attempt
+        return self.solverFailures == 0 or repeated
+
     def state(self):
         if not self.useInitialGuessPredictor:
             return None
@@ -971,12 +979,13 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
     def setInitialGuess(self,uList,rList):
         if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
             assert len(self.unm1ListSave) == len(uList) and len(uList) == len(self.uListSave)
-            # A step whose Newton solve failed is retried from y^n, not from the extrapolation: the predictor can
-            # land Newton in a cycle that a smaller step does not leave (the levee deck of
-            # test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
-            # extrapolated guess and converges in 3-4 iterations from y^n), so the predictor serves only the first
-            # attempt of a step.
-            predict = (self.solverFailures == 0)
+            # A step whose Newton solve failed and is retried with another step size starts from y^n, not from the
+            # extrapolation: the predictor can land Newton in a cycle that a smaller step does not leave (the levee
+            # deck of test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
+            # extrapolated guess and converges in 3-4 iterations from y^n). A retry that repeats the step (the same
+            # t and dt: the injected failures of test_kernel_retry_state.py; a real one would fail again) repeats its
+            # guess, so that the retried step is the step without the failure.
+            predict = self._predictOnThisAttempt()
             for m,r,u,un,unm1 in zip(self.model.levelModelList,rList,uList,self.uListSave,self.unm1ListSave):
                 u[:] = un[:]
                 if predict:
@@ -1188,12 +1197,13 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
         #in timeIntegration, will effect nonlinear solve
         if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
             assert len(self.unm1ListSave) == len(uList) and len(uList) == len(self.uListSave)
-            # A step whose Newton solve failed is retried from y^n, not from the extrapolation: the predictor can
-            # land Newton in a cycle that a smaller step does not leave (the levee deck of
-            # test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
-            # extrapolated guess and converges in 3-4 iterations from y^n), so the predictor serves only the first
-            # attempt of a step.
-            predict = (self.solverFailures == 0)
+            # A step whose Newton solve failed and is retried with another step size starts from y^n, not from the
+            # extrapolation: the predictor can land Newton in a cycle that a smaller step does not leave (the levee
+            # deck of test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
+            # extrapolated guess and converges in 3-4 iterations from y^n). A retry that repeats the step (the same
+            # t and dt: the injected failures of test_kernel_retry_state.py; a real one would fail again) repeats its
+            # guess, so that the retried step is the step without the failure.
+            predict = self._predictOnThisAttempt()
             for m,r,u,un,unm1 in zip(self.model.levelModelList,rList,uList,self.uListSave,self.unm1ListSave):
                 u[:] = un[:]
                 if predict:
