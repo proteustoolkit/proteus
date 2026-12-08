@@ -999,8 +999,43 @@ class StokesASGS_velocity(SGE_base):
     def updateSubgridErrorHistory(self,initializationPhase=False):
         pass
 
+#: The constants of the metric tau (``oldTau=False``): ``Ct`` weighs the time derivative, ``Cd`` the diffusion, ``epsilon``
+#: the pressure tau (the porosity). They are the generator's ASGS template's (``experimental/adrh/vms.h``) and RANS2P's
+#: ``Ct_sge``, ``Cd_sge``.
+METRIC_TAU = {"Ct": 4.0, "Cd": 36.0, "epsilon": 1.0}
+
+
+def metric_asgs_taus(v, rho, dmt, inverse_j, nu, Ct=None, Cd=None, epsilon=None):
+    """``(tau_v, tau_p, sqrt(a*ᵀ G a*))`` of the metric tau, vectorized over every quadrature point.
+
+    With ``a* = rho v`` (``rho`` the momentum equations' mass coefficient ``dm``), ``G = J⁻ᵀ J⁻¹`` and ``nu`` the smallest
+    diagonal entry of the momentum diffusion tensor,
+
+        tau_v = 1/sqrt(Ct dmt² + a*ᵀ G a* + 1e-12 + Cd nu² G:G),    tau_p = 1/(epsilon tr(G) tau_v).
+
+    ``v`` (…, nd) the velocity, ``rho``, ``dmt``, ``nu`` (…) the mass coefficient, its time derivative and the viscosity,
+    ``inverse_j`` (…, nd, nd) the inverse of the element map's Jacobian. ``Ct``, ``Cd``, ``epsilon`` default to
+    :data:`METRIC_TAU`.
+    """
+    Ct, Cd, epsilon = (METRIC_TAU[k] if x is None else x for k, x in (("Ct", Ct), ("Cd", Cd), ("epsilon", epsilon)))
+    G = numpy.einsum("...ki,...kj->...ij", inverse_j, inverse_j)
+    a_star = rho[..., None] * v
+    vGv = numpy.einsum("...i,...ij,...j->...", a_star, G, a_star)
+    G_dd_G = numpy.einsum("...ij,...ij->...", G, G)
+    tr_G = numpy.einsum("...ii->...", G)
+    tau_v = 1.0 / numpy.sqrt(Ct * dmt * dmt + vGv + 1.0e-12 + Cd * nu * nu * G_dd_G)
+    return tau_v, 1.0 / (epsilon * tr_G * tau_v), numpy.sqrt(vGv)
+
+
 class NavierStokesASGS_velocity_pressure(SGE_base):
-    def __init__(self,coefficients,nd,stabFlag='1',lag=False,delayLagSteps=5,hFactor=1.0,noPressureStabilization=False):
+    def __init__(self,coefficients,nd,stabFlag='1',lag=False,delayLagSteps=5,hFactor=1.0,noPressureStabilization=False,
+                 oldTau=True):
+        """``oldTau`` selects the stabilization parameters: True (the default, what the class always did) the
+        element-size tau of ``calculateSubgridErrorNavierStokes2D_GLS_tau`` (``hFactor`` times the element diameter);
+        False the metric tau of :func:`metric_asgs_taus` (G = J^-T J^-1; the tau of RANS2P's kernel and of the
+        generator's ASGS template), which sees the element's shape and not only its diameter. Everything after tau
+        (the residuals it multiplies, the lagging) is the same."""
+        self.oldTau=oldTau
         self.noPressureStabilization=noPressureStabilization
         SGE_base.__init__(self,coefficients,nd,lag)
         self.stabilizationFlag = _c_char_flag(stabFlag)
@@ -1078,9 +1113,22 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
 #                     if self.cq.has_key(('df',ci,cj)):
 #                         if ci != 0:
 #                             self.cq[('df_sge',ci,cj)][:] = self.cq[('df',ci,cj)]
+    def _metricTau(self,q,v):
+        """tau_v, tau_p and the cfl number of the metric tau (``oldTau=False``), at every quadrature point."""
+        nd=self.nd
+        a=q[('a',1,1)]
+        if self._diagonalDiffusion(a) or a.shape[-1] == nd:
+            diagonal = a
+        elif a.shape[-1] == nd*nd:
+            diagonal = a[...,[I*nd+I for I in range(nd)]]
+        else:
+            rowptr,colind=self.coefficients.sdInfo[(1,1)]
+            diagonal = a[...,[m for I in range(nd) for m in range(rowptr[I],rowptr[I+1]) if colind[m]==I]]
+        self.tau[0][...],self.tau[1][...],q[('cfl',0)][...]=metric_asgs_taus(
+            v,q[('dm',1,1)],q[('dmt',1,1)],q['inverse(J)'],diagonal.min(axis=-1))
     def calculateSubgridError(self,q):
         from . import LinearAlgebraTools
-        oldTau=True
+        oldTau=self.oldTau
         if self.nd == 2:
             if self.lag and self.nSteps < self.delayLagSteps:
                 v = q[('f',0)]
@@ -1110,24 +1158,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
                                                                               self.tau[1],
                                                                               q[('cfl',0)])
             else:
-                if self._diagonalDiffusion(q[('a',1,1)]):
-                    csubgridError.calculateSubgridErrorNavierStokes2D_generic_tau_sd(q['inverse(J)'],
-                                                                                     q[('dmt',1,1)],
-                                                                                     q[('dm',1,1)],
-                                                                                     v,
-                                                                                     q[('a',1,1)],
-                                                                                     self.tau[0],
-                                                                                     self.tau[1],
-                                                                                     q[('cfl',0)])
-                else:
-                    csubgridError.calculateSubgridErrorNavierStokes2D_generic_tau(q['inverse(J)'],
-                                                                                  q[('dmt',1,1)],
-                                                                                  q[('dm',1,1)],
-                                                                                  v,
-                                                                                  q[('a',1,1)],
-                                                                                  self.tau[0],
-                                                                                  self.tau[1],
-                                                                                  q[('cfl',0)])
+                self._metricTau(q,v)
             tau0=self.tau[0]
             tau1=self.tau[1]
             csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tauRes(tau0,
@@ -1187,24 +1218,7 @@ class NavierStokesASGS_velocity_pressure(SGE_base):
                                                                               self.tau[1],
                                                                               q[('cfl',0)])
             else:
-                if self._diagonalDiffusion(q[('a',1,1)]):
-                    csubgridError.calculateSubgridErrorNavierStokes2D_generic_tau_sd(q['inverse(J)'],
-                                                                                     q[('dmt',1,1)],
-                                                                                     q[('dm',1,1)],
-                                                                                     v,
-                                                                                     q[('a',1,1)],
-                                                                                     self.tau[0],
-                                                                                     self.tau[1],
-                                                                                     q[('cfl',0)])
-                else:
-                    csubgridError.calculateSubgridErrorNavierStokes2D_generic_tau(q['inverse(J)'],
-                                                                                  q[('dmt',1,1)],
-                                                                                  q[('dm',1,1)],
-                                                                                  v,
-                                                                                  q[('a',1,1)],
-                                                                                  self.tau[0],
-                                                                                  self.tau[1],
-                                                                                  q[('cfl',0)])
+                self._metricTau(q,v)
             tau0=self.tau[0]
             tau1=self.tau[1]
             csubgridError.calculateSubgridErrorNavierStokes3D_GLS_tauRes(tau0,
