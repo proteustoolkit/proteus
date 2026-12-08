@@ -551,8 +551,9 @@ class RigidBody(AuxiliaryVariables.AV_base, object):
         """
         It = np.array(It)
         if self.nd == 2:
-            assert isinstance(It, float), 'the inertia tensor of a 2D shape ' \
+            assert It.ndim == 0, 'the inertia tensor of a 2D shape ' \
                 'must be a float'
+            It = float(It)
         if self.nd == 3:
             assert It.shape == (3, 3), 'the inertia tensor of a 3D shape ' \
                 'must have a (3, 3) shape'

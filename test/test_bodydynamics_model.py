@@ -197,14 +197,12 @@ def test_a_moment_rotates_the_shape_about_its_barycenter_by_the_euler_recurrence
     assert body.ang_vel[2] < alpha * dt
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="RigidBody.setInertiaTensor converts It with np.array() and then asserts "
-                          "isinstance(It, float), which is never true, so a 2D body's inertia tensor cannot be set "
-                          "(found by C49 R4; kernel territory: C0)")
 def test_setInertiaTensor_of_a_2D_body_takes_a_float():
     body = _body_2d()
     body.setInertiaTensor(0.5)
-    assert body.It == 0.5
+    assert body.It == 0.5 and isinstance(body.It, float)
+    with pytest.raises(AssertionError):
+        body.setInertiaTensor([0.5, 0.5])        # a 2D shape takes a number, not an array
 
 
 def test_setInertiaTensor_in_3D_needs_a_3x3_array():
