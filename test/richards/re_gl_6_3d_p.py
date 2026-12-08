@@ -4,10 +4,10 @@ from proteus.kernels import Richards
 import os
 
 nd=3
-try:
-    from .griffiths_lane_6 import *
-except:
-    from griffiths_lane_6 import *
+# gl_6_3d() (the domain) lives in test/griffiths_lane_6, not next to this deck
+import sys
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'griffiths_lane_6'))
+from griffiths_lane_6 import *
 
 opts= Context.Options([
     ('num','low-order',"numerics: num = fct, low-order, galerkin, low-order-galerkin, vms-galerkin, vms-sc-galerkin"),

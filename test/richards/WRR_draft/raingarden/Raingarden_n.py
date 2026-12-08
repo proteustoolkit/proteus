@@ -41,8 +41,8 @@ tnList = [0.0,min(1.0e-6,DT/2.0)]+[i*DT for i  in range(1,nDTout+1)]
 #DT = None#0.025#1.0e-1/timeScale
 #nDTout = 100#int(T/DT)
 
-#femSpaces = {0:C0_AffineLinearOnSimplexWithNodalBasis}
-femSpaces = {0:C0_AffineQuadraticOnSimplexWithNodalBasis}
+femSpaces = {0:C0_AffineLinearOnSimplexWithNodalBasis}  # the nodal/edge-based Richards scheme (STABILIZATION_TYPE=2) is P1 only
+#femSpaces = {0:C0_AffineQuadraticOnSimplexWithNodalBasis}
 
 elementQuadrature = SimplexGaussQuadrature(nd,4)
 
@@ -94,6 +94,8 @@ fullNewtonFlag = True
 tolFac = 0.0
 
 nl_atol_res = 1.0e-8
+# the default l_atol_res is 1.0: an absolute linear tolerance this large accepts a zero update and Newton stagnates
+l_atol_res = 1.0e-3*nl_atol_res
 
 maxNonlinearIts = 30#1001
 maxLineSearches =0#5
@@ -113,6 +115,7 @@ levelLinearSolver = KSP_petsc4py
 linearSmoother = Jacobi
 linearSmoother = GaussSeidel
 linearSmoother = StarILU
+linearSmoother = None  # KSP_petsc4py takes the preconditioner from the PETSc options, not a proteus smoother
 
 linTolFac = 0.001
 

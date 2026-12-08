@@ -79,6 +79,47 @@ solution_paths:
       solver: {type: nonlinear, nonlinear_solver: newton, linear_solver: superlu, tolerance: 1.0e-12}
 """
 
+#: the scalar SUPG: a boundary layer at the outflow of a steady advection-diffusion problem (mesh Péclet number 31),
+#: its weak form named by the discretization and stating only the method
+ADVECTION_DIFFUSION = """\
+model:
+  name: "Advection-diffusion layer"
+  physical_model: {provenance: human_specified, assumptions: [steady]}
+  strong_form:
+    provenance: human_specified
+    unknowns: [u]
+    equation_formulation: "scalar advection-diffusion"
+    equations:
+      - "∇·(β u − ε ∇u) = 0  in Ω"
+    domain: "Ω = [0, 1] × [0, 1]"
+    boundary_regions:
+      - {name: inflow, where: "x = 0"}
+      - {name: outflow, where: "x = 1"}
+    boundary_conditions:
+      - {region: inflow, variable: u, type: dirichlet, value: 1.0}
+      - {region: outflow, variable: u, type: dirichlet, value: 0.0}
+    coefficients:
+      β: {formula: "(1, 0)"}
+      ε: {value: 0.002}
+  weak_forms:
+    - label: stabilized
+      provenance: human_specified
+      derivation: "SUPG on the Galerkin form"
+      solution_spaces: {trial: "H1", test: "H1_0"}
+      bilinear: "Galerkin + Σ_K τ_K ∫K R (β·∇w)"
+      linear: "l(w)"
+      stabilization_method: "SUPG"
+solution_paths:
+  analytical: []
+  discretizations:
+    - name: p1_supg
+      provenance: human_specified
+      from_weak_form: stabilized
+      finite_element: {fields: {family: CG, order: 1}}
+      mesh: {cells: 16}
+      solver: {type: nonlinear, nonlinear_solver: newton, linear_solver: superlu, tolerance: 1.0e-10}
+"""
+
 #: plane Poiseuille flow (ymf's example), equal-order P1 with SUPG/PSPG, on one coarse mesh; the input's weak form is
 #: written by hand and states its stabilization as terms, which must agree with what Proteus solves
 POISEUILLE = """\
@@ -133,10 +174,10 @@ solution_paths:
 AGREEING_BLOCK = """\
       stabilization:
         method: ASGS
-        tau: element_size
+        tau: metric
         lagged: false
         shock_capturing: none
-        constants: {c_nu: 4.0, c_a: 2.0, hFactor: 1.0}
+        constants: {Ct: 4.0, Cd: 36.0, epsilon: 1.0}
         terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx"}"""
 
 
@@ -168,7 +209,8 @@ def _text(entry):
     (GALERKIN, "proteus_galerkin"),
     (SIPG, "proteus_galerkin"),
     (POISEUILLE % "", "proteus_supg_pspg"),
-], ids=["galerkin", "weak_dirichlet_sipg", "supg_pspg"])
+    (ADVECTION_DIFFUSION, "proteus_supg"),
+], ids=["galerkin", "weak_dirichlet_sipg", "supg_pspg", "supg"])
 def test_the_archived_weak_form_is_the_one_pro_weak_writes_byte_for_byte(tmp_path, spec, label):
     path = _write(tmp_path, spec, "case.ymf")
     run = pro("run", str(path), "--outdir", "out", cwd=tmp_path)
@@ -192,11 +234,24 @@ def test_the_supg_pspg_record_states_its_tau_as_terms_not_prose(tmp_path):
     weak = output["transformations"]["discrete_to_weak"]["weak_form"]
     block = weak["stabilization"]
     assert (block["method"], block["tau"], block["lagged"], block["shock_capturing"]) == (
-        "ASGS", "element_size", False, "none")
-    assert block["constants"] == {"c_nu": 4.0, "c_a": 2.0, "hFactor": 1.0}
+        "ASGS", "metric", False, "none")
+    assert block["constants"] == {"Ct": 4.0, "Cd": 36.0, "epsilon": 1.0}
     assert set(block["tau_formulas"]) == {"tau_v", "tau_p"} and set(block["terms"]) == {"momentum", "pressure"}
     assert "NavierStokesASGS" not in weak["bilinear"] and "τ_v" in weak["bilinear"]
     assert output["transformations"]["discrete_to_weak"]["input_weak_form"] == "stabilized"
+
+
+def test_the_scalar_supg_record_states_its_metric_tau_and_that_it_is_not_lagged(tmp_path):
+    path = _write(tmp_path, ADVECTION_DIFFUSION, "case.ymf")
+    assert pro("run", str(path), "--outdir", "out", cwd=tmp_path).returncode == 0
+    (output,) = _archive_outputs(tmp_path / "out", "case.archive.ymf").values()
+    weak = output["transformations"]["discrete_to_weak"]["weak_form"]
+    block = weak["stabilization"]
+    assert (block["method"], block["tau"], block["lagged"], block["shock_capturing"]) == (
+        "SUPG", "metric", False, "none")
+    assert block["constants"] == {"CI": 1296.0}
+    assert set(block["tau_formulas"]) == {"tau"} and set(block["terms"]) == {"supg"}
+    assert "τ R" in weak["bilinear"]
 
 
 def test_a_galerkin_output_says_it_has_no_stabilization_and_no_shock_capturing(tmp_path):
@@ -227,12 +282,12 @@ def test_an_input_weak_form_that_states_what_is_solved_agrees(tmp_path):
 
 
 @pytest.mark.parametrize("block, message", [
-    (AGREEING_BLOCK.replace("tau: element_size", "tau: metric"),
-     "states stabilization tau 'metric', and Proteus solved 'element_size'"),
+    (AGREEING_BLOCK.replace("tau: metric", "tau: element_size"),
+     "states stabilization tau 'element_size', and Proteus solved 'metric'"),
     (AGREEING_BLOCK.replace("lagged: false", "lagged: true"), "states stabilization lagged True"),
-    (AGREEING_BLOCK.replace("c_nu: 4.0", "c_nu: 8.0"), "states stabilization constants"),
-    (AGREEING_BLOCK.replace("method: ASGS", "method: none").replace("        tau: element_size\n", "")
-     .replace("        lagged: false\n", "").replace("        constants: {c_nu: 4.0, c_a: 2.0, hFactor: 1.0}\n", "")
+    (AGREEING_BLOCK.replace("Ct: 4.0", "Ct: 8.0"), "states stabilization constants"),
+    (AGREEING_BLOCK.replace("method: ASGS", "method: none").replace("        tau: metric\n", "")
+     .replace("        lagged: false\n", "").replace("        constants: {Ct: 4.0, Cd: 36.0, epsilon: 1.0}\n", "")
      .replace('        terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx"}', ""),
      "states stabilization method none, and Proteus solved ASGS"),
 ], ids=["tau", "lagged", "constants", "method"])

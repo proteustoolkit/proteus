@@ -17,6 +17,8 @@ from proteus import TimeIntegration
 from proteus.NonlinearSolvers import ExplicitLumpedMassMatrixForRichards
 import proteus.Transport
 import proteus.TransportCoefficients
+#: False restores the behaviour before C0 round 22 (a control for the tests): the seepage flips stay in the kernel's cached copy
+HAND_BACK_SEEPAGE_FLIPS = True
 #from proteus.NonlinearSolvers import Newton
 
 #: Coefficients(diagnostics=...): the run-time diagnostics a Richards model can log, each off by default since
@@ -954,6 +956,12 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
    
         
 class LevelModel(proteus.Transport.OneLevelTransport):
+    def _handBackSeepageFlips(self):
+        """The kernel flips isDOFBoundary in place on seepage faces; with a declared strong face it flipped the cached union, not the flux
+        class's array (BoundaryKinds.handBackKernelFlips)."""
+        if self.coefficients.getSeepageFace is not None and HAND_BACK_SEEPAGE_FLIPS:
+            BoundaryKinds.handBackKernelFlips(self, 0, np.asarray(self.coefficients.isSeepageFace) != 0)
+
     # per-face boundary kinds (BoundaryKinds); the kernel has no force-strong flag, it reads isDOFBoundary_u per face point
     implementsBoundaryKinds = True
     nCalls=0
@@ -2463,6 +2471,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             argsDict["globalResidual"] = r
             argsDict["LSCHEME_L"] = 0.0
         self.calculateResidual(argsDict)
+        self._handBackSeepageFlips()
         self._logBoundaryFluxSplit()
         # if getattr(self, "_theta_log_count", 0) < 5:
         #     q_theta = self.q[('theta',0)]
@@ -2834,6 +2843,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["USE_NEWTON_INVERT"] = 1 if (self.coefficients.FCT==1 and self.coefficients.nd > 1
                                               and self.coefficients.PSK_type != 3) else 0
         self.richards.invert(argsDict)
+        self._handBackSeepageFlips()
      
     def getJacobian(self,jacobian):
         if (self.kernelStabilizationType() == 0 and not self.defectCorrection()):  # SUPG

@@ -153,6 +153,25 @@ def kernelIsDOFBoundary(model, ci):
     return cache[ci]
 
 
+def handBackKernelFlips(model, ci, faces):
+    """Give the flux class what the kernel flipped in ``isDOFBoundary`` of component ``ci`` on ``faces``.
+
+    Richards' kernel decides a seepage face at every residual evaluation and records it by writing ``isDOFBoundary`` in place
+    (1: the face has outflow and holds psi = 0, 0: it is closed); the Jacobian and the other readers of
+    ``numericalFlux.isDOFBoundary`` use that array. With a declared strong face :func:`kernelIsDOFBoundary` hands the kernel a
+    cached union (weak or strong), so the flip lands in the cache and the next evaluation of the union (the Jacobian's) starts
+    again from the flux class's array: the Jacobian then differs from the residual's seepage state. This copies the cache back
+    to the flux class's array on ``faces`` (a boolean per exterior face; a strong point keeps its 0 there: it holds its datum
+    already). Without a cache (no strong face) the kernel wrote the flux class's own array, and nothing is done."""
+    cache = model.__dict__.get('_kernelIsDOFBoundary', {}).get(ci)
+    if cache is None:
+        return
+    import numpy
+    nf = model.numericalFlux
+    sel = numpy.broadcast_to(numpy.asarray(faces, bool)[:, None], cache.shape) & (nf.isStrongBoundary[ci] == 0)
+    nf.isDOFBoundary[ci][sel] = cache[sel]
+
+
 def strongRowsFromDeclared(model, setterDict, components, refuseLegacyFlag=None):
     """The rows a model with declared setters replaces: ``{cj: DOFBoundaryConditions}`` for the declared components of
     ``setterDict`` among ``components`` (collected from the faces that say ``strong`` only, decided by the declaration

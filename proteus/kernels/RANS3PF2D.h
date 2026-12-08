@@ -6654,7 +6654,7 @@ namespace proteus
                                                           isAdvectiveFluxBoundary_w[ebNE_kb],
                                                           dmom_u_ham_grad_p_ext[0],//=1/rho
                                                           normal,
-                                                          porosity_ext*dmom_u_acc_u_ext, //multiply by rho. mql. CHECK.
+                                                          dmom_u_acc_u_ext, //rho*porosity*phi_s_effect, as the residual passes it (C0 r23: porosity_ext* on top counted the porosity twice)
                                                           bc_p_ext,
                                                           bc_u_ext,
                                                           bc_v_ext,

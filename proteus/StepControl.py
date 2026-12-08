@@ -892,10 +892,19 @@ class _InitialGuessPredictorState(object):
     step size ``dt^n`` and a flag that there is a history. A hot start's spin-up saves the restart state into both
     slots and clears the flag, so its first step starts Newton from ``y^n`` instead of the extrapolation: another
     iteration count, another step size (``choose_dt_model`` reads the count), another step sequence. The state is
-    carried for the finest level, as the other solver unknowns are; ``un`` is carried too because the archived dofs are
+    carried for the finest level, as the other solver unknowns are (the coarse levels' history never reaches the
+    solution: ``test_the_coarse_levels_history_does_not_reach_the_solution``); ``un`` is carried too because the archived dofs are
     not always the last Newton iterate (a flux corrected solution), and what ``setInitialGuess`` extrapolates from is
     the iterate. Nothing is carried when the predictor is off.
     """
+
+    def _predictOnThisAttempt(self):
+        """The predictor serves the first attempt of a step and a retry that repeats it (same t, same dt); a retry
+        with another step size starts from y^n (see setInitialGuess)."""
+        attempt = (self.t_model, self.dt_model)
+        repeated = (getattr(self, "_attempted", None) == attempt)
+        self._attempted = attempt
+        return self.solverFailures == 0 or repeated
 
     def state(self):
         if not self.useInitialGuessPredictor:
@@ -940,7 +949,7 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
      Implementation:
 
      Algorithm:
-      Decide if retryStep_solverFailure should retry predictor as well, right now does not
+      A retry after a solver failure starts from y^n (no predictor), see setInitialGuess
     """
     def __init__(self,model,nOptions):
         import copy
@@ -970,12 +979,20 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
     def setInitialGuess(self,uList,rList):
         if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
             assert len(self.unm1ListSave) == len(uList) and len(uList) == len(self.uListSave)
+            # A step whose Newton solve failed and is retried with another step size starts from y^n, not from the
+            # extrapolation: the predictor can land Newton in a cycle that a smaller step does not leave (the levee
+            # deck of test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
+            # extrapolated guess and converges in 3-4 iterations from y^n). A retry that repeats the step (the same
+            # t and dt: the injected failures of test_kernel_retry_state.py; a real one would fail again) repeats its
+            # guess, so that the retried step is the step without the failure.
+            predict = self._predictOnThisAttempt()
             for m,r,u,un,unm1 in zip(self.model.levelModelList,rList,uList,self.uListSave,self.unm1ListSave):
                 u[:] = un[:]
-                u   -= unm1
-                u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
-                u   += un
-                m.setFreeDOF(u)
+                if predict:
+                    u   -= unm1
+                    u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
+                    u   += un
+                m.setUnknowns(u)
                 m.getResidual(u,r)
     def saveSolution(self):
         for u,r,uSave,rSave,unSave in zip(self.model.uList,
@@ -1090,7 +1107,7 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
       Figure out if need to change initialize_dt_model
       Incorporate dt from timeIntegrator
      Algorithm:
-      Decide if retryStep_solverFailure should retry predictor as well, right now does not
+      A retry after a solver failure starts from y^n (no predictor), see setInitialGuess
     """
     def __init__(self,model,nOptions):
         from .LinearAlgebraTools import WeightedNorm
@@ -1141,6 +1158,31 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
         #can use norm of mt or cfl or something else
         self.use_cfl_for_initial_dt = True
         self.cfl_for_initial_dt = 0.001
+    def state(self):
+        """The predictor's history (``_InitialGuessPredictorState``) and the weights of the error norm: the temporal
+        error is measured against ``atol + rtol |m^n|`` with ``m^n`` of the last accepted step
+        (``updateTimeHistory``), so a step that follows a hot start needs the weights the uninterrupted run had, one
+        row per element and quadrature point (space E), not the unit weights of a controller that has taken no step."""
+        st = _InitialGuessPredictorState.state(self) or {}
+        if self.errorNorm is not None:
+            for ci, norm in self.errorNorm.items():
+                st["errorWeight_%d" % ci] = numpy.array(norm.weight, copy=True)
+        return st or None
+
+    def state_spaces(self):
+        spaces = _InitialGuessPredictorState.state_spaces(self)
+        if self.errorNorm is not None:
+            spaces.update(("errorWeight_%d" % ci, "E") for ci in self.errorNorm)
+        return spaces
+
+    def set_state(self, state):
+        if "predictorHistoryIsValid" in state:
+            _InitialGuessPredictorState.set_state(self, state)
+        for ci, norm in (self.errorNorm or {}).items():
+            weight = state.get("errorWeight_%d" % ci)
+            if weight is not None and numpy.shape(weight) == norm.weight.shape:
+                norm.weight[:] = weight
+
     def setInitialGuess(self,uList,rList):
         """
         for now ignore time integrations predictor since that is for m and not u by default ...
@@ -1155,12 +1197,20 @@ class GustafssonFullNewton_dt_controller(_InitialGuessPredictorState, SC_base):
         #in timeIntegration, will effect nonlinear solve
         if self.useInitialGuessPredictor and self.predictorHistoryIsValid:
             assert len(self.unm1ListSave) == len(uList) and len(uList) == len(self.uListSave)
+            # A step whose Newton solve failed and is retried with another step size starts from y^n, not from the
+            # extrapolation: the predictor can land Newton in a cycle that a smaller step does not leave (the levee
+            # deck of test/salinity/test_vdft_reproduce_smoke.py cycles between two residual norms at dt = 4e-5 on the
+            # extrapolated guess and converges in 3-4 iterations from y^n). A retry that repeats the step (the same
+            # t and dt: the injected failures of test_kernel_retry_state.py; a real one would fail again) repeats its
+            # guess, so that the retried step is the step without the failure.
+            predict = self._predictOnThisAttempt()
             for m,r,u,un,unm1 in zip(self.model.levelModelList,rList,uList,self.uListSave,self.unm1ListSave):
                 u[:] = un[:]
-                u   -= unm1
-                u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
-                u   += un
-                m.setFreeDOF(u)
+                if predict:
+                    u   -= unm1
+                    u   *= (self.t_model-self.t_model_last)/(self.dt_nm1 + 1.0e-16)
+                    u   += un
+                m.setUnknowns(u)
                 m.getResidual(u,r)
     def saveSolution(self):
         for u,r,uSave,rSave,unSave in zip(self.model.uList,

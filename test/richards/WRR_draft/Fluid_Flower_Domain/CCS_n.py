@@ -96,6 +96,8 @@ fullNewtonFlag = True
 tolFac = 0.0
 
 nl_atol_res = 1.0e-8
+# the default l_atol_res is 1.0: an absolute linear tolerance this large accepts a zero update and Newton stagnates
+l_atol_res = 1.0e-3*nl_atol_res
 
 maxNonlinearIts = 20#1001
 maxLineSearches =0

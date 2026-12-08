@@ -156,6 +156,17 @@ class _CoupledFields(object):
                   if not any(fnmatch.fnmatch(self._key(store, key), pat) for pat in rebuilt)}
         return fields or None
 
+    #: the space of the arrays of the stores whose rows are known (StateRepartition): by element for the element
+    #: quadrature points (``q``), by exterior face for ``ebqe``. Declared, not inferred from the leading dimension,
+    #: which two spaces share when a rank holds as many exterior faces as elements or as dofs (bathyduck on 1,024
+    #: ranks: a (1210, 4) ``ebqe|u|0`` was refused as ambiguous). ``ebq`` is left to the inference: its leading
+    #: dimension is not the element count.
+    _SPACE_OF_STORE = {"q": "E", "ebqe": "X", "numericalFlux.ebqe": "X"}
+
+    def state_spaces(self):
+        return {self._key(store, key): self._SPACE_OF_STORE[store] for (store, key), v in self.ns._coupledFields(self.lm)
+                if store in self._SPACE_OF_STORE}
+
     def set_state(self, state):
         for (store, key), v in self.ns._coupledFields(self.lm):
             k = self._key(store, key)
@@ -1743,6 +1754,11 @@ class NS_base(object):  # (HasTraits):
             logEvent("Archive: the ranks have different solver state to write at step %d of model %s; "
                      "none is written and a hot start from this step rebuilds it" % (tCount, model.name), level=0)
             return
+        # the box of each rank's nodes, in a records dataset of its own that a hot start on another partition reads
+        # whole (one read, where a header is one read per old rank): it skips the old ranks that share no element
+        from . import StateRepartition as SR
+        ar.create_rank_records("%s/%s" % (base, self.SOLVER_STATE_BOUNDS),
+                               [("m1/bounds", SR.bounds(model.levelModelList[-1]))])
         self._writeSolverStateStamp(ar, stamp, tCount)
 
     def _repartitionItems(self, model, ar, states, hints):
@@ -1778,6 +1794,7 @@ class NS_base(object):  # (HasTraits):
 
     #: the datasets of a model's solver state section: the ranks' records and the step they belong to
     SOLVER_STATE_RECORDS = "records"
+    SOLVER_STATE_BOUNDS = "bounds"
     SOLVER_STATE_STAMP = "step"
 
     @staticmethod
@@ -2167,13 +2184,23 @@ class NS_base(object):  # (HasTraits):
                     why = ("the archived state of this model cannot be moved to another partition: %s"
                            % spaces["refused"])
         lm = model.levelModelList[-1]
-        moved, failure = {}, None
+        moved, failure, timing, n_old = {}, None, None, 0
         if why is None:
             def read(r, keys):
                 return dict(ar.read_rank_records(records, rank=r, keys=keys) or [])
             try:
-                moved = SR.redistribute(lm, ar.rank_records_count(records), read, spaces, model.uList[-1],
-                                        SR.input_elements(lm))
+                import time
+                t0 = time.time()
+                stats = {}
+                elements = SR.input_elements(lm)
+                t1 = time.time()
+                n_old = ar.rank_records_count(records)
+                boxes = ar.read_all_rank_records("%s/%s" % (base, self.SOLVER_STATE_BOUNDS), "m1/bounds")
+                if boxes is not None and len(boxes) != n_old:
+                    boxes = None
+                moved = SR.redistribute(lm, n_old, read, spaces, model.uList[-1], elements, stats, boxes)
+                total = time.time() - t0
+                timing = [t1 - t0, stats["t_headers"], stats["t_arrays"], total, stats["headers"], stats["overlapping"]]
                 scalars = read(0, [k for k, v in spaces.items() if v == "S"])
                 for item, value in scalars.items():
                     moved[item] = value
@@ -2184,6 +2211,19 @@ class NS_base(object):  # (HasTraits):
         failures = [f for f in comm.allgather(failure) if f]
         if why is None and failures:
             why = failures[0]
+        if why is None:
+            #what the move cost, over the ranks (every rank got here): the slowest rank sets the hot start's time
+            from mpi4py import MPI
+            mine = numpy.array(timing, dtype='d')
+            worst, whole = numpy.zeros_like(mine), numpy.zeros_like(mine)
+            comm.Allreduce(mine, worst, op=MPI.MAX)
+            comm.Allreduce(mine, whole, op=MPI.SUM)
+            n = float(comm.Get_size())
+            logEvent("Hot start: model %s state moved to this partition (%d ranks; slowest rank / mean): element keys "
+                     "%.2f / %.2f s, headers of %d of %d old ranks %.2f / %.2f s, arrays of %d overlapping old ranks "
+                     "%.2f / %.2f s, total %.2f / %.2f s"
+                     % (model.name, comm.Get_size(), worst[0], whole[0] / n, worst[4], n_old, worst[1], whole[1] / n,
+                        worst[5], worst[2], whole[2] / n, worst[3], whole[3] / n), level=0)
         if why is not None:
             return None, why
         state = {}

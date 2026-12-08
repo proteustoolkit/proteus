@@ -278,12 +278,14 @@ def test_a_two_rank_continue_is_exact_whatever_each_rank_hashes(tmp_path):
         return out
     run(tmp_path / "full", FT=ft)
     run(tmp_path / "hot", FT=t)
-    # each model's state is four datasets whatever the number of ranks: one per rank and item (108 for RANS2P on
-    # 2 ranks) was ranks x items collective creates, which broke parallel HDF5 at 1,536 ranks
+    # each model's state is seven datasets whatever the number of ranks (the records, the boxes of the ranks' nodes
+    # and the step): one per rank and item (108 for RANS2P on 2 ranks) was ranks x items collective creates, which
+    # broke parallel HDF5 at 1,536 ranks
     import h5py
     with h5py.File(str(tmp_path / "hot" / "damBreakLevelSet.h5"), "r") as f:
         for model in f["solver_state"]:
-            assert sorted(f["solver_state"][model]) == ["records", "records.index", "records.keys", "step"], model
+            assert sorted(f["solver_state"][model]) == ["bounds", "bounds.index", "bounds.keys", "records", "records.index",
+                                                        "records.keys", "step"], model
     out = run(tmp_path / "hot", FT=ft, HOTSTART=t)
     assert not [line for line in out.stderr.splitlines() if "RuntimeWarning: hot start" in line], out.stderr[-3000:]
     numpy.testing.assert_array_equal(numpy.loadtxt(str(tmp_path / "hot" / "accepted.txt")),
@@ -313,7 +315,7 @@ def _to_per_rank_datasets(path):
                     n = int(numpy.prod(shape, dtype="int64")) * dtype.itemsize
                     g["%s_p%d" % (key, rank)] = data[start + row[c]:start + row[c] + n].view(dtype).reshape(shape)
                 g["step_p%d" % rank] = step
-            for name in ("records", "records.index", "records.keys", "step"):
+            for name in ("records", "records.index", "records.keys", "bounds", "bounds.index", "bounds.keys", "step"):
                 del g[name]
 
 

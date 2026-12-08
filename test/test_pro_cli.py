@@ -718,9 +718,10 @@ def test_weak_list_says_what_applies_and_writes_nothing(tmp_path):
     _spec(tmp_path)
     report = _weak("poisson.ymf", "--list", cwd=tmp_path)
     applies = {f["label"]: f["applies"] for f in report["formulations"]}
-    assert applies == {"proteus_galerkin": True, "proteus_supg_pspg": False}
-    why = [f["why"] for f in report["formulations"] if not f["applies"]][0]
-    assert "velocity-pressure" in why
+    assert applies == {"proteus_galerkin": True, "proteus_supg": False, "proteus_supg_pspg": False}
+    why = {f["label"]: f["why"] for f in report["formulations"]}
+    assert "velocity-pressure" in why["proteus_supg_pspg"]
+    assert "advection" in why["proteus_supg"]          # SUPG is offered where there is an advection term to stabilize
     assert report["written"] is None and sorted(os.listdir(tmp_path)) == ["poisson.ymf"]
 
 
@@ -759,8 +760,8 @@ def test_weak_writes_both_formulations_of_a_velocity_pressure_system(tmp_path):
     assert forms["proteus_supg_pspg"]["stabilization_method"] == "SUPG/PSPG"
     # the stabilization as terms (C51), with Proteus's tau, not a sentence naming a class
     block = forms["proteus_supg_pspg"]["stabilization"]
-    assert (block["method"], block["tau"], block["lagged"]) == ("ASGS", "element_size", False)
-    assert block["constants"] == {"c_nu": 4.0, "c_a": 2.0, "hFactor": 1.0}
+    assert (block["method"], block["tau"], block["lagged"]) == ("ASGS", "metric", False)
+    assert block["constants"] == {"Ct": 4.0, "Cd": 36.0, "epsilon": 1.0}
     assert forms["proteus_galerkin"]["stabilization"] == {"method": "none", "shock_capturing": "none"}
 
 
