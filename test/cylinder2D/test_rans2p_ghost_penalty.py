@@ -28,12 +28,14 @@ CASES = {
     '2d': ('ibm_rans2p', 'T=0.02 onlySaveFinalSolution=True', 0.12),
     '3d': ('ibm_rans2p_3D', 'T=0.02 onlySaveFinalSolution=True genMesh=False Refinement=7', 0.08),
 }
-# the values of the per-dof std::map assembly (b9d98f5d), residual then Jacobian; the jumpPenalty build agrees to 1e-15
+# residual then Jacobian. The residual is the per-dof std::map assembly's (b9d98f5d) to 1e-15. The Jacobian is recorded with
+# useExact set before the model is built: the pins of b9d98f5d came from a flag set afterwards, on a pattern without the
+# ghost-penalty slots (J vs FD of the 2D deck: 4.5e-4 now, 1.2e-1 then)
 PINNED = {
     '2d': ([2.9100900972465658, -1.2650302853880007, -138.63059745666038],
-           [14.501532583231377, 42.4842380157602, 116820.16600572805]),
+           [14.46662592001157, 42.4842380157602, 198460.08562287956]),
     '3d': ([1.23781106813492, -0.04057353778230391, 30.157917770112114],
-           [18.256164034910746, 296.47672330919784, 2256185.437234731]),
+           [18.25141584822907, 296.47672330919784, 3500602.9846855644]),
 }
 
 
@@ -56,12 +58,19 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
     from proteus.kernels import RANS2P
     LevelModel = RANS2P.LevelModel
     getResidual, getJacobian = LevelModel.getResidual, LevelModel.getJacobian
+    Coefficients = RANS2P.Coefficients
+    coefficients_init = Coefficients.__init__
     seen = {}
 
-    def residual(self, u, r):
+    def coefficients_with_cut_cells(self, *args, **kwargs):
+        # useExact is part of the model's construction (it fixes the Jacobian's sparsity pattern, and RANS2P refuses a
+        # Jacobian when it was changed afterwards), so it is set before the model is built
+        coefficients_init(self, *args, **kwargs)
+        self.useExact = True
         if radius is not None:
-            self.coefficients.ball_radius[:] = radius
-        self.coefficients.useExact = True
+            self.ball_radius[:] = radius
+
+    def residual(self, u, r):
         X = np.asarray(self.mesh.nodeArray)
         seen['margin'] = np.abs(np.linalg.norm(X - self.coefficients.ball_center[0], axis=1)
                                 - self.coefficients.ball_radius[0]).min()
@@ -78,6 +87,7 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
         return out
 
     monkeypatch.setattr(LevelModel, 'getResidual', residual)
+    monkeypatch.setattr(Coefficients, '__init__', coefficients_with_cut_cells)
     Context.contextOptionsString = options
     package = 'test.cylinder2D.' + deck
     try:

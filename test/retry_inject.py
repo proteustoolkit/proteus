@@ -31,7 +31,10 @@ def _wrap(cls):
 
     def solveMultilevel(self, *args, **kwargs):
         failed = solve(self, *args, **kwargs)
-        name = self.levelModelList[-1].name if hasattr(self, "levelModelList") else ""
+        if hasattr(self, "levelModelList"):
+            name = self.levelModelList[-1].name
+        else:                                               # a multilevel solver: its finest level's model
+            name = getattr(getattr(getattr(self, "solverList", [None])[-1], "F", None), "name", "")
         if only is None or only in str(name):
             counts["calls"] += 1
             if call and counts["calls"] == call:
