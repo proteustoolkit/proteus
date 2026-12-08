@@ -455,12 +455,12 @@ class RigidBody(AuxiliaryVariables.AV_base, object):
             if Tt == 0.0:
                 Wt = 0.0
             else:
-                Wt = 2. * 3.14 / Tt
+                Wt = 2. * pi / Tt
 
             if Tr == 0.0:
                 Wr = 0.0
             else:
-                Wr = 2. * 3.14 / Tr
+                Wr = 2. * pi / Tr
             Dt = At * sin(Wt * t)
             Dr = Ar * sin(Wr * t)
         # motion update

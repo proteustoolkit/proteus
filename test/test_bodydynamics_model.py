@@ -303,15 +303,11 @@ def test_imposed_sinusoidal_motion_brings_the_body_to_the_prescribed_position():
         _advance(model, dt)
         body.calculate()
         t = model.stepController.t_model_last
-        # RigidBody.imposeSinusoidalMotion uses the period through 2*3.14 (see the next test)
-        target = start + np.array([0.2 * np.sin(2. * 3.14 / 2. * t), 0.1 * np.sin(2. * 3.14 / 1. * t), 0.])
+        target = start + np.array([0.2 * np.sin(2. * np.pi / 2. * t), 0.1 * np.sin(2. * np.pi / 1. * t), 0.])
         npt.assert_allclose(body.Shape.barycenter, target, atol=1e-12)
-        npt.assert_allclose(body.rotation_euler[2], 0.3 * np.sin(2. * 3.14 / 1.5 * t), atol=1e-12)
+        npt.assert_allclose(body.rotation_euler[2], 0.3 * np.sin(2. * np.pi / 1.5 * t), atol=1e-12)
 
 
-@pytest.mark.xfail(strict=True, reason="RigidBody.imposeSinusoidalMotion uses 2 * 3.14 / T for the angular frequency "
-                                       "where PaddleBody.imposeSinusoidalMotion uses 2 * pi / T: the same prescribed "
-                                       "period gives a 0.05% different motion (found by C49 R4; C0)")
 def test_imposed_sinusoidal_motion_uses_two_pi_over_the_period():
     body = _body_2d(mass=5.)
     body.inputMotion(InputMotion=True, At=[0.2, 0., 0.], Tt=[2., 0., 0.])
