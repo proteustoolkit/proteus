@@ -707,8 +707,8 @@ class Sphere(Shape):
                 if ((ii < nSectors and jj < nSectors) or
                     (ii>=nSectors and  jj>=nSectors)):
                     #top
-                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii+1,jj)],top_nodes[(ii+1,jj+1)]] ])
-                    facets.append([[top_nodes[(ii,jj)],top_nodes[(ii+1,jj+1)],top_nodes[(ii,jj+1)]]])
+                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii+1,jj+1)],top_nodes[(ii+1,jj)]] ])
+                    facets.append([[top_nodes[(ii,jj)],top_nodes[(ii,jj+1)],top_nodes[(ii+1,jj+1)]]])
                     nF+=2
                     #bottom
                     facets.append([[ bottom_nodes[(ii,jj)],bottom_nodes[(ii+1,jj)],bottom_nodes[(ii+1,jj+1)]] ])
@@ -716,8 +716,8 @@ class Sphere(Shape):
                     nF+=2
                 else:
                     #top
-                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii+1,jj)],top_nodes[(ii,jj+1)] ]])
-                    facets.append([[ top_nodes[(ii+1,jj)],top_nodes[(ii+1,jj+1)],top_nodes[(ii,jj+1)] ]])
+                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii,jj+1)],top_nodes[(ii+1,jj)] ]])
+                    facets.append([[ top_nodes[(ii+1,jj)],top_nodes[(ii,jj+1)],top_nodes[(ii+1,jj+1)] ]])
                     nF+=2
                     #bottom
                     facets.append([[ bottom_nodes[(ii,jj)],bottom_nodes[(ii+1,jj)],bottom_nodes[(ii,jj+1)] ]])

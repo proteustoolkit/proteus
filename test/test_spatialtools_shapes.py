@@ -240,6 +240,20 @@ def test_sphere_is_a_closed_surface_of_the_requested_radius(nSectors):
     npt.assert_allclose(s2.barycenter, 0.)
 
 
+@pytest.mark.parametrize('nSectors', [1, 2, 4])
+def test_sphere_triangles_are_consistently_oriented_outward(nSectors):
+    d = PiecewiseLinearComplexDomain()
+    s = Sphere(d, 1., coords=(0., 0., 0.), nSectors=nSectors)
+    V = s.vertices
+    # every triangle's normal (right-hand rule) points away from the centre
+    for f in s.facets:
+        a, b, c = V[f[0]]
+        assert np.dot(a, np.cross(b - a, c - a)) > 0.
+    # and a directed edge occurs once: neighbouring triangles traverse their common edge in opposite directions
+    directed = [(f[0][k], f[0][(k + 1) % 3]) for f in s.facets for k in range(3)]
+    assert len(set(directed)) == len(directed)
+
+
 def test_sphere_volume_converges_with_nSectors():
     d = PiecewiseLinearComplexDomain()
     errs = []
