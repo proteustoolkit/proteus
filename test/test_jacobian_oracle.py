@@ -99,7 +99,7 @@ def test_adr_and_elastoplastic_have_the_jacobian_of_their_residual(deck, scratch
 
 def test_use_exact_set_after_the_model_was_built_is_refused(scratch):
     """C0 round 24: RANS2P's cut-cell sparsity pattern is built with the model, so ``useExact`` set afterwards would give a Jacobian 8.5e-2
-    off (whole matrix; 3e+2 of its worst block) with nothing said: the model refuses at the first residual."""
+    off (whole matrix; 3e+2 of its worst block) with nothing said: the model refuses at the first Jacobian (the residual alone may change the flag: test_rans2p_cut_cells.py does)."""
     exact = check("cylinder_cutcell", scratch)
     assert exact[0]["maxErrAll"] < 1.0e-10, exact[0]
     late = run_deck("cylinder_cutcell_late", os.path.join(scratch, "late"))

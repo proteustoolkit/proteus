@@ -1839,7 +1839,8 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                     self.q[('force', 2)][eN,k] = self.coefficients.force_z(self.q['x'][eN,k])
 
     def _checkUseExactUnchanged(self):
-        """Refuse a ``useExact`` that is not what it was when the model was built.
+        """Refuse a ``useExact`` that is not what it was when the model was built (``getJacobian`` calls it: the residual alone is fine
+        with the flag changed, which ``test_rans2p_cut_cells.py`` does on purpose to probe the sharp interface's response).
 
         ``useExact`` (the cut-cell quadrature and the ghost penalty) decides the Jacobian's sparsity pattern when the
         model is built: with it the edge-based ghost couplings across the faces of cut cells are in the pattern
@@ -1898,7 +1899,6 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         r : :class:`numpy.ndarray`
             Stores the calculated residual vector.
         """
-        self._checkUseExactUnchanged()
         assert(np.all(np.isfinite(u)))
         assert(np.all(np.isfinite(r)))
         self._warnParticleSurfaceDegree()
