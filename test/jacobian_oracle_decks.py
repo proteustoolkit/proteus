@@ -41,6 +41,15 @@ DECKS = {
     "m_comp_co2-open_top": dict(DIR="m_comp_co2", SO="m_comp_co2_p.py m_comp_co2_n.py", OPTS="case='open_top'"),
     # ADR (the kernel of test/ci/ladr_sgs_2d: variable diffusion, subgrid error), C0 round 24
     "adr_sgs": dict(DIR="ci", SO="ladr_sgs_2d_p.py ladr_sgs_2d_n.py", OPTS="refinement=0"),
+    # ADR's cut cells (the immersed interface of test/ci/ladr_ss_2d, test 13): from construction on, and read as set after the model was built
+    # (the guard refuses it: a 'skipped' record; noguard is what it prevents), C0 round 25
+    "adr_immersed": dict(DIR="ci", SO="ladr_ss_2d_p.py ladr_ss_2d_c0p1_n.py", OPTS="refinement=2 test=13.0 immersedSCIFEM_switch=1.0 immersedSCIFEM_penalty=1.0"),
+    "adr_immersed_late": dict(DIR="ci", SO="ladr_ss_2d_p.py ladr_ss_2d_c0p1_n.py", OPTS="refinement=2 test=13.0 immersedSCIFEM_switch=1.0 immersedSCIFEM_penalty=1.0", JAC_CUT_LATE=1),
+    "adr_immersed_late_noguard": dict(DIR="ci", SO="ladr_ss_2d_p.py ladr_ss_2d_c0p1_n.py", OPTS="refinement=2 test=13.0 immersedSCIFEM_switch=1.0 immersedSCIFEM_penalty=1.0", JAC_CUT_LATE="noguard"),
+    # the embedded solid (Gamma_s: Nitsche + ghost penalty across the faces of cut cells), 3D plane
+    "adr_embedded": dict(DIR="ci", SO="ladr_ss_3d_p.py ladr_ss_3d_n.py", OPTS="cut='plane' refinement=1"),
+    "adr_embedded_late": dict(DIR="ci", SO="ladr_ss_3d_p.py ladr_ss_3d_n.py", OPTS="cut='plane' refinement=1", JAC_CUT_LATE=1),
+    "adr_embedded_late_noguard": dict(DIR="ci", SO="ladr_ss_3d_p.py ladr_ss_3d_n.py", OPTS="cut='plane' refinement=1", JAC_CUT_LATE="noguard"),
     # ElastoPlastic (3D, one-element-thick slab, von Mises past yield with load stepping), a script and not a parun deck
     "elastoplastic": dict(JAC_SCRIPT="jacobian_oracle_solid_case.py"),
     "elastoplastic-mcdp": dict(JAC_SCRIPT="jacobian_oracle_solid_case.py", JAC_SOLID_MODEL="mcdp", JAC_SOLID_PHI=20, JAC_SOLID_PSI=10),

@@ -730,6 +730,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                  movingDomain=False):
         if coefficients.embeddedBoundary or coefficients.immersedBoundary:
             self.hasCutCells=True
+        self._cutCellsAtConstruction = (bool(coefficients.embeddedBoundary), bool(coefficients.immersedBoundary))
         # Tells the C++ layer to (re)build its per-element cache of the
         # equivalent-polynomial/IFEM reconstruction (cut classification, basis
         # coefficients, H/ImH/D, VA/VB) on the next residual/Jacobian call, then
@@ -1298,7 +1299,22 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             ", ".join("{0} {1}".format(n, c) for n, c in zip(names, counts)), level=1)
         self.cut_label_counts = dict(zip(names, counts))
 
+    def _checkCutCellsUnchanged(self):
+        """Refuse ``embeddedBoundary`` / ``immersedBoundary`` that changed after the model was built (``getJacobian`` calls it).
+
+        Either one puts the edge-based ghost-penalty couplings across the faces of cut cells into the Jacobian's sparsity pattern
+        (``hasCutCells``), decided when the model is built; set afterwards, the Jacobian has no slot for them (RANS2P's
+        ``useExact``, the same hazard and the same refusal). Set them in the Coefficients' arguments."""
+        built = getattr(self, '_cutCellsAtConstruction', None)
+        now = (bool(self.coefficients.embeddedBoundary), bool(self.coefficients.immersedBoundary))
+        if built is not None and now != built:
+            raise RuntimeError(
+                "ADR: (embeddedBoundary, immersedBoundary) is %s and was %s when the model was built; it fixes the Jacobian's "
+                "sparsity pattern (the ghost-penalty couplings of the cut cells), so set it in the Coefficients' "
+                "arguments, before the model is built" % (now, built))
+
     def getJacobian(self,jacobian):
+        self._checkCutCellsUnchanged()
         #import superluWrappers
         #import numpy
         import pdb

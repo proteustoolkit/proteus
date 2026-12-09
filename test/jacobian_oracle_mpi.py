@@ -77,6 +77,26 @@ def init(self, so, pList, nList, *args, **kwargs):
 
 NS.NS_base.__init__ = init
 
+if os.environ.get("JAC_CUT_LATE"):
+    # the cut-cell flags of ADR (embeddedBoundary / immersedBoundary) read as False while the models are built and as set afterwards: the
+    # Jacobian's sparsity pattern has no slots for the ghost couplings (what ADR.LevelModel._checkCutCellsUnchanged refuses; the value
+    # 'noguard' switches the refusal off to measure what it prevents)
+    from proteus.kernels import ADR as _ADR
+    _lm_init = _ADR.LevelModel.__init__
+
+    def _late_init(self, uDict, phiDict, testSpaceDict, matType, dofBoundaryConditionsDict, dofBoundaryConditionsSetterDict, coefficients,
+                   *args, **kwargs):
+        flags = (coefficients.embeddedBoundary, coefficients.immersedBoundary)
+        coefficients.embeddedBoundary = coefficients.immersedBoundary = False
+        try:
+            _lm_init(self, uDict, phiDict, testSpaceDict, matType, dofBoundaryConditionsDict, dofBoundaryConditionsSetterDict, coefficients,
+                     *args, **kwargs)
+        finally:
+            coefficients.embeddedBoundary, coefficients.immersedBoundary = flags
+        if os.environ["JAC_CUT_LATE"] == "noguard":
+            self._checkCutCellsUnchanged = lambda: None
+    _ADR.LevelModel.__init__ = _late_init
+
 if os.environ.get("JAC_USEEXACT"):
     # RANS2P's sharp interface (the cut-cell branches): from construction on, since the sparsity pattern (Transport.hasCutCells, the ghost
     # penalty's couplings across faces) is built with the model
