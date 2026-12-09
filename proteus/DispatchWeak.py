@@ -13,10 +13,9 @@ What each family records (the tau of each is the kernel's, :mod:`proteus.kernels
   element-size tau (``useMetrics`` 0), the shock-capturing viscosity ``factor |R| ...`` (``beta``, ``reference`` in the
   metric form) and its lag. The tau uses the advective velocity at the current time level (``lagged: false``: the
   kernel has no other: its SubgridError class is a placeholder).
-* ``rdls``: SUPG with the redistancing tau (metric: ``1/(sqrt(a·G a) + 1e-8)``), classical shock capturing, not
-  lagged: the model's SubgridError pins ``lag=False`` (RDLS.py:20-31). The kernel's ``lag_subgridError = 1`` is the
-  decided ``lagged: true`` (tau's dH from the previous accepted step, residual and adjoint current); the dispatch
-  sets no lagging SubgridError, so ``lagged: true`` is refused.
+* ``rdls``: SUPG with the redistancing tau (metric: ``1/(sqrt(a·G a) + 1e-8)``), classical shock capturing. Not
+  lagged by default; ``lagged: true`` builds ``RDLS.SubgridError(lag=True)`` and the kernel's ``lag_subgridError = 1``:
+  tau's dH from the previous accepted step, residual and adjoint current (the decided meaning).
 * ``rans2p``: ASGS, ``tau_v`` and ``tau_p`` (metric: ``1/sqrt(Ct A0² + a·G a + 1e-12 + Cd μ² G:G)``,
   ``1/(ε tr(G) tau_v)``), the shock-capturing viscosity ``C_dc |R_v| / sqrt(G:G)``. ``lagged: true`` is the
   decided meaning: the velocity of tau is the previous time level's (``SubgridError(lag=True)``; the first step is
@@ -124,7 +123,9 @@ def _entry(model, label_extra, bilinear, linear, stabilization, notes, inf_sup=N
 def _scalar_supg(model, advective, redistancing=False):
     coefficients = model.coefficients
     kind = _tau_kind(coefficients, model.subproblem)
-    lagged = False                      # the kernel's tau takes the velocity of the current time level
+    # VOF and NCLS: the kernel's tau takes the velocity of the current time level. RDLS: tau's dH lags (once per accepted
+    # step) when the SubgridError is built with lag=True, which is what "subgridError.lag" says
+    lagged = bool(model.numerics.get("subgridError.lag", False)) if redistancing else False
     sc = _shock_capturing(model, kind, classical=redistancing)
     constants = {}
     symbols = {
@@ -181,7 +182,8 @@ def _ncls(model):
 
 def _rdls(model):
     stabilization = _scalar_supg(model, "dH, the derivative of the Hamiltonian H = S_ε(φ0) |∇φ| with respect "
-                                              "to ∇φ at the current iterate", redistancing=True)
+                                              "to ∇φ at the current iterate (in tau: the previous accepted step's when lagged: true)",
+                                 redistancing=True)
     bilinear = ("φ: ∫Ω S_ε(φ0) (|∇φ| - 1) w dx + ∫Ω ν_bg ∇φ·∇w dx + weak Dirichlet terms where φ is pinned near "
                 "the interface + stabilization: " + " ".join(stabilization["terms"].values()))
     return _entry(model, "supg", bilinear, "φ: 0", stabilization,

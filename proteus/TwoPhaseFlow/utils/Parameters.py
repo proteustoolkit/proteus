@@ -1624,6 +1624,9 @@ class ParametersModelRDLS(ParametersModelBase):
         scopts.shockCapturingFactor = 0.9
         scopts.lag = False
         scopts._freeze()
+        seopts = self.n.SubgridErrorOptions
+        seopts.lag = False
+        seopts._freeze()
         # LEVEL MODEL
         self.p.LevelModelType = RDLS.LevelModel
         # TIME INTEGRATION
@@ -1678,8 +1681,10 @@ class ParametersModelRDLS(ParametersModelBase):
         # NON LINEAR SOLVER
         self.n.nonlinearSmoother = NonlinearSolvers.NLGaussSeidel
         # NUMERICAL FLUX
+        seopts = self.n.SubgridErrorOptions
         self.n.subgridError = RDLS.SubgridError(coefficients=self.p.coefficients,
-                                                nd=nd)
+                                                nd=nd,
+                                                lag=seopts.lag)
         scopts = self.n.ShockCapturingOptions
         self.n.shockCapturing = RDLS.ShockCapturing(coefficients=self.p.coefficients,
                                                     nd=nd,

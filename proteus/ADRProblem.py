@@ -546,77 +546,13 @@ STABILIZATIONS = ("none", "supg", "supg/pspg")
 #: diffusive term of its tau. test_adr_problem checks the formula of :func:`stabilization_record` against that kernel.
 SUPG = {"lag": False, "CI": 36.0 * 36.0}
 
-#: The velocity-pressure ASGS that "supg/pspg" installs (:class:`MetricASGS`), as the numbers its tau is made of: ``lag``
-#: is the argument numerics() gives the class; ``Ct`` and ``Cd`` weigh the time derivative and the diffusion in tau (the
-#: values of the generator's ASGS template, ``experimental/adrh/vms.h``, and of RANS2P's ``Ct_sge``, ``Cd_sge``);
+#: The velocity-pressure ASGS that "supg/pspg" installs (``SubgridError.NavierStokesASGS_velocity_pressure`` with
+#: ``oldTau=False``: the metric tau), as the numbers its tau is made of: ``lag`` is the argument numerics() gives the
+#: class; ``Ct`` and ``Cd`` weigh the time derivative and the diffusion in tau (the values of the generator's ASGS
+#: template, ``experimental/adrh/vms.h``, and of RANS2P's ``Ct_sge``, ``Cd_sge``: ``SubgridError.METRIC_TAU``);
 #: ``epsilon`` is the factor in the pressure tau (the porosity: 1 here). test_weak_stabilization_terms checks the
 #: formulas of :func:`stabilization_record` against the class's tau at quadrature points.
-ASGS = {"lag": False, "Ct": 4.0, "Cd": 36.0, "epsilon": 1.0}
-
-
-class MetricASGS(SubgridError.NavierStokesASGS_velocity_pressure):
-    """The velocity-pressure ASGS of ``numerics()``, with the metric tau.
-
-    ``NavierStokesASGS_velocity_pressure`` evaluates the element-size tau of ``calculateSubgridErrorNavierStokes2D_GLS_tau``
-    (its ``oldTau`` is fixed true) and the metric kernels it has beside it use another weighting (36 squared) and another
-    pressure tau. This class evaluates the tau of the generator's ASGS template (``vms.h``), RANS2P's: with
-    ``a* = ρ v`` (ρ the momentum equations' mass coefficient ``dm``, v the velocity, lagged as the parent says),
-    ``G = J⁻ᵀ J⁻¹`` and ``ν`` the smallest diagonal entry of the momentum diffusion tensor,
-
-        tau_v = 1/sqrt(Ct dm_t² + a*ᵀ G a* + 1e-12 + Cd ν² G:G),    tau_p = 1/(ε tr(G) tau_v),
-
-    and hands both to the parent's residual machinery (``…GLS_tauRes``), which is unchanged.
-    """
-
-    def calculateSubgridError(self, q):
-        nd = self.nd
-        if self.lag and self.nSteps < self.delayLagSteps:
-            v = q[('f', 0)]
-        elif self.lag:
-            v = self.v_last
-        else:
-            v = q[('f', 0)]
-        rho, dmt, J = q[('dm', 1, 1)], q[('dmt', 1, 1)], q['inverse(J)']
-        a = q[('a', 1, 1)]
-        if a.shape[-1] == nd * nd:
-            diagonal = a[..., [I * nd + I for I in range(nd)]]
-        else:
-            rowptr, colind = self.coefficients.sdInfo[(1, 1)]
-            diagonal = a[..., [m for I in range(nd) for m in range(rowptr[I], rowptr[I + 1]) if colind[m] == I]]
-        self.tau[0][...], self.tau[1][...], q[('cfl', 0)][...] = metric_asgs_taus(
-            v, rho, dmt, J, diagonal.min(axis=-1))
-        n = nd + 1
-        args = [self.tau[0], self.tau[1]]
-        for key, derivative in (("pdeResidual", "dpdeResidual"), ("subgridError", "dsubgridError")):
-            for i in range(n):
-                args.append(q[(key, i)])
-                args += [q[(derivative, i, j)] for j in (range(1, n) if i == 0 else range(n))]
-        # pdeResidual group first, then subgridError: the order of the parent's call
-        residual = csubgridError.calculateSubgridErrorNavierStokes2D_GLS_tauRes if nd == 2 else \
-            csubgridError.calculateSubgridErrorNavierStokes3D_GLS_tauRes
-        residual(*args)
-        if self.noPressureStabilization:
-            q[('subgridError', 0)][:] = 0.0
-            for j in range(1, n):
-                q[('dsubgridError', 0, j)][:] = 0.0
-        for ci in range(nd):
-            q[('cfl', ci + 1)][:] = q[('cfl', 0)]
-
-
-def metric_asgs_taus(v, rho, dmt, inverse_j, nu, Ct=None, Cd=None, epsilon=None):
-    """``(tau_v, tau_p, sqrt(a*ᵀ G a*))`` of :class:`MetricASGS`, vectorized over every quadrature point.
-
-    ``v`` (…, nd) the velocity, ``rho``, ``dmt``, ``nu`` (…) the mass coefficient, its time derivative and the viscosity,
-    ``inverse_j`` (…, nd, nd) the inverse of the element map's Jacobian.
-    """
-    Ct, Cd, epsilon = (ASGS[k] if x is None else x for k, x in (("Ct", Ct), ("Cd", Cd), ("epsilon", epsilon)))
-    G = numpy.einsum("...ki,...kj->...ij", inverse_j, inverse_j)
-    a_star = rho[..., None] * v
-    vGv = numpy.einsum("...i,...ij,...j->...", a_star, G, a_star)
-    G_dd_G = numpy.einsum("...ij,...ij->...", G, G)
-    tr_G = numpy.einsum("...ii->...", G)
-    tau_v = 1.0 / numpy.sqrt(Ct * dmt * dmt + vGv + 1.0e-12 + Cd * nu * nu * G_dd_G)
-    return tau_v, 1.0 / (epsilon * tr_G * tau_v), numpy.sqrt(vGv)
+ASGS = dict(SubgridError.METRIC_TAU, lag=False)
 
 
 def stabilization_record(stabilization):
@@ -627,7 +563,7 @@ def stabilization_record(stabilization):
     residual-based velocity-pressure method: the momentum residual ``R_m`` tested with the adjoint of the momentum
     operator, ``ρ (v·∇)w + μ Δw``, and with ``∇q`` (the streamline-upwind and pressure-stabilizing terms) through
     ``τ_v``, and the continuity residual ``∇·v`` tested with ``∇·w`` (the grad-div term) through ``τ_p``. Both
-    taus are the metric forms of :class:`MetricASGS` (the generator's template's: ``G = J⁻ᵀ J⁻¹``, ``ASGS``'s
+    taus are the metric forms of ``SubgridError.metric_asgs_taus`` (the generator's template's: ``G = J⁻ᵀ J⁻¹``, ``ASGS``'s
     constants); the lag is ``numerics()``'s ``lag=False``.
     """
     stabilization = (stabilization or "none").lower()
@@ -1207,7 +1143,7 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
         if names[0] != pressure or names[1:1 + dim] != velocity:
             raise ValueError("SUPG/PSPG needs the pressure first, then the velocity "
                              "(reorder the problem); got %s" % names)
-        n.subgridError = MetricASGS(coefficients, dim, lag=ASGS["lag"])
+        n.subgridError = SubgridError.NavierStokesASGS_velocity_pressure(coefficients, dim, lag=ASGS["lag"], oldTau=False)
     elif stabilization == "supg":
         from proteus import SubgridError
         n.subgridError = SubgridError.AdvectionDiffusionReaction_ASGS(coefficients, dim, lag=SUPG["lag"])
@@ -1863,8 +1799,6 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
         "from proteus.default_n import *",
         "from proteus import (FemTools, LinearAlgebraTools, LinearSolvers, NonlinearSolvers,",
         "                     NumericalFlux, Quadrature, StepControl, SubgridError, TimeIntegration)"]
-    if isinstance(n.subgridError, MetricASGS):
-        N.append("from proteus.ADRProblem import MetricASGS")
     N += [
         "from %s_p import %s" % (name, ", ".join(["coefficients", "nd"] + (
             ["periodicDirichletConditions"] if periodic else []) + (
@@ -1907,8 +1841,9 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
         if isinstance(n.subgridError, SubgridError.AdvectionDiffusionReaction_ASGS):
             N.append("subgridError = SubgridError.AdvectionDiffusionReaction_ASGS("
                      "coefficients, nd, lag=%r)" % SUPG["lag"])
-        elif isinstance(n.subgridError, MetricASGS):
-            N.append("subgridError = MetricASGS(coefficients, nd, lag=%r)" % ASGS["lag"])
+        elif isinstance(n.subgridError, SubgridError.NavierStokesASGS_velocity_pressure):
+            N.append("subgridError = SubgridError.NavierStokesASGS_velocity_pressure("
+                     "coefficients, nd, lag=%r, oldTau=%r)" % (ASGS["lag"], n.subgridError.oldTau))
         else:
             raise ValueError("emit_pn does not know how to write %s" % type(n.subgridError).__name__)
     if n.timeIntegration is TimeIntegration.NoIntegration:

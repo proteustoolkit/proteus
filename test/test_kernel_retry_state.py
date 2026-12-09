@@ -58,6 +58,11 @@ KERNELS = {
     "ncls_vof_mcorr": ("mcorr_partition_mpi.py", {"PAR": "False"}, (3, 5)),
     # Richards (the 1D sand column, Galerkin: Newton with the weak flux and the lagged van Genuchten state) and m_comp_co2 (the
     # hydrostatic column, two-phase compositional flow; direct LU, its deck needs it): step_retry_mpi.py runs the deck under parun
+    # the ymf dam break with RDLS stabilization `lagged: true` (pro_run_mpi.py through the dispatch): the lag reads the dH the previous
+    # residual left, so a retry after RDLS's (or a later model's) solve needs RDLS.SubgridError's dH back (the end of the run was 0.58
+    # off in the pressure without it). The failed solve is the first step's (call 2 of the model's: call 1 is the initial redistancing)
+    "rdls_lag": ("pro_run_mpi.py", {"RDLS_LAGGED": 1, "RETRY_MODEL": "rdls"}, (2, 4)),
+    "rdls_lag_mcorr": ("pro_run_mpi.py", {"RDLS_LAGGED": 1, "RETRY_MODEL": "mcorr"}, (2, 4)),
     "richards": ("step_retry_mpi.py", {"DIR": "richards", "SO": "re_vgm_sand_10m_1d_p.py re_vgm_sand_10m_1d_c0p1_n.py",
                                        "OPTS": "num='galerkin'"}, (2, 3)),
     # the monitor-function mesh motion (MoveMeshMonitor: five fixed steps, each displacing the mesh): its time scalars
@@ -106,6 +111,8 @@ def _same(a, b):
 
 def _compare(kernel, call, ranks, tmp_path):
     script, env, _ = KERNELS[kernel]
+    if script == "pro_run_mpi.py":
+        pytest.importorskip("ymf.symbolic.split")
     key = (kernel, ranks)
     if key not in _clean:
         _run(ranks, tmp_path / "clean", script, env)
@@ -135,3 +142,13 @@ def test_without_the_stage_counter_restored_the_retry_stops_in_the_assert(tmp_pa
     with pytest.raises(AssertionError) as e:
         _run(1, tmp_path, script, env, RETRY_CALL=5, RETRY_KEEPDT=1, RETRY_NOSTAGE=1)
     assert "self.lstage <= self.timeOrder" in str(e.value)
+
+
+def test_without_the_rdls_dH_restored_the_lagged_retry_is_another_run(tmp_path):
+    """The control of rdls_lag: RDLS.SubgridError's state() and set_state() do nothing (RDLS_NOSTATE=1), as before this round."""
+    pytest.importorskip("ymf.symbolic.split")
+    script, env, _ = KERNELS["rdls_lag"]
+    _run(1, tmp_path / "clean", script, env)
+    _run(1, tmp_path / "retried", script, env, RETRY_CALL=2, RETRY_KEEPDT=1, RDLS_NOSTATE=1)
+    a, b = _dofs(tmp_path / "clean", 1)[0], _dofs(tmp_path / "retried", 1)[0]
+    assert max(numpy.abs(a[k] - b[k]).max() for k in a) > 1e-3

@@ -1174,6 +1174,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                  movingDomain=False):
         if coefficients.useExact:
             self.hasCutCells=True
+        self._useExactAtConstruction = bool(coefficients.useExact)
         self.eb_adjoint_sigma = coefficients.eb_adjoint_sigma
         useConstant_he = coefficients.useConstant_he  # this is a hack to test the effect of using a constant smoothing width
         self.postProcessing = True
@@ -1837,6 +1838,23 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                 if self.coefficients.force_z:
                     self.q[('force', 2)][eN,k] = self.coefficients.force_z(self.q['x'][eN,k])
 
+    def _checkUseExactUnchanged(self):
+        """Refuse a ``useExact`` that is not what it was when the model was built (``getJacobian`` calls it: the residual alone is fine
+        with the flag changed, which ``test_rans2p_cut_cells.py`` does on purpose to probe the sharp interface's response).
+
+        ``useExact`` (the cut-cell quadrature and the ghost penalty) decides the Jacobian's sparsity pattern when the
+        model is built: with it the edge-based ghost couplings across the faces of cut cells are in the pattern
+        (``hasCutCells``). Set afterwards, the residual runs the cut-cell code and the Jacobian has no slot for the
+        ghost couplings: the entries land at offset 0 (the diagonal), and Newton converges slowly or not at all with
+        nothing to say why (J vs finite differences on the cut-cell cylinder deck: 8.5e-2 of the whole matrix set late, 8.5e-13 set at construction;
+        test/jacobian_oracle_decks.py ``cylinder_cutcell_late_noguard``). Set it before the model is built: in the Coefficients' arguments."""
+        built = getattr(self, '_useExactAtConstruction', None)
+        if built is not None and bool(self.coefficients.useExact) != built:
+            raise RuntimeError(
+                "RANS2P: coefficients.useExact is %s and was %s when the model was built; it fixes the Jacobian's "
+                "sparsity pattern (the ghost-penalty couplings of the cut cells), so set it in the Coefficients' "
+                "arguments, before the model is built" % (bool(self.coefficients.useExact), built))
+
     def _warnParticleSurfaceDegree(self):
         """Once per model: say that the particle's surface weights are one polynomial degree short for a quadratic velocity.
 
@@ -2301,6 +2319,7 @@ velocity_I.append({:21.16e})
 """.format(*self.errors.flatten().tolist()))
     
     def getJacobian(self, jacobian):
+        self._checkUseExactUnchanged()
         cfemIntegrals.zeroJacobian_CSR(self.nNonzerosInJacobian,
                                        jacobian)
         if self.nSpace_global == 2:

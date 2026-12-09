@@ -24,6 +24,14 @@
 #               has its own): the first is measured by test_state_oracle.py on test/ci/ladr_2d_sglag (dofs 3e-2 off one interval
 #               after a hot start before, bitwise after); the other two are the same code, tested by test_lagged_sge_state.py.
 #               The TransientSubscales variant tracks subscales too and stays `unmeasured`.
+#               kernels.RDLS.SubgridError with lag=True (C0 round 24, `lagged: true` of the RDLS stabilization) carries the lagged
+#               dH_sge and the dH it is refreshed from (state()/set_state(), in place; None unlagged, where dH_sge is dH itself):
+#               RDLS's calculateCoefficients/calculateElementResidual do nothing, so the step's start copies the dH the PREVIOUS
+#               residual left into dH_sge, and a retry after RDLS's solve read the failed attempt's. Measured (test_kernel_retry_state.py
+#               rdls_lag and rdls_lag_mcorr: pro_run_mpi.py, dambreak_short.ymf, serial, the first step's RDLS or MCorr solve failed,
+#               step size kept): the end of the run was 0.58 off in the pressure (1e-4 in the level sets) with dH_sge alone, bitwise
+#               with dH; RDLS unlagged was bitwise throughout. The control (RDLS_NOSTATE=1) is another run again. The round trip is
+#               test_rdls_subgrid_error_lag.py.
 #               TimeIntegration ExplicitRK_base (LinearSSPRKintegration, LinearSSPRKPIintegration, SSPRKPIintegration inherit it): slot 0
 #               of the stage values, m^n and the spatial residual at u^n per component (space E). Measured by test_state_oracle.py on
 #               test/dg la_gauss_2d_dgp1 (RKDG P1) and test_hotstart_rk.py: a hot start without it is 100% off in u after the
@@ -123,7 +131,7 @@ SG kernels.NCLS3P SubgridError unmeasured
 SG kernels.RANS2P SubgridError state
 SG kernels.RANS3PF SubgridError rebuilt
 SG kernels.RANS3PSed SubgridError unmeasured
-SG kernels.RDLS SubgridError unmeasured
+SG kernels.RDLS SubgridError state
 SG kernels.SW2D SubgridError unmeasured
 SG kernels.TADR SubgridError unmeasured
 SG kernels.VOF SubgridError unmeasured
