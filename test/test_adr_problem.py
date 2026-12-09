@@ -812,6 +812,70 @@ def test_a_pinned_taylor_hood_pressure_solves_through_mumps(kovasznay_spec, tmp_
                                   [float(v) for v in superlu[1:4]], rtol=1e-8)
 
 
+def _equal_order_kovasznay(spec, cells, solver="{type: nonlinear, linear_solver: petsc}"):
+    """The fixture's spec with a second weak form (equal order, SUPG/PSPG) and its discretization."""
+    text = spec.read_text(encoding="utf-8")
+    text = text.replace('"∇·(ρ v⊗v) − μΔv + ∇p = 0  in Ω"', '"ρ ∂v/∂t + ∇·(ρ v⊗v) − μΔv + ∇p = 0  in Ω"')
+    text = text.replace("  weak_forms:\n", """  weak_forms:
+    - label: equal
+      provenance: human_specified
+      derivation: "mixed plus residual-based SUPG/PSPG"
+      solution_spaces: {trial: "H1² × H1", test: "H1_0² × H1"}
+      bilinear: "..."
+      linear: "..."
+      stabilization_method: "SUPG/PSPG"
+""", 1)
+    text += """    - name: equal_order_p1
+      provenance: human_specified
+      from_weak_form: equal
+      finite_element: {velocity: {family: CG, order: 1}, pressure: {family: CG, order: 1}}
+      mesh: {cells: [%d]}
+      solver: %s
+""" % (cells, solver)
+    # keep only the equal-order discretization
+    head, _, rest = text.partition("  discretizations:\n")
+    equal = rest[rest.index("    - name: equal_order_p1"):]
+    spec.write_text(head + "  discretizations:\n" + equal, encoding="utf-8")
+    return spec
+
+
+def test_the_iterative_solve_of_a_pspg_system_defaults_to_ilu2_gmres200(kovasznay_spec, tmp_path):
+    """``linear_solver: petsc`` with no options on a SUPG/PSPG system: PETSc's GMRES(30)/ILU(0) stalls on the
+    equal-order matrix at 256 cells a side (Kovasznay, P1/P1: 1000 iterations without reducing the residual, L2(v_0)
+    0.886), so Proteus sets ILU(2) with GMRES(200); a spec's ``petsc_options`` win."""
+    spec = _equal_order_kovasznay(kovasznay_spec, 4)
+    out = ymf_run(spec, "--outdir", tmp_path)
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-2000:]
+    from ymf import closure
+    _, outputs, _ = closure.load(str(tmp_path / "kovasznay.archive.ymf"), check_state=False)
+    (output,) = outputs.values()
+    options = output["transformations"]["adr_to_discrete"]["petsc_options"]
+    assert options["adr_pc_type"] == "ilu" and options["adr_pc_factor_levels"] == "2"
+    assert options["adr_ksp_gmres_restart"] == "200"
+
+
+def test_a_spec_petsc_option_overrides_the_pspg_default(kovasznay_spec, tmp_path):
+    spec = _equal_order_kovasznay(kovasznay_spec, 4, "{type: nonlinear, linear_solver: petsc, "
+                                                    "petsc_options: {pc_factor_levels: \"1\"}}")
+    out = ymf_run(spec, "--outdir", tmp_path)
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-2000:]
+    from ymf import closure
+    _, outputs, _ = closure.load(str(tmp_path / "kovasznay.archive.ymf"), check_state=False)
+    (output,) = outputs.values()
+    options = output["transformations"]["adr_to_discrete"]["petsc_options"]
+    assert options["adr_pc_factor_levels"] == "1" and options["adr_ksp_gmres_restart"] == "200"
+
+
+def test_equal_order_kovasznay_at_256_cells_converges_through_the_iterative_default(kovasznay_spec, tmp_path):
+    """C51 r3: this diverged (L2(v_0) 0.886, GMRES at its iteration limit) with PETSc's defaults; with the PSPG
+    default it gives MUMPS's 3.615e-04 (rate 1.99 from 128 cells' 1.439e-03)."""
+    spec = _equal_order_kovasznay(kovasznay_spec, 256)
+    out = ymf_run(spec, "--outdir", tmp_path)
+    assert out.returncode == 0, out.stdout[-2000:] + out.stderr[-2000:]
+    (row,) = rows(out.stdout)
+    assert abs(float(row[1]) / 3.615e-4 - 1) < 2e-3, row
+
+
 PERIODIC_POISSON = """
 model:
   name: "periodic Poisson"
