@@ -1,15 +1,15 @@
 """Per-face boundary kinds (C12) in SW2DCV and GN_SW2DCV (the shallow water models).
 
-These kernels have no weak Dirichlet term: the edge based kernel never reads ``isDOFBoundary`` nor the boundary data, so a
-Dirichlet condition has only ever been imposed by replacing the rows of its dofs, ``forceStrongConditions`` (default True here,
-unlike the transport kernels): the legacy path is live, and it is what an undeclared setter still runs. Declared kinds are
+A Dirichlet condition has always been imposed here by replacing the rows of its dofs, ``forceStrongConditions`` (default True,
+unlike the transport kernels): the legacy path is live, and it is what an undeclared setter still runs. A face declared ``weak``
+is read by the kernel through the ghost-state flux (round 25; `test_sw2dcv_weak_dirichlet.py` tests it). Declared kinds are
 read as follows, and tested through `sw2dcv_kinds_mpi.py` (the circular_damBreak deck with non-still-water data on the walls
 named, so the boundary dofs jump and a wave runs in):
 
 * all strong, declared == the legacy all-strong run bit for bit, in both models;
 * some walls strong, the others without a condition, declared == the undeclared setter returning data there only, bit for bit;
 * the declared run is not the run without conditions (the data is read), and its strong dofs hold the data to round-off;
-* a weak face, a bare function in a declared setter included, is refused by name (the kernel would ignore it);
+* a weak face is accepted, and a bare function in a declared setter is the same weak face (the transport kernels' convention);
 * serial = 2 ranks.
 """
 import os
@@ -63,11 +63,22 @@ def _launch(model, kinds, tmp_path):
 
 
 @pytest.mark.parametrize("model", MODELS)
-@pytest.mark.parametrize("kind", ["weak", "bare"])
-def test_a_weak_face_is_refused(tmp_path, model, kind):
-    out = _launch(model, "left=strong,bottom=%s" % kind, tmp_path)
-    assert out.returncode != 0
-    assert "has no weak Dirichlet term" in out.stderr and "BoundaryKinds.strong" in out.stderr
+def test_a_weak_face_is_read_and_a_bare_function_is_the_same_weak_face(tmp_path, model):
+    outs = {}
+    for kind in ("weak", "bare"):
+        d = tmp_path / kind
+        d.mkdir()
+        out = _launch(model, "left=strong,bottom=%s" % kind, d)
+        assert out.returncode == 0, out.stderr[-2000:]
+        outs[kind] = numpy.loadtxt(d / "u.csv", delimiter=",")
+    assert numpy.isfinite(outs["weak"]).all()
+    assert numpy.array_equal(outs["weak"], outs["bare"])
+    # the weak face is not the run without a condition there: the datum is read
+    d = tmp_path / "none"
+    d.mkdir()
+    out = _launch(model, "left=strong", d)
+    assert out.returncode == 0, out.stderr[-2000:]
+    assert numpy.abs(outs["weak"] - numpy.loadtxt(d / "u.csv", delimiter=",")).max() > 1e-3
 
 
 @pytest.mark.parametrize("model", MODELS)

@@ -197,7 +197,7 @@ def strongRowsFromDeclared(model, setterDict, components, refuseLegacyFlag=None)
     return rows
 
 
-def strongOnlyRows(model, setterDict, components, kernelName):
+def strongOnlyRows(model, setterDict, components, kernelName, weakKernel=False):
     """:func:`strongRowsFromDeclared` for a model whose kernel has no weak Dirichlet term at all (the shallow water
     kernels: edge based, they never read ``isDOFBoundary`` nor the boundary data, so a Dirichlet condition has only ever been
     imposed by replacing the rows of its dofs). ``None`` when no component's setter is declared (the model's legacy path
@@ -206,7 +206,10 @@ def strongOnlyRows(model, setterDict, components, kernelName):
     A declared setter must declare every component (an undeclared one would silently lose its legacy strong faces), and none
     of its faces may be weak, a bare function included (the kernel would ignore it): say ``strong(g)`` or ``OPEN``. Both
     refusals are collective (the weak points are summed over the ranks), so a rank without a weak face does not go on
-    to hang the others in a collective call."""
+    to hang the others in a collective call.
+
+    ``weakKernel=True`` (a kernel with a weak ghost-state flux, SW2DCV): the weak faces are not refused; only the declared
+    strong faces give rows, and the kernel reads the weak ones from ``numericalFlux.isDOFBoundary``."""
     declared = {cj: declaresKinds(setterDict.get(cj)) for cj in components}
     if not any(declared.values()):
         return None
@@ -219,9 +222,41 @@ def strongOnlyRows(model, setterDict, components, kernelName):
         raise ValueError("%s: declared boundary kinds need a numerical flux (they are read from it)" % kernelName)
     from proteus import Comm
     import numpy
+    if weakKernel:
+        return strongRowsFromDeclared(model, setterDict, components)
     nWeak = Comm.get().globalSum(sum(int(numpy.count_nonzero(nf.isDOFBoundary[cj])) for cj in components))
     if nWeak:
         raise ValueError("%s has no weak Dirichlet term (its kernel never reads isDOFBoundary: a weak face would be ignored); "
                          "%d face points are weak, a bare function in a declared setter included: declare them "
                          "BoundaryKinds.strong(g) or BoundaryKinds.OPEN" % (kernelName, int(nWeak)))
     return strongRowsFromDeclared(model, setterDict, components)
+
+
+def weakFaceNodes(model):
+    """The nodes of the faces a declared setter marks ``weak``, per component, for a nodal kernel (P1: the dofs are the nodes).
+
+    Returns ``(weak, gOf)``: ``weak[ci]`` a boolean per local node (on a weak face of component ``ci`` and not on a strong one:
+    the rows of a strong face are replaced, whatever the other faces at the node say), ``gOf[ci]`` the datum ``g(x, t)`` by node.
+    Read from the flux class (``isDOFBoundary`` is set by the weak faces only, ``DOFBoundaryConditionsDictList`` holds their
+    functions); a node on two weak faces takes the function of the last. Owned nodes are right, ghosts are taken from their
+    owners by the caller."""
+    import numpy
+    nf = model.numericalFlux
+    nc = model.nc
+    faces = model.mesh.exteriorElementBoundariesArray
+    faceNodes = model.mesh.elementBoundaryNodesArray[faces]
+    nNodes = model.u[0].dof.shape[0]
+    weak = numpy.zeros((nc, nNodes), bool)
+    gOf = [dict() for _ in range(nc)]
+    for ci in range(nc):
+        for ebNE in numpy.nonzero(nf.isDOFBoundary[ci].any(axis=1))[0]:
+            k = int(numpy.nonzero(nf.isDOFBoundary[ci][ebNE])[0][0])
+            g = nf.DOFBoundaryConditionsDictList[ci][(ebNE, k)]
+            for n in faceNodes[ebNE]:
+                weak[ci, n] = True
+                gOf[ci][int(n)] = g
+    strong = numpy.zeros(nNodes, bool)
+    for rows in model.dirichletConditionsForceDOF.values():
+        strong[list(rows.DOFBoundaryConditionsDict.keys())] = True
+    weak[:, strong] = False
+    return weak, gOf

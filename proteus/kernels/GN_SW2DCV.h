@@ -956,6 +956,71 @@ public:
     cy_ji = wall_dof[j] > 0.5 ? -Cy[ij] : CTy[ij];
   }
 
+  // Relaxation pressure p~ of the hyperbolic Serre-Green-Naghdi system at a state
+  // (h, heta) on a node of inverse mesh size inv_meshSize (as pTildei in calculateResidual).
+  static inline double pTildeGN(double g, double inv_meshSize, double h,
+                                double heta, double one_over_hReg) {
+    double p = -(LAMBDA_MGN * g / 3. * inv_meshSize) * 6. * h * (heta - h * h);
+    if (IF_BOTH_GAMMA_BRANCHES) {
+      const double eta = heta * one_over_hReg;
+      if (heta > std::pow(h, 2.0)) {
+        p = -(LAMBDA_MGN * g / 3.0 * inv_meshSize) * 2.0 *
+            ((heta - h * h) * one_over_hReg) * (eta * eta + eta * h + h * h);
+      }
+    }
+    return p;
+  }
+
+  // Weak Dirichlet rows (weak_dof = 1: all six unknowns are given on the
+  // boundary). The datum U_b is the ghost state of a Rusanov flux against the
+  // natural (open) row, which carries F(U_i).nu through c_ij, exactly as in
+  // SW2DCV.h:weakDirichletFlux:
+  //   dF = [(F(U_b) - F(U_i)).nu - lambda (U_b - U_i)] / 2 * |n_i|,
+  // F(U).nu = (q_n, q_n u + P nu_x, q_n v + P nu_y, u_n heta, u_n hw, u_n hbeta)
+  // with q_n = (hu, hv).nu, u_n = q_n / h and P = g h^2 / 2 + p~ (the full
+  // pressure of the row). lambda is the largest |wave speed| of the two states
+  // (GN_nu1, GN_nu3: the relaxation raises the speed). The dispersive sources
+  // (the relaxation of heta, hw, hbeta) act on the nodal state as on any row
+  // and are not changed. rate = lambda |n_i| is the damping rate (CFL).
+  static inline void weakDirichletFluxGN(
+      double g, double hEps, double nx, double ny, double inv_meshSize,
+      const double *Ui, double Pi, const double *Ub, double Pb, double *dF,
+      double &rate) {
+    for (int k = 0; k < 6; k++)
+      dF[k] = 0.;
+    rate = 0.;
+    const double nn = std::sqrt(nx * nx + ny * ny);
+    if (nn <= 0. || (Ui[0] <= hEps && Ub[0] <= hEps))
+      return;
+    const double nux = nx / nn, nuy = ny / nn;
+    const double oi = 2.0 * Ui[0] / (Ui[0] * Ui[0] + std::pow(fmax(Ui[0], hEps), 2));
+    const double ob = 2.0 * Ub[0] / (Ub[0] * Ub[0] + std::pow(fmax(Ub[0], hEps), 2));
+    const double qn_i = Ui[1] * nux + Ui[2] * nuy, qn_b = Ub[1] * nux + Ub[2] * nuy;
+    const double un_i = qn_i * oi, un_b = qn_b * ob;
+    const double eta_i = Ui[3] * oi, eta_b = Ub[3] * ob;
+    const double lambda = fmax(
+        fmax(std::fabs(GN_nu1(g, Ui[0], un_i, eta_i, inv_meshSize)),
+             std::fabs(GN_nu3(g, Ui[0], un_i, eta_i, inv_meshSize))),
+        fmax(std::fabs(GN_nu1(g, Ub[0], un_b, eta_b, inv_meshSize)),
+             std::fabs(GN_nu3(g, Ub[0], un_b, eta_b, inv_meshSize))));
+    rate = lambda * nn;
+    double Fi[6], Fb[6];
+    Fi[0] = qn_i;
+    Fi[1] = qn_i * Ui[1] * oi + Pi * nux;
+    Fi[2] = qn_i * Ui[2] * oi + Pi * nuy;
+    Fi[3] = un_i * Ui[3];
+    Fi[4] = un_i * Ui[4];
+    Fi[5] = un_i * Ui[5];
+    Fb[0] = qn_b;
+    Fb[1] = qn_b * Ub[1] * ob + Pb * nux;
+    Fb[2] = qn_b * Ub[2] * ob + Pb * nuy;
+    Fb[3] = un_b * Ub[3];
+    Fb[4] = un_b * Ub[4];
+    Fb[5] = un_b * Ub[5];
+    for (int k = 0; k < 6; k++)
+      dF[k] = (0.5 * (Fb[k] - Fi[k]) - 0.5 * lambda * (Ub[k] - Ui[k])) * nn;
+  }
+
   // Porous edges: graph viscosities carry max(phi_i, phi_j) (see SW2DCV.h).
   static inline double phiBar(proteus_index_t i, proteus_csr_index_t j,
                               const proteus::pyarray<double> &porosity_dof) {
@@ -986,6 +1051,14 @@ public:
     proteus::pyarray<double> &edge_based_cfl = args.array<double>("edge_based_cfl");
     const proteus::pyarray<double> &wall_dof = args.array<double>("wall_dof");
     const proteus::pyarray<double> &porosity_dof = args.array<double>("porosity_dof");
+    // weak Dirichlet rows (weak_dof = 1): the datum of the six unknowns
+    const proteus::pyarray<double> &weak_dof = args.array<double>("weak_dof");
+    const proteus::pyarray<double> &weak_h_dof = args.array<double>("weak_h_dof");
+    const proteus::pyarray<double> &weak_hu_dof = args.array<double>("weak_hu_dof");
+    const proteus::pyarray<double> &weak_hv_dof = args.array<double>("weak_hv_dof");
+    const proteus::pyarray<double> &weak_heta_dof = args.array<double>("weak_heta_dof");
+    const proteus::pyarray<double> &weak_hw_dof = args.array<double>("weak_hw_dof");
+    const proteus::pyarray<double> &weak_hbeta_dof = args.array<double>("weak_hbeta_dof");
 
     double max_edge_based_cfl = 0.;
     double dLowij = 0.;
@@ -1072,6 +1145,15 @@ public:
       if (wall_dof[i] > 0.5)
         wall_margin =
             0.5 * fmax(0., -porosity_dof[i] * (ui * nix + vi * niy));
+      if (weak_dof[i] > 0.5) {
+        const double Ui[6] = {hi, hui, hvi, hetai, 0., 0.};
+        const double Ub[6] = {weak_h_dof[i], weak_hu_dof[i], weak_hv_dof[i],
+                              weak_heta_dof[i], 0., 0.};
+        double dF_w[6], rate_w;
+        weakDirichletFluxGN(g, hEps, nix, niy, inv_meshSizei, Ui, 0., Ub, 0.,
+                            dF_w, rate_w);
+        wall_margin += 0.5 * porosity_dof[i] * rate_w;
+      }
       edge_based_cfl[i] = (fabs(dLowii) + wall_margin) / mi;
       max_edge_based_cfl = fmax(max_edge_based_cfl, edge_based_cfl[i]);
     }
@@ -1380,6 +1462,14 @@ public:
     proteus::pyarray<double> &h_beta_wave = args.array<double>("h_beta_wave");
     // 1 on rows whose advective terms are integrated by parts (no-flux walls)
     const proteus::pyarray<double> &wall_dof = args.array<double>("wall_dof");
+    // weak Dirichlet rows (weak_dof = 1): the datum of the six unknowns
+    const proteus::pyarray<double> &weak_dof = args.array<double>("weak_dof");
+    const proteus::pyarray<double> &weak_h_dof = args.array<double>("weak_h_dof");
+    const proteus::pyarray<double> &weak_hu_dof = args.array<double>("weak_hu_dof");
+    const proteus::pyarray<double> &weak_hv_dof = args.array<double>("weak_hv_dof");
+    const proteus::pyarray<double> &weak_heta_dof = args.array<double>("weak_heta_dof");
+    const proteus::pyarray<double> &weak_hw_dof = args.array<double>("weak_hw_dof");
+    const proteus::pyarray<double> &weak_hbeta_dof = args.array<double>("weak_hbeta_dof");
     // Canopy: porosity (storage phi U, fluxes phi F, pressures phi_i grad p)
     // and Darcy-Forchheimer drag -(alpha + beta|u|) h u per unit plan area
     const proteus::pyarray<double> &porosity_dof = args.array<double>("porosity_dof");
@@ -1426,7 +1516,7 @@ public:
       for (int i = 0; i < numDOFsPerEqn; i++)
         for (proteus_csr_index_t offset = csrRowIndeces_DofLoops[i];
              offset < csrRowIndeces_DofLoops[i + 1]; offset++) {
-          if (wall_dof[i] > 0.5) {
+          if (wall_dof[i] > 0.5 || weak_dof[i] > 0.5) {
             wall_nx[i] += CTx[ij_w];
             wall_ny[i] += CTy[ij_w];
           }
@@ -1780,6 +1870,29 @@ public:
         sum_flux_hbeta -= un_i * hbetai;
       }
 
+      // weak Dirichlet rows: the boundary flux is the Rusanov flux against the
+      // datum, added to the natural row as a difference (dF = F* - F(U_i).nu)
+      if (weak_dof[i] > 0.5) {
+        const double Ui[6] = {hi, hui, hvi, hetai, hwi, hbetai};
+        const double Ub[6] = {weak_h_dof[i], weak_hu_dof[i], weak_hv_dof[i],
+                              weak_heta_dof[i], weak_hw_dof[i],
+                              weak_hbeta_dof[i]};
+        const double one_over_hb =
+            2. * Ub[0] / (Ub[0] * Ub[0] + std::pow(fmax(Ub[0], hEps), 2));
+        const double pressure_b =
+            0.5 * g * Ub[0] * Ub[0] +
+            pTildeGN(g, inv_meshSizei, Ub[0], Ub[3], one_over_hb);
+        double dF_w[6], rate_w;
+        weakDirichletFluxGN(g, hEps, wall_nx[i], wall_ny[i], inv_meshSizei, Ui,
+                            pressure_i, Ub, pressure_b, dF_w, rate_w);
+        sum_flux_h += phi_i * dF_w[0];
+        sum_flux_hu += phi_i * dF_w[1];
+        sum_flux_hv += phi_i * dF_w[2];
+        sum_flux_heta += phi_i * dF_w[3];
+        sum_flux_hw += phi_i * dF_w[4];
+        sum_flux_hbeta += phi_i * dF_w[5];
+      }
+
       // for bar_deltaSqd_h, bar_deltaSqd_heta
       bar_deltaSqd_h[i] *= card_inv * 0.5;
       bar_deltaSqd_heta[i] *= card_inv * 0.5;
@@ -1978,6 +2091,43 @@ public:
             (hLow[i] * hLow[i] + std::pow(fmax(hLow[i], hEps), 2));
         kin_max[i] = fmax(kin_max[i],
                           0.5 * one_over_hLow *
+                              (huLow[i] * huLow[i] + hvLow[i] * hvLow[i]));
+      }
+
+      // weak Dirichlet rows: the same boundary-flux difference in the low-order
+      // update (a positive, not convex, combination: widen the local bounds)
+      if (weak_dof[i] > 0.5) {
+        const double Ui[6] = {hi, hu_i, hv_i, hetai, hwi, hbetai};
+        const double Ub[6] = {weak_h_dof[i], weak_hu_dof[i], weak_hv_dof[i],
+                              weak_heta_dof[i], weak_hw_dof[i],
+                              weak_hbeta_dof[i]};
+        const double inv_meshSize_w = inverse_mesh[i];
+        const double one_over_hb =
+            2. * Ub[0] / (Ub[0] * Ub[0] + std::pow(fmax(Ub[0], hEps), 2));
+        const double pressure_b =
+            0.5 * g * Ub[0] * Ub[0] +
+            pTildeGN(g, inv_meshSize_w, Ub[0], Ub[3], one_over_hb);
+        const double pressure_w =
+            0.5 * g * hi * hi + pTildeGN(g, inv_meshSize_w, hi, hetai, one_over_hi);
+        double dF_w[6], rate_w;
+        weakDirichletFluxGN(g, hEps, wall_nx[i], wall_ny[i], inv_meshSize_w, Ui,
+                            pressure_w, Ub, pressure_b, dF_w, rate_w);
+        hLow[i] -= dt / mi * porosity_dof[i] * dF_w[0];
+        huLow[i] -= dt / mi * porosity_dof[i] * dF_w[1];
+        hvLow[i] -= dt / mi * porosity_dof[i] * dF_w[2];
+        hetaLow[i] -= dt / mi * porosity_dof[i] * dF_w[3];
+        hwLow[i] -= dt / mi * porosity_dof[i] * dF_w[4];
+        hbetaLow[i] -= dt / mi * porosity_dof[i] * dF_w[5];
+        hLow[i] = fmax(hLow[i], 0.);
+        h_min[i] = std::min(h_min[i], hLow[i]);
+        h_max[i] = std::max(h_max[i], hLow[i]);
+        heta_min[i] = std::min(heta_min[i], hetaLow[i]);
+        heta_max[i] = std::max(heta_max[i], hetaLow[i]);
+        const double one_over_hLow_w =
+            2. * hLow[i] /
+            (hLow[i] * hLow[i] + std::pow(fmax(hLow[i], hEps), 2));
+        kin_max[i] = fmax(kin_max[i],
+                          0.5 * one_over_hLow_w *
                               (huLow[i] * huLow[i] + hvLow[i] * hvLow[i]));
       }
 
