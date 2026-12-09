@@ -160,9 +160,6 @@ def test_setRegions_checks_its_flags():
         r.setRegions([[0., 0.], [1., 1.]], [1])  # lengths differ
 
 
-@pytest.mark.xfail(strict=True, raises=(UnboundLocalError, NameError, TypeError),
-                   reason='Shape.setRegions: `regionFLags = self.regionFlags` is a misspelling of regionFlags, so '
-                          'setRegions(regions) without flags fails (found by C49 R4; kernel territory: C0)')
 def test_setRegions_without_flags_keeps_the_existing_flags():
     d = PlanarStraightLineGraphDomain()
     r = Rectangle(d, dim=(1., 1.), coords=(0., 0.))
@@ -170,9 +167,6 @@ def test_setRegions_without_flags_keeps_the_existing_flags():
     npt.assert_array_equal(r.regionFlags, [1])
 
 
-@pytest.mark.xfail(strict=True, raises=TypeError,
-                   reason="Shape._checkListOfLists builds its message with 'str' + int, so a list of the wrong "
-                          "dimension raises TypeError instead of its AssertionError (found by C49 R4; C0)")
 def test_a_region_of_the_wrong_dimension_is_an_assertion_error():
     d = PlanarStraightLineGraphDomain()
     r = Rectangle(d, dim=(1., 1.), coords=(0., 0.))
@@ -246,6 +240,20 @@ def test_sphere_is_a_closed_surface_of_the_requested_radius(nSectors):
     npt.assert_allclose(s2.barycenter, 0.)
 
 
+@pytest.mark.parametrize('nSectors', [1, 2, 4])
+def test_sphere_triangles_are_consistently_oriented_outward(nSectors):
+    d = PiecewiseLinearComplexDomain()
+    s = Sphere(d, 1., coords=(0., 0., 0.), nSectors=nSectors)
+    V = s.vertices
+    # every triangle's normal (right-hand rule) points away from the centre
+    for f in s.facets:
+        a, b, c = V[f[0]]
+        assert np.dot(a, np.cross(b - a, c - a)) > 0.
+    # and a directed edge occurs once: neighbouring triangles traverse their common edge in opposite directions
+    directed = [(f[0][k], f[0][(k + 1) % 3]) for f in s.facets for k in range(3)]
+    assert len(set(directed)) == len(directed)
+
+
 def test_sphere_volume_converges_with_nSectors():
     d = PiecewiseLinearComplexDomain()
     errs = []
@@ -282,9 +290,6 @@ def test_cylinder_geometry_and_tags():
     assert abs(area - 0.5 * n * radius ** 2 * np.sin(2 * np.pi / n)) < 1e-14
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason='Cylinder(..., barycenter=None) stores np.array(None) (an object array) instead of '
-                          'defaulting to coords, so the shape cannot be moved (found by C49 R4; kernel territory: C0)')
 def test_cylinder_default_barycenter_is_its_coords():
     d = PiecewiseLinearComplexDomain()
     cyl = Cylinder(d, 0.5, 1., 8, coords=(1., 2., 3.))
@@ -449,10 +454,6 @@ def test_assemble_two_cuboids_that_touch_share_the_common_vertices():
     npt.assert_allclose(d.L, [2., 1., 1.])
 
 
-@pytest.mark.xfail(strict=True, reason='_assembleGeometry renumbers the facets of a shape that shares vertices on a '
-                   'numpy array it never uses afterwards (it copies shape.facets first, then edits the original), '
-                   'so the facets of the second cuboid name vertices 12-15 of a 12-vertex domain; and it updates '
-                   '`verticesFlags` (typo) so vertexFlags keeps 16 entries for 12 vertices (found by C49 R4; C0)')
 def test_assemble_two_cuboids_that_touch_gives_valid_facets_and_flags():
     d = PiecewiseLinearComplexDomain()
     Cuboid(d, dim=(1., 1., 1.), coords=(0.5, 0.5, 0.5))
@@ -465,6 +466,23 @@ def test_assemble_two_cuboids_that_touch_gives_valid_facets_and_flags():
     xm = {tuple(d.vertices[i]) for i in d.facets[6 + 4][0]}
     xp = {tuple(d.vertices[i]) for i in d.facets[2][0]}
     assert xm == xp
+
+
+def test_assemble_twice_gives_the_same_domain_and_leaves_the_shapes_alone():
+    # the merge of the shared vertices works on a copy of each shape's facets: the shapes keep their own numbering
+    for d, make, kws in ((PiecewiseLinearComplexDomain(), Cuboid, [dict(dim=(1., 1., 1.), coords=(0.5, 0.5, 0.5)),
+                                                                   dict(dim=(1., 1., 1.), coords=(1.5, 0.5, 0.5))]),
+                         (PlanarStraightLineGraphDomain(), Rectangle, [dict(dim=(1., 1.), coords=(0.5, 0.5)),
+                                                                       dict(dim=(1., 1.), coords=(1.5, 0.5))])):
+        made = [make(d, **kw) for kw in kws]
+        own = [m.facets.tolist() for m in made]
+        assembleDomain(d)
+        first = (d.vertices, d.vertexFlags, d.facets, d.facetFlags, d.segments)
+        assembleDomain(d)
+        assert (d.vertices, d.vertexFlags, d.facets, d.facetFlags, d.segments) == first
+        assert [m.facets.tolist() for m in made] == own
+        assert len(d.vertexFlags) == len(d.vertices)
+        assert all(0 <= i < len(d.vertices) for fac in d.facets for i in fac[0])
 
 
 def test_assemble_two_rectangles_that_touch_share_vertices_and_segments():

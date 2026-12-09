@@ -239,25 +239,29 @@ class TestShapeDomainBuilding(unittest.TestCase):
             a = create_custom2D(domain2D)
             if flags_v2D:
                 maxf = np.max([np.max(flags_v2D), np.max(flags_s2D)])
-            flags_v2D += (a.vertexFlags+maxf).tolist()
+            if i == 0:  # the later shapes share every vertex with the first: the domain keeps one flag per vertex
+                flags_v2D += (a.vertexFlags+maxf).tolist()
             flags_s2D += (a.segmentFlags+maxf).tolist()
             # 3D
             a = create_custom3D(domain3D)
             if flags_v3D:
                 maxf = np.max([np.max(flags_v3D), np.max(flags_f3D)])
-            flags_v3D += (a.vertexFlags+maxf).tolist()
+            if i == 0:  # the later shapes share every vertex with the first: the domain keeps one flag per vertex
+                flags_v3D += (a.vertexFlags+maxf).tolist()
             flags_f3D += (a.facetFlags+maxf).tolist()
             # 2D RANS
             a = create_custom2D(domain2DRANS, folder='mprans')
             if flags_v2DRANS:
                 maxf = np.max([np.max(flags_v2DRANS), np.max(flags_s2DRANS)])
-            flags_v2DRANS += (a.vertexFlags+maxf).tolist()
+            if i == 0:  # the later shapes share every vertex with the first: the domain keeps one flag per vertex
+                flags_v2DRANS += (a.vertexFlags+maxf).tolist()
             flags_s2DRANS += (a.segmentFlags+maxf).tolist()
             # 3D RANS
             a = create_custom3D(domain3DRANS, folder='mprans')
             if flags_v3DRANS:
                 maxf = np.max([np.max(flags_v3DRANS), np.max(flags_f3DRANS)])
-            flags_v3DRANS += (a.vertexFlags+maxf).tolist()
+            if i == 0:  # the later shapes share every vertex with the first: the domain keeps one flag per vertex
+                flags_v3DRANS += (a.vertexFlags+maxf).tolist()
             flags_f3DRANS += (a.facetFlags+maxf).tolist()
         assembleDomain(domain2D)
         assembleDomain(domain3D)
