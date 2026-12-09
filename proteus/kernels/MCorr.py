@@ -115,6 +115,10 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     def attachModels(self, modelList):
         import copy
         logEvent("Attaching models in LevelSetConservation")
+        # the coupled fields below are bare quadrature arrays: the models must share one rule (TADR.checkCoupledQuadrature)
+        from proteus.kernels.TADR import checkCoupledQuadrature
+        checkCoupledQuadrature(modelList[self.me_model], 'MCorr', modelList[self.levelSetModelIndex], 'level set model')
+        checkCoupledQuadrature(modelList[self.me_model], 'MCorr', modelList[self.VOFModelIndex], 'VOF model')
         # level set
         self.lsModel = modelList[self.levelSetModelIndex]
         self.q_u_ls = modelList[self.levelSetModelIndex].q[('u', 0)]

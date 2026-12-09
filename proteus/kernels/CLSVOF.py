@@ -116,6 +116,12 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     def attachModels(self,modelList):
         #self
         self.model = modelList[self.modelIndex]
+        # the coupled fields below are bare quadrature arrays: the models must share one rule (TADR.checkCoupledQuadrature)
+        from proteus.kernels.TADR import checkCoupledQuadrature
+        if self.flowModelIndex is not None:
+            checkCoupledQuadrature(self.model, 'CLSVOF', modelList[self.flowModelIndex], 'flow model')
+        if self.VOS_model is not None:
+            checkCoupledQuadrature(self.model, 'CLSVOF', modelList[self.VOS_model], 'VOS model')
         #flow model
         if self.flowModelIndex is not None:
             self.flowCoefficients = modelList[self.flowModelIndex].coefficients
