@@ -311,6 +311,10 @@ for i in range(nMediaTypes+1):
         
         
 galerkin = False   
+# The second stall (bio3d t = 0.15726, seep3d t = 0.1718 of 0.25, dt -> 1e-8) is ONE seepage-face node (bio3d x = (1.497, 1.686, 1.833),
+# seep3d x = (1.2, 0, 1.9); u ~ -0.01..-0.05): its residual jumps by ~0.01 where the face opens/closes (flux crosses 0), Newton steps
+# across it and back every iteration (a 2-cycle, all other rows < 1e-6). useSeepageFace = False runs both to T = 0.25 in minutes (but the
+# drain then carries no outflow: a diagnostic, not the article's boundary condition). A looser nl_atol_res only moves the stall (3e-2: t = 0.182).
 useSeepageFace = True
 
 def getSeepageFace(flag):
