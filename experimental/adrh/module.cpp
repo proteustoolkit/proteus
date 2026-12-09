@@ -31,11 +31,16 @@ template <int nS> using NCLSSglagFunctor = adrh::generated::NclsSglagCoefficient
 template <int nS> using VOFUnlaggedSglagFunctor = adrh::generated::VofUnlaggedSglagCoefficients<nS>;
 template <int nS> using NCLSUnlaggedSglagFunctor = adrh::generated::NclsUnlaggedSglagCoefficients<nS>;
 template <int nS> using RdlsProteusSglagFunctor = adrh::generated::RdlsProteusSglagCoefficients<nS>;
-// item 2: RDLS with proteus's useExact (the sign Sx a per-point input: the cut-cell Heaviside, rdls_sign; fields (phi_s, Sx, h_phi, h_e)),
+// item 2: RDLS with proteus's useExact (the sign's Heaviside H_phi_s a per-point input: the cut-cell Heaviside, rdls_sign; fields (phi_s, H_phi_s, h_phi, h_e)),
 // also with tau lagged, and MCorr with the porosity a per-point input (fields (phi, H_vof, theta, h_phi))
 template <int nS> using RdlsProteusExactFunctor = adrh::generated::RdlsProteusExactCoefficients<nS>;
 template <int nS> using RdlsProteusExactSglagFunctor = adrh::generated::RdlsProteusExactSglagCoefficients<nS>;
 template <int nS> using MCorrThetaFunctor = adrh::generated::MCorrThetaCoefficients<nS>;
+// row E: VOF with the porosity a per-point input (fields (v..., theta); ymf's `via: driver`), the shock-capturing and subgrid lags as stated
+template <int nS> using VofThetaFunctor = adrh::generated::VofThetaCoefficients<nS>;
+template <int nS> using VofThetaUnlaggedFunctor = adrh::generated::VofThetaUnlaggedCoefficients<nS>;
+template <int nS> using VofThetaSglagFunctor = adrh::generated::VofThetaSglagCoefficients<nS>;
+template <int nS> using VofThetaUnlaggedSglagFunctor = adrh::generated::VofThetaUnlaggedSglagCoefficients<nS>;
 template <int nS> using PorousVOFFunctor = adrh::generated::PorousVOFCoefficients<nS>;
 template <int nS> using PorousNCLSFunctor = adrh::generated::PorousNCLSCoefficients<nS>;
 // constructed problems (generator/make_inputs.py): a state coefficient kappa(u) in the flux, free, lagged to the previous iterate,
@@ -246,6 +251,10 @@ py::object withGenerated(const std::string &kernel, F &&f)
   if (kernel == "rdls_proteus_exact") return f(RdlsProteusExactFunctor<nS>{});
   if (kernel == "rdls_proteus_exact_sglag") return f(RdlsProteusExactSglagFunctor<nS>{});
   if (kernel == "mcorr_theta") return f(MCorrThetaFunctor<nS>{});
+  if (kernel == "vof_theta") return f(VofThetaFunctor<nS>{});
+  if (kernel == "vof_theta_unlagged") return f(VofThetaUnlaggedFunctor<nS>{});
+  if (kernel == "vof_theta_sglag") return f(VofThetaSglagFunctor<nS>{});
+  if (kernel == "vof_theta_unlagged_sglag") return f(VofThetaUnlaggedSglagFunctor<nS>{});
   if (kernel == "porous_vof") return f(PorousVOFFunctor<nS>{});
   if (kernel == "porous_ncls") return f(PorousNCLSFunctor<nS>{});
   if (kernel == "transport") return f(TransportFunctor<nS>{});

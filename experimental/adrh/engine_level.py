@@ -88,7 +88,7 @@ def make(adrh, name):
 # ---------------------------------------------------------------------------------------------------------------------
 def _make_rdls(adrh):
     functors = ('rdls_proteus', 'rdls_proteus_sglag')           # by lag_subgridError 0 | 1
-    exact_functors = ('rdls_proteus_exact', 'rdls_proteus_exact_sglag')     # the same with useExact: the sign Sx a per-point input
+    exact_functors = ('rdls_proteus_exact', 'rdls_proteus_exact_sglag')     # the same with useExact: the sign's Heaviside H_phi_s a per-point input (ymf's `exact_cut_cells`)
     spec = _spec('rdls_proteus')
     eps_fact = float(spec['regularized']['sign']['width'].split('*')[0])       # eps = 0.75 h_phi
     background = float(re.match(r'([0-9.eE+-]+)\*h_e', spec['adr']['equations'][0]['diffusion']['φ']['a'][0]).group(1))
@@ -111,8 +111,6 @@ def _make_rdls(adrh):
             why.append('lag_subgridError %d: only tau\'s lag (1) is the spec\'s `lagged`; lagging the strong residual too is proteus\'s' % int(d['lag_subgridError']))
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
-        if nS != 2:
-            why.append('%dD: the generated rdls_proteus is read in 2D' % nS)
         return (not why), '; '.join(why)
 
     def functor_of(d, useExact=0):
@@ -147,7 +145,7 @@ def _make_rdls(adrh):
 
     def elements(d, fld=None, useExact=0):
         """The generated element integrals with the pin applied: R (nE, nD), J (nE, nD, nD), numDiff, cfl (nE, nQ), ue (nE, nD).
-        useExact: the sign is the cut-cell Heaviside (exact_sign), the fields (phi_s, Sx, h_phi, h_e)."""
+        useExact: the sign is the cut-cell Heaviside (exact_sign), the fields (phi_s, H_phi_s, h_phi, h_e)."""
         if not seen:
             check_configuration(d)
             seen[True] = True
@@ -157,7 +155,8 @@ def _make_rdls(adrh):
         fld = fields(d) if fld is None else fld
         if int(useExact) != 0:
             S, _ = exact_sign(d, nS, fld)
-            fld = np.ascontiguousarray(np.stack([fld[..., 0], S, fld[..., 1], fld[..., 2]], axis=-1))
+            # ymf's exact_cut_cells word: the functor reads the Heaviside H_phi_s (sign = 2 H - 1), RDLS.h's S = H - ImH = 2 H - 1
+            fld = np.ascontiguousarray(np.stack([fld[..., 0], (S + 1.0) / 2.0, fld[..., 1], fld[..., 2]], axis=-1))
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
         qp = np.ascontiguousarray(d['u_trial_ref'][:, 1:])
         z = np.zeros((nE, nQ))

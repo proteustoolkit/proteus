@@ -106,51 +106,44 @@ def subgrid_lagged(doc, subproblem):
 RDLS_BACKGROUND_FACTOR = 0.01
 
 
-_SELECT_END = "default=numpy.nan)"
+def without_flow(doc):
+    """The same spec with the flow sub-problem left out of the discretization: the split classifies every sub-problem (the flow's
+    sympy takes a minute), and the scalar ones do not read it (it is only the `via` of their velocity)."""
+    doc = copy.deepcopy(doc)
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    entry["subproblems"] = [s for s in entry["subproblems"] if s["name"] != "flow"]
+    return doc
 
 
-def exact_sign(spec):
-    """The spec's smoothed sign with proteus's `useExact` (RDLS.h: the Heaviside H of equivalent polynomials, exact on the cut elements):
-    the regularized Heaviside, the `numpy.select(...)` of the record's reaction, Hamiltonian and its derivative, is a per-point input
-    `Sx` = S = H - (1 - H) in place of the expression: H = (Sx + 1) / 2. The sign is then a function of the element's nodal level set
-    (a moment fit on the element), which no pointwise expression states: the driver computes it (module `rdls_sign`). The
-    `regularized` word becomes `by: exact_cut_cells` (an ask of C42: a ymf word for it)."""
-    spec = copy.deepcopy(spec)
-    entry = spec["adr"]["equations"][0]
-    r = entry["reaction"]["r"]
-    start = r.index("numpy.select(")
-    heaviside = r[start:r.index(_SELECT_END, start) + len(_SELECT_END)]
-    count = [0]
-
-    def sub(text):
-        count[0] += text.count(heaviside)
-        return text.replace(heaviside, "(Sx/2 + 1/2)")
-    entry["reaction"]["r"] = sub(r)
-    entry["hamiltonian"]["H"] = sub(entry["hamiltonian"]["H"])
-    entry["hamiltonian"]["dH"] = {k: [sub(t) for t in v] for k, v in entry["hamiltonian"]["dH"].items()}
-    assert count[0] >= 4, count
-    spec["reads"] = dict(spec["reads"], Sx={"at": "current_step", "via": "driver", "of": "φ", "components": ["Sx"]})
-    spec["regularized"] = {"sign": {"by": "exact_cut_cells", "width": spec["regularized"]["sign"]["width"]}}
-    return spec
+def exact_cut_cells(doc):
+    """RDLS's sign with proteus's `useExact` (RDLS.h: the Heaviside H of equivalent polynomials, exact on the cut elements, the sharp
+    +-1 on the others), as ymf states it (the C19 row E word): `regularize: {sign: {by: exact_cut_cells}}` on the redistancing. The
+    sign of the read level set `phi_s` becomes the per-point field `H_phi_s` (`sign = 2 H - 1`, a function of the element's nodal level
+    set: the driver computes it, module `rdls_sign`); the width is kept (the background diffusion's band is written in it)."""
+    doc = copy.deepcopy(doc)
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    sub = next(s for s in entry["subproblems"] if s["name"] == "rdls")
+    rule = dict(sub["regularize"]["sign"], by="exact_cut_cells")
+    sub["regularize"] = dict(sub["regularize"], sign=rule)
+    return doc
 
 
-def porosity_field(spec):
-    """MCorr with the porosity as a per-point input `θq` (proteus's q_porosity, an array the flow model fills: not a function of x the
-    spec could inline, as `porous_mcorr` does): r = θq (H_eps(phi + u) - H_vof), dr = θq delta_eps; the diffusion is not scaled
-    (MCorr.h: a = H_s eps_diff, r and dr carry the porosity)."""
-    spec = copy.deepcopy(spec)
-    entry = spec["adr"]["equations"][0]
-    entry["reaction"]["r"] = "θq*(%s)" % entry["reaction"]["r"]
-    entry["reaction"]["dr"] = {k: "θq*(%s)" % v for k, v in entry["reaction"]["dr"].items()}
-    spec["reads"] = dict(spec["reads"], θq={"at": "current_step", "via": "driver", "of": "θ", "components": ["θq"]})
-    spec["kernel"] = "MCorrTheta"
-    return spec
+def driver_porosity(doc, subproblems=("vof",)):
+    """The porous spec with the porosity `theta` read `via: driver` (the C19 row E word): proteus's `q_porosity`, an array the flow model fills
+    (and `ebqe_porosity_ext` on the faces), in place of the formula of x the porous spec writes. VOF: m = theta chi_h, f = theta v
+    chi_h; MCorr: r = theta (H_eps(phi + u) - H_vof), the diffusion unscaled."""
+    doc = copy.deepcopy(doc)
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    for sub in entry["subproblems"]:
+        if sub["name"] in subproblems:
+            sub.setdefault("lags", {})["\u03b8"] = {"via": "driver", "at": "current_step"}
+    return doc
 
 
-def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR, kernel="RdlsProteus", exact=False):
+def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR, kernel="RdlsProteus"):
     """kernel_input of the rdls sub-problem with proteus's background diffusion stated: a diffusion term a = factor h_e
     [|phi_s| > 2 eps] (isotropic, independent of u), a second mesh symbol h_e, and no other change."""
-    spec = exact_sign(spec) if exact else copy.deepcopy(spec)
+    spec = copy.deepcopy(spec)
     width = spec["regularized"]["sign"]["width"]                       # "0.75*h": eps = epsFact h
     eps_fact = float(width.split("*")[0])
     sign = spec["reads"]["φs"]["components"][0]
@@ -159,7 +152,8 @@ def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR, kernel="RdlsProteus", exac
     entry = spec["adr"]["equations"][0]
     entry["diffusion"] = {entry["component"]: {"rowptr": list(range(spec["dim"] + 1)), "colind": list(range(spec["dim"])),
                                                "a": [code] * spec["dim"], "da": {}, "depends_on": {}}}
-    spec["mesh_symbols"] = list(spec["mesh_symbols"]) + ["h_e"]
+    # h is the sign's width in the band below (exact_cut_cells leaves none in the expressions kernel_input searched)
+    spec["mesh_symbols"] = (["h"] if "h" not in spec["mesh_symbols"] else []) + list(spec["mesh_symbols"]) + ["h_e"]
     spec["kernel"] = kernel
     return spec
 
@@ -268,14 +262,29 @@ def main(fixtures, only=None):
     split = split_problem(subgrid_lagged(base, "rdls"), DISCRETIZATION)
     write("rdls_proteus_sglag_2d", rdls_proteus(kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RDLS"),
                                                 kernel="RdlsProteusSglag"))
-    # item 2: RDLS with useExact (the sign a per-point input, exact on cut elements) and MCorr with the porosity a per-point input
-    for suffix, doc in (("", base), ("_sglag", subgrid_lagged(base, "rdls"))):
-        split = split_problem(doc, DISCRETIZATION)
+    # RDLS with useExact: ymf's `exact_cut_cells` sign (a per-point input H_phi_s, exact on the cut elements)
+    for suffix, make in (("", lambda d: d), ("_sglag", lambda d: subgrid_lagged(d, "rdls"))):
+        split = split_problem(without_flow(make(exact_cut_cells(base))), DISCRETIZATION)
         write("rdls_proteus_exact%s_2d" % suffix,
               rdls_proteus(kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RDLS"),
-                           kernel="RdlsProteusExact" + suffix.title().replace("_", ""), exact=True))
-    split = split_problem(base, DISCRETIZATION)
-    write("mcorr_theta_2d", porosity_field(kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCORR")))
+                           kernel="RdlsProteusExact" + suffix.title().replace("_", "")))
+    # the porosity a per-point input of the driver (ymf's `via: driver`): MCorr's reaction, and VOF's mass and flux, with the lags as stated
+    porous = driver_porosity(load_ymf(os.path.join(fixtures, SPECS[1][0])), ("vof", "mcorr"))
+    split = split_problem(without_flow(porous), DISCRETIZATION)
+    write("mcorr_theta_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCorrTheta"))
+    for suffix, make in (("", lambda d, n: d), ("_unlagged", shock_unlagged), ("_sglag", subgrid_lagged),
+                         ("_unlagged_sglag", lambda d, n: subgrid_lagged(shock_unlagged(d, n), n))):
+        split = split_problem(without_flow(make(porous, "vof")), DISCRETIZATION)
+        write("vof_theta%s_2d" % suffix, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "vof"),
+                                                       "VofTheta" + suffix.title().replace("_", "")))
+    # row E: the same four RDLS variants in 3D (rdls_sign has 3D; the spec's redistancing is dimension-free)
+    for suffix, make in (("", lambda d: d), ("_sglag", lambda d: subgrid_lagged(d, "rdls")),
+                         ("_exact", exact_cut_cells), ("_exact_sglag", lambda d: subgrid_lagged(exact_cut_cells(d), "rdls"))):
+        split = split_problem(without_flow(redimension(make(base), 3)), DISCRETIZATION)
+        assert split["dim"] == 3
+        write("rdls_proteus%s_3d" % suffix,
+              rdls_proteus(kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RDLS"),
+                           kernel="RdlsProteus" + suffix.title().replace("_", "")))
     split = split_problem(without_shock_capturing(base, "rdls"), DISCRETIZATION)
     write("rdls_nosc_2d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "rdls"), "RdlsNosc"))
     split = split_problem(base, DISCRETIZATION)
