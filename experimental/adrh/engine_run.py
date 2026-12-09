@@ -94,7 +94,9 @@ class Stop(Exception):
 
 def main(argv):
     mode = os.environ.get('ENGINE_RUN', 'engine')
-    models = set(os.environ.get('ENGINE_MODELS', 'rans2p,vof,ncls,rdls,mcorr').split(','))
+    three_d = [a for a in argv[1:] if a.startswith('case=')][-1:] == ['case=3d']
+    # the 3D deck's flow is the RANS3PF family (proteus's): the engine answers the four level-set family models
+    models = set(os.environ.get('ENGINE_MODELS', 'vof,ncls,rdls,mcorr' if three_d else 'rans2p,vof,ncls,rdls,mcorr').split(','))
     tau_lag = os.environ.get('ENGINE_TAU_LAG', '0') == '1'
     lag_reference = os.environ.get('ENGINE_LAG_REFERENCE', '0') == '1'
     out = os.path.abspath(argv[0])
@@ -405,8 +407,8 @@ def main(argv):
     from proteus.cli import main as pro
     final = float(opts.get('T', 0.5))
     if opts.get('case', '2d') == '3d':
-        # damBreakLevelSet3D.py (row E): the flow is RANS3PF-family 3D proteus's, so ENGINE_MODELS=rdls (the generated RDLS is the one read in
-        # 3D); VOF, NCLS and MCorr fall back to proteus and are reported. The 3D deck has no genMesh option and writes its own poly.
+        # damBreakLevelSet3D.py (row E): the flow is RANS3PF-family, proteus's; VOF, NCLS, RDLS and MCorr are the engine's (the 3D
+        # functors, generator/make_inputs.py). The 3D deck has no genMesh option and writes its own poly.
         case = os.path.join(HERE, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet3D.py')
         ctx = 'final_time=%r dt_output=%r he=%r' % (final, final, he)
     else:
