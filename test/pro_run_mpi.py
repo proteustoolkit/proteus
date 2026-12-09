@@ -7,8 +7,9 @@ is the control: the lagged dH_sge is not carried across a retry (``state()``/``s
 """
 import os
 import runpy
-import shutil
 import sys
+
+import rank_staging  # every rank stages the same files: atomically
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DISPATCH = os.path.join(HERE, "dispatch")
@@ -16,11 +17,11 @@ OLD = "stabilization: {method: SUPG, tau: metric, lagged: false, shock_capturing
 deck = os.environ.get("DECK", "dambreak_short.ymf")
 for name in os.listdir(DISPATCH):
     if name.endswith(".ymf"):
-        shutil.copy(os.path.join(DISPATCH, name), name)
+        rank_staging.copy(os.path.join(DISPATCH, name), name)
 if os.environ.get("RDLS_LAGGED"):
-    text = open("dambreak.ymf", encoding="utf-8").read()
+    text = open(os.path.join(DISPATCH, "dambreak.ymf"), encoding="utf-8").read()    # the source: a rank must not read what another has staged
     assert OLD in text
-    open("dambreak.ymf", "w", encoding="utf-8").write(text.replace(OLD, OLD.replace("lagged: false, shock", "lagged: true, shock")))
+    rank_staging.write("dambreak.ymf", text.replace(OLD, OLD.replace("lagged: false, shock", "lagged: true, shock")))
 if os.environ.get("RDLS_NOSTATE"):
     from proteus.kernels import RDLS
     RDLS.SubgridError.state = lambda self: None

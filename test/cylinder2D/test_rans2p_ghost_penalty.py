@@ -58,17 +58,7 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
     from proteus.kernels import RANS2P
     LevelModel = RANS2P.LevelModel
     getResidual, getJacobian = LevelModel.getResidual, LevelModel.getJacobian
-    Coefficients = RANS2P.Coefficients
-    coefficients_init = Coefficients.__init__
     seen = {}
-
-    def coefficients_with_cut_cells(self, *args, **kwargs):
-        # useExact is part of the model's construction (it fixes the Jacobian's sparsity pattern, and RANS2P refuses a
-        # Jacobian when it was changed afterwards), so it is set before the model is built
-        coefficients_init(self, *args, **kwargs)
-        self.useExact = True
-        if radius is not None:
-            self.ball_radius[:] = radius
 
     def residual(self, u, r):
         X = np.asarray(self.mesh.nodeArray)
@@ -87,7 +77,6 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
         return out
 
     monkeypatch.setattr(LevelModel, 'getResidual', residual)
-    monkeypatch.setattr(Coefficients, '__init__', coefficients_with_cut_cells)
     Context.contextOptionsString = options
     package = 'test.cylinder2D.' + deck
     try:
@@ -98,6 +87,14 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
             nList.append(importlib.import_module(package + '.' + nModule))
             if pList[-1].name is None:
                 pList[-1].name = pModule
+            # useExact is part of the model's construction (it fixes the Jacobian's sparsity pattern, and RANS2P refuses a Jacobian when
+            # it was changed afterwards), so it is set on the p module's coefficients before the model is built. The coefficients are made
+            # when the p module is first imported, which another test of the same process may have done already: set here, not in a wrapper
+            # of Coefficients.__init__ (CI's worker had imported the deck: no cut cells, the residual 2.46 instead of 2.91)
+            if type(pList[-1].coefficients).__module__ == 'proteus.kernels.RANS2P':
+                monkeypatch.setattr(pList[-1].coefficients, 'useExact', True)
+                if radius is not None:
+                    monkeypatch.setattr(pList[-1].coefficients, 'ball_radius', np.full_like(pList[-1].coefficients.ball_radius, radius))
         sList = so.sList if so.sList != [] else [default_s for _ in so.pnList]
         so.name += '_ghost_penalty'
         opts.gatherArchive = True
