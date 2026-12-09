@@ -76,7 +76,7 @@ def test_hu_weak_without_h_is_refused(tmp_path):
     assert out.returncode != 0 and "weak in some of h, hu, hv" in out.stderr
 
 
-@pytest.mark.parametrize("ranks", [2])
+@pytest.mark.parametrize("ranks", [2, 3])
 def test_ranks_equal_serial(run, ranks):
     s = _u(run(1, KIND="weak", HE=0.5))
     r = run(ranks, KIND="weak", HE=0.5)
@@ -115,7 +115,7 @@ def test_gn_a_partial_weak_face_is_refused(tmp_path):
     assert out.returncode != 0 and "weak" in out.stderr
 
 
-@pytest.mark.parametrize("ranks", [2])
+@pytest.mark.parametrize("ranks", [2, 3])
 def test_gn_ranks_equal_serial(run, ranks):
     s = _u(run(1, MODEL="gn", KIND="weak", HB=1.03, HE=0.5, TF=0.5))
     r = run(ranks, MODEL="gn", KIND="weak", HB=1.03, HE=0.5, TF=0.5)

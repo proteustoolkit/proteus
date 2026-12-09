@@ -113,7 +113,11 @@ def partitionMesh(self, nLayersOfOverlap=1, parallelPartitioningType=MT.MeshPara
     # a slanted cut across the channel, which the graph partitioner would not reproduce from run to run
     if (nodeOwners is None and Comm.get().size() > 1
             and parallelPartitioningType == MT.MeshParallelPartitioningTypes.node):
-        nodeOwners = (self.nodeArray[:, 0] + 0.37 * self.nodeArray[:, 1] >= 0.4 * LX).astype(np.intc)
+        slant = self.nodeArray[:, 0] + 0.37 * self.nodeArray[:, 1]
+        if Comm.get().size() == 2:
+            nodeOwners = (slant >= 0.4 * LX).astype(np.intc)
+        else:   # equal slanted strips, the first of them holding the weak face
+            nodeOwners = np.minimum(Comm.get().size() - 1, (Comm.get().size() * slant / (LX + 0.37 * WY)).astype(np.intc)).astype(np.intc)
     return _partition(self, nLayersOfOverlap=nLayersOfOverlap, parallelPartitioningType=parallelPartitioningType,
                       nodeOwners=nodeOwners, elementOwners=elementOwners, nodeWeights=nodeWeights)
 
