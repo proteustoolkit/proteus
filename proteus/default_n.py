@@ -69,8 +69,11 @@ atol_res = {0:1.0e-4}
 nl_atol_res = 1.0
 """The nonlinear residual tolerance"""
 
-l_atol_res = 1.0
-"""The linear residual tolerance"""
+l_atol_res = None
+"""The linear residual tolerance. ``None`` (the default) means ``1e-3*nl_atol_res`` of the deck's own n file, resolved by
+:class:`proteus.NumericalSolution.NS_base` after the n file is read. (Until 2.0.0rc4 the default was 1.0, which let the
+linear solver accept a zero update whenever the residual was already below 1: decks with a small ``nl_atol_res`` hid it
+with ``-ksp_type preonly``.)"""
 
 femSpaces = {}
 r"""A dictionary of the finite element classes for each component

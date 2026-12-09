@@ -5,7 +5,6 @@ from re_vgm_sand_10m_1d_p import *
 
 timeIntegrator = ForwardIntegrator
 useFLCBDF = False#True#False
-useGustafsson = False#True#
 atol_u[0] = 1.0e-5
 rtol_u[0] = 1.0e-5
 #DT = 1.0e-6#None#0.025#1.0e-1/timeScale
@@ -17,17 +16,6 @@ if useFLCBDF:
     timeIntegration = FLCBDF
     stepController  = FLCBDF_controller
     systemStepControllerType = SplitOperator.Sequential_MinFLCBDFModelStep
-elif useGustafsson:
-    #timeIntegration = BackwardEuler
-    timeIntegration = VBDF
-    timeOrder = 2
-    stepController = GustafssonFullNewton_dt_controller#FixedStep
-    #nDTout = 1#int(T/DT)#int(T/DT) #100#int(T/DT)
-    #for controlling time stepping
-    nonlinearConvergenceRate_ref = 0.2#0.3#0.2
-    useInitialGuessPredictor= True
-    stepExact = True
-    systemStepControllerType = SplitOperator.Sequential_MinAdaptiveModelStep
 else:
     timeIntegration = BackwardEuler
     stepController = HeuristicNL_dt_controller#FixedStep

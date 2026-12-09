@@ -19,7 +19,7 @@ system step controller (Sequential_MinAdaptiveModelStep_SS has no deck of its ow
 RAISERANK=r raises a ValueError on rank r only, at its first archive write (NS_base.archiveInitialSolution), as one
 rank's Archiver did in a 4096-rank run whose other ranks then waited in a collective until the wall time ran out.
 FT and OPTS set the final time and the deck's other options, DTOUT the archive interval (default FT);
-SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck), STOPIDX=k at the k-th entry of its output times; MAXDT=dt caps the model step of HeuristicNL_dt_controller at dt; STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
+LATOLLOG=file writes every model's l_atol_res and nl_atol_res; SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck), STOPIDX=k at the k-th entry of its output times; MAXDT=dt caps the model step of HeuristicNL_dt_controller at dt; STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
 parun's file arguments ("x_so.py", "x_p.py x_n.py" or "--SWEs x.py") and OPTS the whole -C string.
 """
 import glob, os, runpy, shutil, sys
@@ -121,6 +121,11 @@ def init(self, so, pList, nList, *args, **kwargs):
         install_state_dump(self)
     if os.environ.get("ITSLOG"):
         install_its_log(self)
+    if os.environ.get("LATOLLOG"):
+        # LATOLLOG=<file>: one line per model, ``<model> l_atol_res nl_atol_res`` as the run uses them
+        with open(os.environ["LATOLLOG"], "a") as f:
+            for p, n in zip(pList, nList):
+                f.write("%s %r %r\n" % (p.name, n.l_atol_res, n.nl_atol_res))
     return result
 NS.NS_base.__init__ = init
 
@@ -134,10 +139,25 @@ def install_its_log(ns):
     for model in ns.modelList:
         controller = model.stepController
         original = controller.updateTimeHistory
-        def updateTimeHistory(*args, _orig=original, _model=model, _c=controller, **kwargs):
+        # the Krylov iterations and the linear solves of the step so far (columns 6 and 7: the linear solver's
+        # ``its`` after each solve, summed over the step; a direct solver counts what it reports)
+        linear = {"its": 0, "solves": 0}
+        for level_solver in model.solver.solverList:
+            ls = getattr(level_solver, "linearSolver", None)
+            if ls is None:
+                continue
+            def solve(*args, _orig=ls.solve, _ls=ls, _lin=linear, **kwargs):
+                result = _orig(*args, **kwargs)
+                _lin["its"] += int(getattr(_ls, "its", 0) or 0)
+                _lin["solves"] += 1
+                return result
+            ls.solve = solve
+        def updateTimeHistory(*args, _orig=original, _model=model, _c=controller, _lin=linear, **kwargs):
             with open(os.environ["ITSLOG"], "a") as f:
-                f.write("%s %.17g %.17g %d %d\n" % (_model.name, _c.t_model, _c.dt_model,
-                                                    _model.solver.solverList[-1].its, rank))
+                f.write("%s %.17g %.17g %d %d %d %d\n" % (_model.name, _c.t_model, _c.dt_model,
+                                                          _model.solver.solverList[-1].its, rank,
+                                                          _lin["its"], _lin["solves"]))
+            _lin["its"] = _lin["solves"] = 0
             return _orig(*args, **kwargs)
         controller.updateTimeHistory = updateTimeHistory
 
