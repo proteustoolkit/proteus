@@ -124,11 +124,11 @@ def test_rdls_lagged_true_is_dispatched_and_recorded():
     assert forms["vof"]["stabilization"]["lagged"] is False and forms["ncls"]["stabilization"]["lagged"] is False
 
 
-def _probe(tmp_path):
+def _probe(tmp_path, *args):
     env = dict(os.environ, OMP_NUM_THREADS="1", PETSC_OPTIONS="-mat_partitioning_type current",
                PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
     env.setdefault("FI_PROVIDER", "tcp")
-    ran = subprocess.run([sys.executable, os.path.join(HERE, "weak_tau_probe.py")], cwd=str(tmp_path),
+    ran = subprocess.run([sys.executable, os.path.join(HERE, "weak_tau_probe.py"), *args], cwd=str(tmp_path),
                          capture_output=True, text=True, timeout=900, env=env)
     assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
     (line,) = [x for x in ran.stdout.splitlines() if x.startswith("WEAK_TAU ")]
@@ -138,18 +138,73 @@ def _probe(tmp_path):
 def test_the_recorded_tau_is_the_one_the_kernel_uses(tmp_path):
     """VOF, NCLS: tau from the residual difference on 40 elements; RANS2P: tau_v from the kernel's own
     ``numerical_viscosity`` at every quadrature point far from the interface, where the lagged velocity differs from the
-    current one (so the check tells the two apart); the shock-capturing viscosity of VOF, NCLS and RDLS against the
-    kernel's stored one. RDLS's tau is not probed (the dispatched RDLS has no time term to difference), and
-    RANS2P's tau_p and shock capturing are not either."""
+    current one (so the check tells the two apart); the shock-capturing viscosity of VOF, NCLS, RDLS and RANS2P
+    against the kernel's stored one; RANS2P's tau_p from the pressure-stabilizing term of the residual (the
+    difference between PRESSURE_SGE 1 and 0, on 128 velocity rows). RDLS's tau is not probed (the dispatched RDLS has
+    no time term to difference)."""
     result = _probe(tmp_path)
     for family, minimum in (("vof", 40), ("ncls", 40), ("flow", 100), ("vof_shock_capturing", 100),
-                            ("ncls_shock_capturing", 100), ("rdls_shock_capturing", 100)):
+                            ("ncls_shock_capturing", 100), ("rdls_shock_capturing", 100),
+                            ("flow_shock_capturing", 100), ("flow_tau_p", 100)):
         kernel, recorded = numpy.array(result[family]["kernel"]), numpy.array(result[family]["recorded"])
         assert len(kernel) >= minimum, family
-        assert numpy.allclose(kernel, recorded, rtol=1e-9, atol=0), (family, numpy.abs(kernel / recorded - 1).max())
+        # rows of a residual difference can be zero where the recorded sum is: compare to the largest entry
+        assert numpy.abs(kernel - recorded).max() <= 1e-9 * numpy.abs(recorded).max(), (family,)
     assert result["flow"]["lagged"] is True
     assert max(result["flow"]["lag_difference"]) > 1e-2       # the lagged velocity is not the current one there
+    low, high = result["flow_tau_p"]["tau_p_range"]
+    assert high > 2 * low                                     # tau_p varies over the points: the check tells formulas apart
     assert max(result["vof"]["fit"]) < 1e-9                   # the three test functions agree on one tau
+
+
+def _rans3pf_forms(method, **extra):
+    from proteus import DispatchWeak
+    from proteus.Dispatch import dispatch
+    doc = _doc("dambreak_short_projection.ymf")
+    entry = [d for d in doc["solution_paths"]["discretizations"] if d["name"] == "clsvof_projection"][0]
+    for sub in entry["subproblems"]:
+        if sub["name"] == "flow":
+            sub["stabilization"] = dict({"method": method}, **extra)
+    return DispatchWeak.weak_forms(dispatch(doc, "clsvof_projection"))["flow"]
+
+
+@pytest.mark.parametrize("method, tau", [("SUPG", "metric"), ("residual_shock_capturing", "metric")])
+def test_rans3pf_records_its_taus_in_a_form_ymf_accepts(method, tau):
+    import strictyaml
+    from ymf import stabilization
+    from ymf.schema import WeakFormDef
+    entry = _rans3pf_forms(method)
+    block = entry["stabilization"]
+    assert block["method"] == method and block["tau"] == tau
+    strictyaml.as_document(entry, WeakFormDef)
+    stabilization.weak_check(block, "flow")
+    if method == "SUPG":
+        assert block["lagged"] is True and "tau_v" in block["tau_formulas"] and "tau_p" not in block["tau_formulas"]
+        assert "commented out" in entry["derivation"]     # tau_p is computed by the kernel and unused
+        assert block["constants"]["hFactor"] == 0.5       # P2 velocity
+    else:
+        assert block["shock_capturing"] == {"factor": 0.5, "lagged": True}
+
+
+def test_rans3pf_lagged_false_is_refused_because_the_kernel_always_uses_the_extrapolated_velocity():
+    from proteus.Dispatch import DispatchError
+    with pytest.raises(DispatchError, match="extrapolated velocity"):
+        _rans3pf_forms("SUPG", lag=False)
+    assert _rans3pf_forms("SUPG", lag=True)["stabilization"]["lagged"] is True
+
+
+def test_the_rans3pf_recorded_taus_are_the_kernels(tmp_path):
+    """RANS3PF (the projection deck, flow sub-problem set to SUPG): the residual with USE_SUPG 1 minus with 0 on a
+    state of known strong residual (zero velocity, random time history, the model's velocityStar random) is the SUPG
+    term with tau_v at every quadrature point, summed per velocity row (1188 rows); and ``residual_shock_capturing``:
+    the viscosity the kernel stores at each point (1911) against ``C_dc |R_m| / sqrt(G:G)``."""
+    for mode, family, minimum in (("--rans3pf", "rans3pf_tau_v", 1000),
+                                  ("--rans3pf-shock-capturing", "rans3pf_shock_capturing", 1000)):
+        result = _probe(tmp_path, mode)[family]
+        kernel, recorded = numpy.array(result["kernel"]), numpy.array(result["recorded"])
+        assert len(kernel) >= minimum, family
+        assert numpy.abs(kernel - recorded).max() <= 1e-9 * numpy.abs(recorded).max(), family
+        assert numpy.abs(recorded).max() > 0
 
 
 def _env(tmp_path):
