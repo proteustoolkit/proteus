@@ -10,7 +10,7 @@ the flag that there is a history) is what the hot start puts back.
   unknowns and writes them into the model's dofs with ``setUnknowns(u)``. Until round 4 it called ``setFreeDOF(u)``,
   which copies the dofs (still y^n) back over the prediction, so the predictor never acted and a run with it was bit
   for bit the run without it. Acting, it needs 1538 -> 1085 Newton iterations over the 500 steps of this deck
-  (``test_the_predictor_acts`` and ``test_the_predictor_acts_in_both_controllers``).
+  (``test_the_predictor_acts`` and ``test_the_predictor_acts_in_the_controller``).
 * A hot start without the state starts its first Newton from y^n, and the trajectory differs by 5.3e-11 (relative L2
   of u at t = 1 d); with it the continued run is bitwise the uninterrupted one, serially, and on another number of
   ranks to rounding (1e-14, the unknowns moved by ``StateRepartition`` as space U).
@@ -126,9 +126,9 @@ class _FakeLevel(object):
         self.calls.append(("getResidual", None))
 
 
-def _fake_controller(name, solverFailures):
+def _fake_controller(solverFailures):
     from proteus import StepControl
-    c = object.__new__(getattr(StepControl, name))
+    c = object.__new__(StepControl.HeuristicNL_dt_controller)
     level = _FakeLevel()
     c.model = type("M", (), {"levelModelList": [level]})()
     c.useInitialGuessPredictor = True
@@ -137,16 +137,14 @@ def _fake_controller(name, solverFailures):
     c.uListSave = [np.array([2.0, 4.0])]
     c.unm1ListSave = [np.array([1.0, 3.0])]
     c.t_model, c.t_model_last, c.dt_nm1, c.dt_model = 1.5, 1.0, 1.0, 0.5
-    # Gustafsson also asks the time integration for its own predictor first
     level.timeIntegration = type("TI", (), {"setInitialGuess": lambda self: None})()
     return c, level
 
 
-@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
-def test_the_predictor_acts_in_both_controllers(name):
-    """Both controllers write y^{n+1,p} = y^n + (y^n - y^{n-1})(t - t^n)/dt^n into the dofs (``setUnknowns``) and
+def test_the_predictor_acts_in_the_controller():
+    """The controller writes y^{n+1,p} = y^n + (y^n - y^{n-1})(t - t^n)/dt^n into the dofs (``setUnknowns``) and
     never call ``setFreeDOF``, which would copy the dofs back over it."""
-    c, level = _fake_controller(name, 0)
+    c, level = _fake_controller(0)
     u, r = np.array([-9.0, -9.0]), np.zeros(2)
     c.setInitialGuess([u], [r])
     kinds = [k for k, _ in level.calls]
@@ -155,12 +153,11 @@ def test_the_predictor_acts_in_both_controllers(name):
     assert np.allclose(u, [2.5, 4.5])
 
 
-@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
-def test_a_step_retried_with_another_step_size_starts_from_u_n(name):
+def test_a_step_retried_with_another_step_size_starts_from_u_n():
     """The predictor serves the first attempt of a step and a retry that repeats it; a retry that cuts the step starts
     from y^n. The levee deck of test_vdft_reproduce_smoke.py cycles between two residual norms on the extrapolated guess,
     at every step size down to 4e-5, and converges in 3-4 iterations from y^n."""
-    c, level = _fake_controller(name, 0)
+    c, level = _fake_controller(0)
     u, r = np.array([-9.0, -9.0]), np.zeros(2)
     c.setInitialGuess([u], [r])
     assert np.allclose(u, [2.5, 4.5])
@@ -172,10 +169,9 @@ def test_a_step_retried_with_another_step_size_starts_from_u_n(name):
     assert [k for k, _ in level.calls[2:]] == ["setUnknowns", "getResidual"]
 
 
-@pytest.mark.parametrize("name", ["HeuristicNL_dt_controller", "GustafssonFullNewton_dt_controller"])
-def test_a_step_retried_at_the_same_step_size_repeats_its_guess(name):
+def test_a_step_retried_at_the_same_step_size_repeats_its_guess():
     """The retried step is the step without the failure (test_kernel_retry_state.py: m_comp_co2, bitwise)."""
-    c, level = _fake_controller(name, 0)
+    c, level = _fake_controller(0)
     u, r = np.array([-9.0, -9.0]), np.zeros(2)
     c.setInitialGuess([u], [r])
     first = u.copy()
@@ -230,41 +226,3 @@ def test_a_hot_start_continues_the_predictor_on_ranks(tmp_path, ranks):
         assert difference == 0.0
     else:
         assert difference < 1.0e-12, difference
-
-
-def test_gustafsson_carries_the_weights_of_its_error_norm():
-    """GustafssonFullNewton's temporal error is measured against atol + rtol |m^n| (``WeightedNorm.setWeight`` in
-    ``updateTimeHistory``): the first step after a hot start needs the weights the uninterrupted run holds, not the
-    unit weights of a controller that has taken no step. They are state, one row per element (space E)."""
-    from proteus import StepControl
-    from proteus.LinearAlgebraTools import WeightedNorm
-
-    def controller(weights=None):
-        c = object.__new__(StepControl.GustafssonFullNewton_dt_controller)
-        c.useInitialGuessPredictor = True
-        c.predictorHistoryIsValid = True
-        c.dt_nm1 = 0.25
-        c.uListSave = [np.array([2.0, 4.0])]
-        c.unm1ListSave = [np.array([1.0, 3.0])]
-        c.errorNorm = {0: WeightedNorm((5, 3), 1.0e-5, 1.0e-3)}
-        if weights is not None:
-            c.errorNorm[0].setWeight(weights)
-        return c
-
-    m = np.random.RandomState(1).rand(5, 3)
-    old = controller(m)
-    state = old.state()
-    assert set(state) == {"predictorHistoryIsValid", "dt_nm1", "un", "unm1", "errorWeight_0"}
-    assert old.state_spaces()["errorWeight_0"] == "E" and old.state_spaces()["un"] == "U"
-    new = controller()
-    assert not np.array_equal(new.errorNorm[0].weight, old.errorNorm[0].weight)
-    new.set_state(state)
-    assert np.array_equal(new.errorNorm[0].weight, old.errorNorm[0].weight)
-    # the same error is the same norm
-    error = np.random.RandomState(2).rand(5, 3)
-    assert new.errorNorm[0].norm(error, 2) == old.errorNorm[0].norm(error, 2)
-    # without a predictor the weights are still carried; a controller with no error norm (BackwardEuler) carries none
-    old.useInitialGuessPredictor = False
-    assert set(old.state()) == {"errorWeight_0"}
-    old.errorNorm = None
-    assert old.state() is None

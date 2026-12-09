@@ -47,12 +47,15 @@ def compare(a, b):
         fb = fa.replace(a, b, 1)
         da, db = dict(np.load(fa)), dict(np.load(fb))
         for key in ('p_dof', 'u_dof', 'v_dof', 'vf'):
+            if key not in da or key not in db:
+                continue                                # the 3D deck records no flow dofs
             x, y = da[key], db[key]
             err = np.abs(x - y).max() / max(np.abs(y).max(), 1e-300)
             worst = max(worst, err)
             print('%s %-6s max |diff| / max |ref| = %.2e   (max |ref| = %.3e)' % (os.path.basename(fa), key, err, np.abs(y).max()))
         n = min(len(da['rnorm']), len(db['rnorm']))
-        print('%s residual calls: %d and %d; norms of the first %d agree to %.2e (relative)'
+        if n:
+          print('%s residual calls: %d and %d; norms of the first %d agree to %.2e (relative)'
               % (os.path.basename(fa), len(da['rnorm']), len(db['rnorm']), n,
                  np.abs(da['rnorm'][:n] - db['rnorm'][:n]).max() / np.abs(db['rnorm'][:n]).max()))
         for key in ('vof_dof', 'ncls_dof'):
@@ -400,9 +403,15 @@ def main(argv):
                     hist.setdefault('%s_%d' % (m.name, ci), []).append(np.array(u.dof, copy=True))
     NSmod.NS_base.postStep = post_step
     from proteus.cli import main as pro
-    case = os.path.join(HERE, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet.py')
     final = float(opts.get('T', 0.5))
-    ctx = 'final_time=%r dt_output=%r he=%r genMesh=True' % (final, final, he)
+    if opts.get('case', '2d') == '3d':
+        # damBreakLevelSet3D.py (row E): the flow is RANS3PF-family 3D proteus's, so ENGINE_MODELS=rdls (the generated RDLS is the one read in
+        # 3D); VOF, NCLS and MCorr fall back to proteus and are reported. The 3D deck has no genMesh option and writes its own poly.
+        case = os.path.join(HERE, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet3D.py')
+        ctx = 'final_time=%r dt_output=%r he=%r' % (final, final, he)
+    else:
+        case = os.path.join(HERE, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet.py')
+        ctx = 'final_time=%r dt_output=%r he=%r genMesh=True' % (final, final, he)
     wd = os.path.dirname(out)
     os.makedirs(wd, exist_ok=True)
     cwd = os.getcwd()
@@ -419,12 +428,13 @@ def main(argv):
     last = state['last']
     tl = os.path.join(wd, 'timeHistory.txt')
     nsteps = sum(1 for _ in open(tl)) if os.path.exists(tl) else -1
-    if last is not None:
+    if last is not None or hist['t']:          # the 3D deck's flow model is not recorded: the per-model histories are
+        last = last or {}
         extra = {name + '_dof': state[name]['u'] for name in ('vof', 'ncls', 'rdls', 'mcorr') if name in state and state[name]['u'] is not None}
         times = {'time_' + name: np.array(state[name]['time']) for name in ('vof', 'ncls', 'rdls', 'mcorr') if name in state}
         times.update({'time_' + name + '_generated': np.array(engines[name][0].clock.seconds) for name in ('rdls', 'mcorr') if name in engines})
         hists = {'hist_' + k: np.array(v) for k, v in hist.items()}
-        np.savez_compressed('%s.%d.npz' % (out, rank), rnorm=np.array(state['rnorm']), alpha=np.array(state['alpha']), t=np.array(final), nsteps=np.array(nsteps),
+        np.savez_compressed('%s.%d.npz' % (out, rank), rnorm=np.array(state['rnorm']), alpha=np.array(state.get('alpha', [])), t=np.array(final), nsteps=np.array(nsteps),
                             time_wall=np.array(wall), **times, **hists, **extra, **last)
     print('rank %d: status %s, %d residual calls' % (rank, status, state['calls']))
     if mode == 'shadow':

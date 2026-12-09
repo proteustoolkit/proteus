@@ -197,14 +197,12 @@ def test_a_moment_rotates_the_shape_about_its_barycenter_by_the_euler_recurrence
     assert body.ang_vel[2] < alpha * dt
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="RigidBody.setInertiaTensor converts It with np.array() and then asserts "
-                          "isinstance(It, float), which is never true, so a 2D body's inertia tensor cannot be set "
-                          "(found by C49 R4; kernel territory: C0)")
 def test_setInertiaTensor_of_a_2D_body_takes_a_float():
     body = _body_2d()
     body.setInertiaTensor(0.5)
-    assert body.It == 0.5
+    assert body.It == 0.5 and isinstance(body.It, float)
+    with pytest.raises(AssertionError):
+        body.setInertiaTensor([0.5, 0.5])        # a 2D shape takes a number, not an array
 
 
 def test_setInertiaTensor_in_3D_needs_a_3x3_array():
@@ -220,6 +218,24 @@ def test_setInertiaTensor_in_3D_needs_a_3x3_array():
     # moment of inertia about an axis: m * v^T It v for a unit vector in the shape's frame
     npt.assert_allclose(body.getInertia(vec=(0., 1., 0.)), 2. * 2.)
     npt.assert_allclose(body.getInertia(vec=(1., 1., 0.)), 2. * (1. + 2.) / 2.)
+
+
+def test_getInertia_about_a_pivot_adds_the_parallel_axis_term():
+    # about the barycenter (the default) and about a pivot at distance d: I = m (It + d^2) in 2D (It per unit mass)
+    body = _body_2d(mass=5., dim=(0.4, 0.2), coords=(1., 2.))
+    It = (0.4 ** 2 + 0.2 ** 2) / 12.
+    npt.assert_allclose(body.getInertia(), 5. * It)
+    npt.assert_allclose(body.getInertia(pivot=body.barycenter), 5. * It)
+    npt.assert_allclose(body.getInertia(pivot=body.Shape.barycenter + [0.2, 0.1, 0.]), 5. * (It + 0.05))
+    # 3D: the axis through the pivot, parallel to vec: m times the squared distance from the barycenter to the axis
+    d = PiecewiseLinearComplexDomain()
+    body = bd.RigidBody(Cuboid(d, dim=(1., 1., 1.), coords=(0., 0., 0.)))
+    body.setMass(2.)
+    body.setInertiaTensor(np.diag([1., 2., 3.]))
+    off = np.array([1., 0., 0.])
+    npt.assert_allclose(body.getInertia(vec=(0., 0., 1.), pivot=off), 2. * 3. + 2. * 1.)
+    npt.assert_allclose(body.getInertia(vec=(1., 0., 0.), pivot=off), 2. * 1.)          # the axis passes through it
+    npt.assert_allclose(body.getInertia(vec=(1., 1., 0.), pivot=off), 2. * 1.5 + 2. * 0.5)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -305,15 +321,11 @@ def test_imposed_sinusoidal_motion_brings_the_body_to_the_prescribed_position():
         _advance(model, dt)
         body.calculate()
         t = model.stepController.t_model_last
-        # RigidBody.imposeSinusoidalMotion uses the period through 2*3.14 (see the next test)
-        target = start + np.array([0.2 * np.sin(2. * 3.14 / 2. * t), 0.1 * np.sin(2. * 3.14 / 1. * t), 0.])
+        target = start + np.array([0.2 * np.sin(2. * np.pi / 2. * t), 0.1 * np.sin(2. * np.pi / 1. * t), 0.])
         npt.assert_allclose(body.Shape.barycenter, target, atol=1e-12)
-        npt.assert_allclose(body.rotation_euler[2], 0.3 * np.sin(2. * 3.14 / 1.5 * t), atol=1e-12)
+        npt.assert_allclose(body.rotation_euler[2], 0.3 * np.sin(2. * np.pi / 1.5 * t), atol=1e-12)
 
 
-@pytest.mark.xfail(strict=True, reason="RigidBody.imposeSinusoidalMotion uses 2 * 3.14 / T for the angular frequency "
-                                       "where PaddleBody.imposeSinusoidalMotion uses 2 * pi / T: the same prescribed "
-                                       "period gives a 0.05% different motion (found by C49 R4; C0)")
 def test_imposed_sinusoidal_motion_uses_two_pi_over_the_period():
     body = _body_2d(mass=5.)
     body.inputMotion(InputMotion=True, At=[0.2, 0., 0.], Tt=[2., 0., 0.])

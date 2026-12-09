@@ -136,7 +136,7 @@ class Shape(object):
         list_of_lists: list
         """
         assert len(list_of_lists[0]) == self.nd, 'must have be a list of: ' \
-            'lists of length ' + self.nd
+            'lists of length ' + str(self.nd)
 
     def _checkNd(self, array):
         """
@@ -195,8 +195,8 @@ class Shape(object):
         if regionFlags is not None:
             self._checkFlags(regionFlags)
         else:
-            regionFLags = self.regionFlags
-        assert len(regions) == len(regionFlags), 'regions and regionFLags'\
+            regionFlags = self.regionFlags
+        assert len(regions) == len(regionFlags), 'regions and regionFlags '\
             'must have the same length'
         self.regions = np.array(regions)
         self.regionFlags = np.array(regionFlags)
@@ -707,8 +707,8 @@ class Sphere(Shape):
                 if ((ii < nSectors and jj < nSectors) or
                     (ii>=nSectors and  jj>=nSectors)):
                     #top
-                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii+1,jj)],top_nodes[(ii+1,jj+1)]] ])
-                    facets.append([[top_nodes[(ii,jj)],top_nodes[(ii+1,jj+1)],top_nodes[(ii,jj+1)]]])
+                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii+1,jj+1)],top_nodes[(ii+1,jj)]] ])
+                    facets.append([[top_nodes[(ii,jj)],top_nodes[(ii,jj+1)],top_nodes[(ii+1,jj+1)]]])
                     nF+=2
                     #bottom
                     facets.append([[ bottom_nodes[(ii,jj)],bottom_nodes[(ii+1,jj)],bottom_nodes[(ii+1,jj+1)]] ])
@@ -716,8 +716,8 @@ class Sphere(Shape):
                     nF+=2
                 else:
                     #top
-                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii+1,jj)],top_nodes[(ii,jj+1)] ]])
-                    facets.append([[ top_nodes[(ii+1,jj)],top_nodes[(ii+1,jj+1)],top_nodes[(ii,jj+1)] ]])
+                    facets.append([[ top_nodes[(ii,jj)],top_nodes[(ii,jj+1)],top_nodes[(ii+1,jj)] ]])
+                    facets.append([[ top_nodes[(ii+1,jj)],top_nodes[(ii,jj+1)],top_nodes[(ii+1,jj+1)] ]])
                     nF+=2
                     #bottom
                     facets.append([[ bottom_nodes[(ii,jj)],bottom_nodes[(ii+1,jj)],bottom_nodes[(ii,jj+1)] ]])
@@ -840,7 +840,10 @@ class Cylinder(Shape):
         self.radius = radius
         self.height = height
         self.coords = np.array(coords)
-        self.barycenter = np.array(barycenter)
+        if barycenter is None:
+            self.barycenter = np.array(coords, dtype=float)
+        else:
+            self.barycenter = np.array(barycenter)
         self.nPoints = nPoints
         self.constructShape()
 
@@ -1366,6 +1369,9 @@ def _assembleGeometry(domain, BC_class):
     domain.barycenters = np.array([[0., 0., 0.]])
     start_flag = 0
     start_vertex = 0
+    # facets of each shape numbered after the vertices it shares with the
+    # shapes before it were merged (relative to the shape's start_vertex)
+    merged_facets = {}
     for shape in domain.shape_list:
         # --------------------------- #
         # ----- DOMAIN GEOMETRY ----- #
@@ -1401,7 +1407,7 @@ def _assembleGeometry(domain, BC_class):
         for i_s, vertex in enumerate(shape.vertices):
             if vertex.tolist() in domain.vertices:
                 vertices = np.delete(vertices, i_s-del_v, axis=0)
-                verticesFlags = np.delete(vertexFlags, i_s-del_v)
+                vertexFlags = np.delete(vertexFlags, i_s-del_v)
                 i_s -= del_v
                 del_v += 1
                 i_d = domain.vertices.index(vertex.tolist())
@@ -1412,13 +1418,15 @@ def _assembleGeometry(domain, BC_class):
                         elif i == i_s:
                             i[...] = i_d-start_vertex
                 if shape.facets is not None:
-                    for facet in shape.facets:
+                    for facet in facets:
                         for subfacet in facet:
                             for ind, ver in enumerate(subfacet):
                                 if ver > i_s:
                                     subfacet[ind] -= 1
                                 elif ver == i_s:
                                     subfacet[ind] = i_d-start_vertex
+        if shape.facets is not None:
+            merged_facets[id(shape)] = copy.deepcopy(facets)
         # adding shape geometry to domain
         domain.vertices += vertices.tolist()
         domain.vertexFlags += (vertexFlags+start_flag).tolist()
@@ -1462,7 +1470,7 @@ def _assembleGeometry(domain, BC_class):
             if shape.holes_ind is not None:
                     domain.holes_ind += (np.array(shape.holes_ind)+shape.start_facet).tolist()
             if shape.facets is not None:
-                facets = deepcopy(shape.facets)
+                facets = deepcopy(merged_facets[id(shape)])
                 if type(facets) is np.ndarray:
                     facets = facets.tolist()
                 for i, facet in enumerate(facets):
@@ -1472,14 +1480,14 @@ def _assembleGeometry(domain, BC_class):
                 # facets = (shape.facets+shape.start_vertex).tolist()
                 f_to_remove = []
                 f_to_add = []
-                facets_again = deepcopy(shape.facets)
+                facets_again = deepcopy(merged_facets[id(shape)])
                 if type(facets_again) is np.ndarray:
                     facets_again = facets_again.tolist()
                 for i, facet in enumerate(facets_again):
                     if i in list(shape.children.keys()):
                         for child in shape.children[i]:
                             child_seg = {}
-                            child_facs = deepcopy(child.facets)
+                            child_facs = deepcopy(merged_facets[id(child)])
                             if type(child_facs) is np.ndarray:
                                 child_facs = child_facs.tolist()
                             for child_fac in child_facs:
@@ -1487,7 +1495,7 @@ def _assembleGeometry(domain, BC_class):
                                 for j, v in enumerate(fac):
                                     if (fac[j-1], fac[j]) in child_seg:
                                         fn = child_seg[(fac[j-1], fac[j])]
-                                        f_to_merge = child.facets[fn][0]
+                                        f_to_merge = merged_facets[id(child)][fn][0]
                                         # reverse list
                                         f_to_merge = f_to_merge[::-1]
                                         # shift lists
@@ -1499,7 +1507,7 @@ def _assembleGeometry(domain, BC_class):
                                         f_to_add += [new_f]
                                     elif (fac[j], fac[j-1]) in child_seg:
                                         fn = child_seg[(fac[j], fac[i-1])]
-                                        f_to_merge = child.facets[fn][0]
+                                        f_to_merge = merged_facets[id(child)][fn][0]
                                         # shift lists
                                         f_to_merge = list(deque(f_to_merge).rotate(-f_to_merge.index(fac[j-1])))
                                         fac = list(deque(fac).rotate(-fac.index(fac[j])))
@@ -1509,7 +1517,7 @@ def _assembleGeometry(domain, BC_class):
                                         f_to_add += [new_f]
                                     else:
                                         child_seg[(fac[j-1], fac[j])] = j
-                            child_facets = deepcopy(child.facets)
+                            child_facets = deepcopy(merged_facets[id(child)])
                             if type(child_facets) is np.ndarray:
                                 child_facets = child_facets.tolist()
                             facets2 = [f[0] for k, f in enumerate(child_facets) if k not in f_to_remove]
@@ -3213,7 +3221,12 @@ class TankWithObstacles2D(Tank2D):
             # ---- Obstacle ---- #
             if self.hole is True:
                 vertices += obstacle
-                vertexFlags += [self.boundaryTags[start]
+                # an obstacle that starts in a corner takes the tag of the
+                # floor/ceiling there, as the corner vertices do (addCorner)
+                start_tag = start
+                if start in self.corners:
+                    start_tag = 'y-' if start in ('x-y-', 'x+y-') else 'y+'
+                vertexFlags += [self.boundaryTags[start_tag]
                                 for i in range(len(obstacle))]
             elif self.hole is False:
                 vertices += obstacle

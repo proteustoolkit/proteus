@@ -15,7 +15,7 @@ engine only, and there is no hand-written run to compare it with (RDLS's kernel 
 is the `_sglag` variant of the sub-problem; the driver keeps the previous level's a = df + dH at the points (`LagState`): the a of the
 last call of the previous accepted step, handed over by `commit()` (engine_run.py calls it from the model's postStep); before the first
 step there is none, and the first step uses its own a (tau as unlagged).
-What the spec states is checked against what the deck set on the kernel (shock capturing, lag, no porosity), as rans2p's configuration
+What the spec states is checked against what the deck set on the kernel (shock capturing, lag; porosity = the `vof_theta` variants, row E), as rans2p's configuration
 is: the engine does not guess. Not written: the entropy-viscosity / edge-based paths (STABILIZATION_TYPE 0 only), the moving mesh.
 """
 import numpy as np
@@ -43,12 +43,19 @@ def make(adrh, name, tau_lag=False, reference=False):
     ncls = name == 'ncls'
     lag = LagState()
 
+    def porous(d):
+        """VOF's call carries a porosity (q_porosity or ebqe_porosity_ext not 1 anywhere): the `vof_theta` variants, whose porosity is a
+        per-point input (ymf's `via: driver`). NCLS carries none."""
+        return not ncls and not (np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0))
+
     def functor(d):
         """The generated functor whose stated shock-capturing lag is the deck's: proteus evaluates the viscosity at the current iterate
         until its lag switches on (the first calls of a run), so there is a variant of the sub-problem for each (make_inputs.py:
-        `shock_capturing: {lagged: false}`). None if the spec has no such variant."""
+        `shock_capturing: {lagged: false}`). The porosity is a variant too (`vof_theta`): a field of the point data. None if the spec has
+        no such variant."""
         nS = d['mesh_l2g'].shape[1] - 1
-        for fname in (name + ('_sglag' if tau_lag else ''), name + ('_unlagged_sglag' if tau_lag else '_unlagged')):
+        base = name + ('_theta' if porous(d) else '')
+        for fname in (base + ('_sglag' if tau_lag else ''), base + ('_unlagged_sglag' if tau_lag else '_unlagged')):
             try:
                 info = adrh.functor_info(fname, nS)
                 if info['scLagged'] == bool(d['lag_shockCapturing']) and info['subgridLagged'] == bool(tau_lag):
@@ -61,8 +68,6 @@ def make(adrh, name, tau_lag=False, reference=False):
         """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
         if functor(d) is None:
             return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
-        if not ncls and not (np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0)):
-            return False, 'porosity: the generated vof states none (MCorr\'s is the lifted one)'
         return True, ''
 
     def check_configuration(d):
@@ -75,12 +80,11 @@ def make(adrh, name, tau_lag=False, reference=False):
         stated = {'shockCapturingDiffusion': info['scFactor'], 'sc_alpha': info['scBeta'], 'sc_uref': info['scReference']}
         for k, v in stated.items():
             assert float(d[k]) == v, '%s: the deck sets %r, the spec states %r' % (k, d[k], v)
-        assert info['nFields'] == nS, 'the functor reads the velocity only (no porosity in the spec)'
+        assert info['nFields'] == nS + (1 if porous(d) else 0), 'the functor reads the velocity, and the porosity if it has one'
         if ncls:
             assert int(d['PURE_BDF']) == 0
         else:
             assert (d['phi_solid'] > 0).all() and (d['ebqe_phi_s'] > 0).all() and int(d['useExact']) == 0
-            assert np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0)
 
     def point_volumes(d):
         l2g, X = d['mesh_l2g'], d['mesh_dof']
@@ -105,6 +109,8 @@ def make(adrh, name, tau_lag=False, reference=False):
         nS = l2g.shape[1] - 1
         qp = np.ascontiguousarray(d['u_trial_ref'][:, 1:])          # P1: the basis values at a point are its barycentric coordinates
         fields = np.ascontiguousarray(d['velocity'][..., :nS])
+        if porous(d):                         # fields (v, theta): proteus's q_porosity, m = theta u, f = theta v u
+            fields = np.ascontiguousarray(np.concatenate([fields, np.asarray(d['q_porosity'])[..., None]], axis=-1))
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
         # static mesh: proteus's history term is beta * dV_last / dV with dV_last the same dV
         args = (functor(d), nS, xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'], d['elementDiameter'],
@@ -116,7 +122,7 @@ def make(adrh, name, tau_lag=False, reference=False):
             lag.last = np.array(lag.now, copy=True)
         out = adrh.generated_supg_lag(*args, lag.last)
         lag.now = np.asarray(out[5])
-        if reference and nS == 2 and bool(d['lag_shockCapturing']):
+        if reference and nS == 2 and bool(d['lag_shockCapturing']) and not porous(d):
             # an independent numpy transcription of the lagged element residual (the viscosity is the lagged one: numDiffLast)
             import supg_reference
             element = supg_reference.ncls_element if ncls else supg_reference.vof_element
@@ -134,6 +140,8 @@ def make(adrh, name, tau_lag=False, reference=False):
         k = np.ascontiguousarray(d['elementBoundaryLocalElementBoundariesArray'][ebN, 0], dtype=np.int32)
         xi = np.ascontiguousarray(d['u_trial_trace_ref'][:, :, 1:])
         v = np.ascontiguousarray(d['ebqe_velocity_ext'][..., :nS])
+        if porous(d):                         # (v, theta) at the face points
+            v = np.ascontiguousarray(np.concatenate([v, np.asarray(d['ebqe_porosity_ext'])[..., None]], axis=-1))
         isD, g = d['isDOFBoundary_u'], d['ebqe_bc_u_ext']
         isF = d['isFluxBoundary_u'] if not ncls else np.zeros_like(isD)
         gF = d['ebqe_bc_flux_u_ext'] if not ncls else np.zeros_like(g)
@@ -162,7 +170,7 @@ def make(adrh, name, tau_lag=False, reference=False):
         np.add.at(r, d['r_l2g'][eN].ravel(), Rf.ravel())
         uq = ue @ np.asarray(d['u_trial_ref']).T                       # u at the points (nE, nQ)
         d['q_u'][:] = uq.reshape(d['q_u'].shape)
-        d['q_m'][:] = uq.reshape(d['q_m'].shape)
+        d['q_m'][:] = (uq * np.asarray(d['q_porosity']).reshape(uq.shape) if porous(d) else uq).reshape(d['q_m'].shape)   # m = theta u
         d['q_numDiff_u'][:] = numDiff.reshape(d['q_numDiff_u'].shape)
         d['cfl'][:] = cfl.reshape(d['cfl'].shape)
         if ncls:

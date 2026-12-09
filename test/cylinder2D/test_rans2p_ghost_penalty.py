@@ -28,12 +28,14 @@ CASES = {
     '2d': ('ibm_rans2p', 'T=0.02 onlySaveFinalSolution=True', 0.12),
     '3d': ('ibm_rans2p_3D', 'T=0.02 onlySaveFinalSolution=True genMesh=False Refinement=7', 0.08),
 }
-# the values of the per-dof std::map assembly (b9d98f5d), residual then Jacobian; the jumpPenalty build agrees to 1e-15
+# residual then Jacobian. The residual is the per-dof std::map assembly's (b9d98f5d) to 1e-15. The Jacobian is recorded with
+# useExact set before the model is built: the pins of b9d98f5d came from a flag set afterwards, on a pattern without the
+# ghost-penalty slots (J vs FD of the 2D deck: 4.5e-4 now, 1.2e-1 then)
 PINNED = {
     '2d': ([2.9100900972465658, -1.2650302853880007, -138.63059745666038],
-           [14.501532583231377, 42.4842380157602, 116820.16600572805]),
+           [14.46662592001157, 42.4842380157602, 198460.08562287956]),
     '3d': ([1.23781106813492, -0.04057353778230391, 30.157917770112114],
-           [18.256164034910746, 296.47672330919784, 2256185.437234731]),
+           [18.25141584822907, 296.47672330919784, 3500602.9846855644]),
 }
 
 
@@ -59,9 +61,6 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
     seen = {}
 
     def residual(self, u, r):
-        if radius is not None:
-            self.coefficients.ball_radius[:] = radius
-        self.coefficients.useExact = True
         X = np.asarray(self.mesh.nodeArray)
         seen['margin'] = np.abs(np.linalg.norm(X - self.coefficients.ball_center[0], axis=1)
                                 - self.coefficients.ball_radius[0]).min()
@@ -88,6 +87,14 @@ def test_ghost_penalty_through_jumpPenalty(case, opts, monkeypatch):
             nList.append(importlib.import_module(package + '.' + nModule))
             if pList[-1].name is None:
                 pList[-1].name = pModule
+            # useExact is part of the model's construction (it fixes the Jacobian's sparsity pattern, and RANS2P refuses a Jacobian when
+            # it was changed afterwards), so it is set on the p module's coefficients before the model is built. The coefficients are made
+            # when the p module is first imported, which another test of the same process may have done already: set here, not in a wrapper
+            # of Coefficients.__init__ (CI's worker had imported the deck: no cut cells, the residual 2.46 instead of 2.91)
+            if type(pList[-1].coefficients).__module__ == 'proteus.kernels.RANS2P':
+                monkeypatch.setattr(pList[-1].coefficients, 'useExact', True)
+                if radius is not None:
+                    monkeypatch.setattr(pList[-1].coefficients, 'ball_radius', np.full_like(pList[-1].coefficients.ball_radius, radius))
         sList = so.sList if so.sList != [] else [default_s for _ in so.pnList]
         so.name += '_ghost_penalty'
         opts.gatherArchive = True

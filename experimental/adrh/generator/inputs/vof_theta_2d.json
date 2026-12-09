@@ -1,0 +1,99 @@
+{
+ "kernel": "VofTheta",
+ "dim": 2,
+ "subproblem": "vof",
+ "adr": {
+  "dim": 2,
+  "components": [
+   "χh"
+  ],
+  "equations": [
+   {
+    "component": "χh",
+    "mass": {
+     "m": "χh*θ",
+     "dm": {
+      "χh": "θ"
+     },
+     "depends_on": {
+      "χh": "linear"
+     }
+    },
+    "advection": {
+     "f": [
+      "χh*v_0*θ",
+      "χh*v_1*θ"
+     ],
+     "df": {
+      "χh": [
+       "v_0*θ",
+       "v_1*θ"
+      ]
+     },
+     "depends_on": {
+      "χh": "linear"
+     }
+    }
+   }
+  ]
+ },
+ "reads": {
+  "v": {
+   "at": "current_step",
+   "via": "flow",
+   "components": [
+    "v_0",
+    "v_1"
+   ]
+  },
+  "θ": {
+   "at": "current_step",
+   "via": "driver",
+   "components": [
+    "θ"
+   ]
+  }
+ },
+ "stabilization": {
+  "method": "SUPG",
+  "tau": "metric",
+  "lagged": false,
+  "shock_capturing": {
+   "factor": 0.5,
+   "beta": 1.5,
+   "reference": 1.0,
+   "lagged": true
+  }
+ },
+ "coefficient_roles": {
+  "porosity": "θ"
+ },
+ "regularized": {
+  "heaviside": {
+   "by": "smoothed_heaviside",
+   "width": "1.5*h"
+  }
+ },
+ "unknowns": {
+  "χh": [
+   "χh"
+  ]
+ },
+ "time_integration": "backward_euler",
+ "finite_element": {
+  "fields": {
+   "family": "CG",
+   "order": 1
+  }
+ },
+ "mesh_symbols": [],
+ "boundary_conditions": [
+  {
+   "type": "dirichlet",
+   "variable": "χ",
+   "region": "top",
+   "only": "inflow",
+   "kind": "strong"
+  }
+ ]
+}

@@ -11,16 +11,16 @@
    {
     "component": "φ",
     "reaction": {
-     "r": "1 - 2*(Sx/2 + 1/2)",
+     "r": "1 - 2*H_φs",
      "dr": {},
      "depends_on": {}
     },
     "hamiltonian": {
-     "H": "2*numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)*(Sx/2 + 1/2) - numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)",
+     "H": "2*numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)*H_φs - numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)",
      "dH": {
       "φ": [
-       "2*grad_φ_0*(Sx/2 + 1/2)/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2) - grad_φ_0/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)",
-       "2*grad_φ_1*(Sx/2 + 1/2)/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2) - grad_φ_1/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)"
+       "2*grad_φ_0*H_φs/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2) - grad_φ_0/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)",
+       "2*grad_φ_1*H_φs/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2) - grad_φ_1/numpy.sqrt(grad_φ_0**2 + grad_φ_1**2)"
       ]
      },
      "depends_on": {
@@ -58,12 +58,12 @@
     "φs"
    ]
   },
-  "Sx": {
+  "H_φs": {
    "at": "current_step",
    "via": "driver",
-   "of": "φ",
+   "of": "φs",
    "components": [
-    "Sx"
+    "H_φs"
    ]
   }
  },

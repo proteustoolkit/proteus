@@ -60,7 +60,19 @@ def init(self, so, pList, nList, *args, **kwargs):
                 if KINDS in ("none", "mixed"):
                     p.advectiveFluxBoundaryConditions = {ci: (_open_has_no_flux(s, KINDS) if callable(s) else s) for ci, s in p.advectiveFluxBoundaryConditions.items()}
                     p.diffusiveFluxBoundaryConditions = {ci: {ck: _open_has_no_flux(s, KINDS) for ck, s in d.items()} for ci, d in p.diffusiveFluxBoundaryConditions.items()}
-    return _init(self, so, pList, nList, *args, **kwargs)
+    out = _init(self, so, pList, nList, *args, **kwargs)
+    if os.environ.get("JAC_USEEXACT_LATE"):
+        # useExact set AFTER the models were built (the Jacobian's sparsity pattern has no slots for the ghost couplings): 'noguard' switches
+        # RANS2P's refusal (LevelModel._checkUseExactUnchanged) off to measure what the guard prevents
+        for m in self.modelList:
+            for lm in m.levelModelList:
+                if hasattr(lm, "_checkUseExactUnchanged"):
+                    lm.coefficients.useExact = True
+                    if os.environ.get("JAC_BALL_RADIUS"):
+                        lm.coefficients.ball_radius[:] = float(os.environ["JAC_BALL_RADIUS"])
+                    if os.environ["JAC_USEEXACT_LATE"] == "noguard":
+                        lm._checkUseExactUnchanged = lambda: None
+    return out
 
 
 NS.NS_base.__init__ = init
@@ -94,4 +106,10 @@ def calculateSolution(self, *args, **kwargs):
 
 
 NS.NS_base.calculateSolution = calculateSolution
-runpy.run_path(os.path.join(HERE, "step_retry_mpi.py"), run_name="__main__")
+if os.environ.get("JAC_SCRIPT"):
+    # a case that builds its own NumericalSolution (a file next to this one, run as __main__ in the working directory): the
+    # ElastoPlastic kernel, whose decks are in-process scripts and not parun decks
+    sys.path.insert(0, HERE)
+    runpy.run_path(os.path.join(HERE, os.environ["JAC_SCRIPT"]), run_name="__main__")
+else:
+    runpy.run_path(os.path.join(HERE, "step_retry_mpi.py"), run_name="__main__")

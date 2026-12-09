@@ -140,9 +140,11 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     _state_quadrature = ("strain0", "strain_last", "plasticStrain", "plasticStrain_last")
 
     def state(self):
-        """The load-stepping history (measured, test/solid_mechanics/test_hotstart_solid.py) and, read from the code and
-        not measured (no strength-reduction deck is small enough to run), the strength reduction's: the factor SRF, the
-        gravity-step counter and the strength parameters it scaled in place."""
+        """The load-stepping history (measured, test/solid_mechanics/test_hotstart_solid.py) and the strength reduction's:
+        the factor SRF, the gravity-step counter and the strength parameters it scaled in place (measured, C14 round 6,
+        test/solid_mechanics/test_hotstart_srf.py: a K0 soil column, two gravity steps and six reductions, a hot start
+        after the fourth is bitwise the straight run, properties, dofs, plastic strain and SRF 1.3). A failed solve is
+        not retried (Newton_controller has no dt), so there is no retried step to compare."""
         if not hasattr(self, "cq") or not hasattr(self, "cebqe"):
             return None
         st = {"SRF": float(self.SRF), "gravityStep": int(self.gravityStep),

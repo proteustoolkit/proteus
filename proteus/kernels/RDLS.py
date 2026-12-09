@@ -18,18 +18,52 @@ import proteus.Transport
 import proteus.TransportCoefficients
 
 class SubgridError(proteus.SubgridError.SGE_base):
-    def __init__(self, coefficients, nd):
-        proteus.SubgridError.SGE_base.__init__(self, coefficients, nd, False)
+    """The redistancing SUPG's subgrid error: the kernel computes tau and the residual terms itself.
+
+    ``lag=False`` (the default): ``dH_sge`` is ``dH``, tau takes the Hamiltonian's derivative of the current iterate.
+    ``lag=True``: ``dH_sge`` is its own array, copied from ``dH`` once per accepted step (``updateSubgridErrorHistory``,
+    and the two evaluations ``Coefficients.preStep`` makes after resetting the level set), and the kernel's
+    ``lag_subgridError = 1`` takes tau's dH from it; the residual and the adjoint keep the current dH."""
+    def __init__(self, coefficients, nd, lag=False):
+        proteus.SubgridError.SGE_base.__init__(self, coefficients, nd, lag)
 
     def initializeElementQuadrature(self, mesh, t, cq):
+        self.cq = cq
         for ci in range(self.nc):
-            cq[('dH_sge', ci, ci)] = cq[('dH', ci, ci)]
+            if self.lag:
+                cq[('dH_sge', ci, ci)] = cq[('dH', ci, ci)].copy()
+            else:
+                cq[('dH_sge', ci, ci)] = cq[('dH', ci, ci)]
 
     def calculateSubgridError(self, q):
         pass
 
     def updateSubgridErrorHistory(self, initializationPhase=False):
-        pass
+        if self.lag:
+            for ci in range(self.nc):
+                self.cq[('dH_sge', ci, ci)][:] = self.cq[('dH', ci, ci)]
+
+    def state(self):
+        """The lagged dH_sge, and the dH it is refreshed from; None when not lagging (dH_sge is then dH itself).
+
+        RDLS's ``calculateCoefficients`` and ``calculateElementResidual`` do nothing, so the two evaluations ``Coefficients.preStep`` makes
+        only copy ``q[('dH', 0, 0)]`` into ``dH_sge`` (``updateSubgridErrorHistory``): the dH the previous residual evaluation left, which
+        is the last iterate of the previous solve. A retried step whose failed attempt had solved read that attempt's dH, not the one
+        the step started with (the end of the run 0.58 off in the pressure), so dH is state too."""
+        if not self.lag:
+            return None
+        state = {}
+        for ci in range(self.nc):
+            state['dH_sge_%d' % ci] = np.array(self.cq[('dH_sge', ci, ci)], copy=True)
+            state['dH_%d' % ci] = np.array(self.cq[('dH', ci, ci)], copy=True)
+        return state
+
+    def set_state(self, state):
+        if self.lag and state:
+            for ci in range(self.nc):
+                self.cq[('dH_sge', ci, ci)][:] = state['dH_sge_%d' % ci]
+                if 'dH_%d' % ci in state:               # an archive from before dH was kept has only the lagged copy
+                    self.cq[('dH', ci, ci)][:] = state['dH_%d' % ci]
 
 
 class ShockCapturing(proteus.ShockCapturing.ShockCapturing_base):

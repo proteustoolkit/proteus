@@ -574,6 +574,12 @@ class NS_base(object):  # (HasTraits):
         for p,n,s,mlMesh,index \
             in zip(self.pList,self.nList,self.sList,self.mlMesh_nList,list(range(len(self.pList)))):
 
+            # a deck that does not set ``l_atol_res`` gets 1e-3 of its own ``nl_atol_res`` (default_n.l_atol_res is None):
+            # resolved here, after the n file has set ``nl_atol_res``. The old default 1.0 let the Krylov solver accept
+            # a zero update whenever the residual was below 1 (every article deck with a small nl_atol_res)
+            if n.l_atol_res is None and n.nl_atol_res is not None:
+                n.l_atol_res = 1.0e-3 * n.nl_atol_res
+
             if self.so.needEBQ_GLOBAL:
                 n.needEBQ_GLOBAL = True
 
@@ -798,10 +804,16 @@ class NS_base(object):  # (HasTraits):
                 getattr(av, "calculate_initial_solution", lambda: None)()
         if self.opts.hotStart:
             if time >= self.tnList[-1] - 1.0e-5:
-                logEvent("Modifying time interval to be tnList[-1] + tnList since tnList hasn't been modified already")
-                ndtout = len(self.tnList)
+                # The archive's step is the run's final time (or later): there is nothing left to compute, and the
+                # archive already holds this step with its solver state. The old code shifted the output times by
+                # ``time`` and ran the whole deck again (a hot start at T went on to 2T). The models are still built
+                # and initialized below with a first interval after ``time`` (their step controllers read it), but
+                # no interval is stepped and nothing is written.
+                logEvent("Hot start at t = %g, the final time %g: nothing to compute, the archive is left as it is" %
+                         (time, self.tnList[-1]), level=0)
                 self.tnList = [time + i for i in self.tnList]
                 self.tnList.insert(1, 0.9*self.tnList[0]+0.1*self.tnList[1])
+                self._hotStartedAtFinalTime = True
 
             else:
                 tnListNew=[time]
@@ -1041,7 +1053,8 @@ class NS_base(object):  # (HasTraits):
         numTimeSteps=0
         start=0
 
-        for (self.tn_last,self.tn) in zip(self.tnList[:-1],self.tnList[1:]):
+        intervals = [] if getattr(self, "_hotStartedAtFinalTime", False) else zip(self.tnList[:-1], self.tnList[1:])
+        for (self.tn_last,self.tn) in intervals:
             logEvent("==============================================================",level=0)
             logEvent("Solving over interval [%12.5e,%12.5e]" % (self.tn_last,self.tn),level=0)
             logEvent("==============================================================",level=0)
