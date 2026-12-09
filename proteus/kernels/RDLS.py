@@ -44,15 +44,26 @@ class SubgridError(proteus.SubgridError.SGE_base):
                 self.cq[('dH_sge', ci, ci)][:] = self.cq[('dH', ci, ci)]
 
     def state(self):
-        """The lagged dH_sge, the only history this class keeps; None when not lagging (dH_sge is then dH itself)."""
+        """The lagged dH_sge, and the dH it is refreshed from; None when not lagging (dH_sge is then dH itself).
+
+        RDLS's ``calculateCoefficients`` and ``calculateElementResidual`` do nothing, so the two evaluations ``Coefficients.preStep`` makes
+        only copy ``q[('dH', 0, 0)]`` into ``dH_sge`` (``updateSubgridErrorHistory``): the dH the previous residual evaluation left, which
+        is the last iterate of the previous solve. A retried step whose failed attempt had solved read that attempt's dH, not the one
+        the step started with (the end of the run 0.58 off in the pressure), so dH is state too."""
         if not self.lag:
             return None
-        return {'dH_sge_%d' % ci: np.array(self.cq[('dH_sge', ci, ci)], copy=True) for ci in range(self.nc)}
+        state = {}
+        for ci in range(self.nc):
+            state['dH_sge_%d' % ci] = np.array(self.cq[('dH_sge', ci, ci)], copy=True)
+            state['dH_%d' % ci] = np.array(self.cq[('dH', ci, ci)], copy=True)
+        return state
 
     def set_state(self, state):
         if self.lag and state:
             for ci in range(self.nc):
                 self.cq[('dH_sge', ci, ci)][:] = state['dH_sge_%d' % ci]
+                if 'dH_%d' % ci in state:               # an archive from before dH was kept has only the lagged copy
+                    self.cq[('dH', ci, ci)][:] = state['dH_%d' % ci]
 
 
 class ShockCapturing(proteus.ShockCapturing.ShockCapturing_base):

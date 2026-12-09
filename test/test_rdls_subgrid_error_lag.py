@@ -47,7 +47,7 @@ def test_the_lagged_dH_is_state():
     qa = _q(1)
     a.initializeElementQuadrature(None, 0.0, qa)
     state = a.state()
-    assert set(state) == {"dH_sge_0"}
+    assert set(state) == {"dH_sge_0", "dH_0"}
     assert state["dH_sge_0"] is not qa[("dH_sge", 0, 0)]                          # a copy
     b = RDLS.SubgridError(_coefficients(), 2, lag=True)
     qb = _q(2)
@@ -55,3 +55,21 @@ def test_the_lagged_dH_is_state():
     b.set_state(state)
     np.testing.assert_array_equal(qb[("dH_sge", 0, 0)], qa[("dH_sge", 0, 0)])
     assert state["dH_sge_0"] is not qb[("dH_sge", 0, 0)]
+
+
+def test_dH_is_state_too_it_is_what_the_next_step_lags():
+    """RDLS's calculateCoefficients/calculateElementResidual do nothing, so the step's start copies whatever dH the last residual left into
+    dH_sge: a retried step must find the dH of its start, not of the failed attempt's last iterate."""
+    sge = RDLS.SubgridError(_coefficients(), 2, lag=True)
+    q = _q(1)
+    sge.initializeElementQuadrature(None, 0.0, q)
+    q[("dH", 0, 0)][:] = 3.0
+    start = sge.state()
+    q[("dH", 0, 0)][:] = 9.0                                                      # the failed attempt's solve
+    sge.updateSubgridErrorHistory()
+    sge.set_state(start)                                                           # the retry
+    assert (q[("dH", 0, 0)] == 3.0).all()
+    sge.updateSubgridErrorHistory()                                                # the retried step's start
+    assert (q[("dH_sge", 0, 0)] == 3.0).all()
+    sge.set_state({"dH_sge_0": start["dH_sge_0"]})                                 # an older archive: the lagged copy alone
+    np.testing.assert_array_equal(q[("dH_sge", 0, 0)], start["dH_sge_0"])
