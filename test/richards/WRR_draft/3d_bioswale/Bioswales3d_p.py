@@ -346,6 +346,10 @@ coefficients = Richards.Coefficients(nd,
                                      cK=1.0,
                                      # OUTPUT quantDOFs
                                      outputQuantDOFs=False,
+                                     # Dirichlet rows imposed strongly: with the weak (IIPG exterior flux) imposition Newton
+                                     # stalls at t ~ 1e-4 (residual plateau at 0.18, dt -> 1e-10), whatever the linear
+                                     # solver, mesh, stabilisation, seepage face or FCT; strong, the first output interval passes
+                                     forceStrongConditions=True,
                                      getSeepageFace=getSeepageFace)
 
 
