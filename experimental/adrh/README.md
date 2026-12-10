@@ -1012,7 +1012,7 @@ Three lifted refusals, all with the same rule as before: the engine answers, and
   (exterior face points) to the fields; the porosity refusal and the asserts that stood in for it are gone, and a VOF call with `theta = 1` still takes `vof` (bitwise). The numpy reference is skipped when porous.
 * **3D RDLS**: `supported` no longer refuses `nS != 2`. The generated `rdls_proteus[_sglag]` and `rdls_proteus_exact[_sglag]` exist in 3D (`rdls_proteus*_3d.json`); `rdls_sign` already did.
   `engine_run.py ... case=3d` runs `test/TwoPhaseFlow/damBreakLevelSet3D.py` (its flow model is proteus's 3D one: `ENGINE_MODELS=rdls`; the other models stay proteus's and the log says so).
-* **Still refused / still proteus's**: MCorr in 3D (the mcorr engine path), MCorr's own `useExact` (design note `C19_MCORR_USEEXACT_DESIGN_NOTE_2026-12-08.md`, outside the repo), a solid in the domain.
+* **Still refused / still proteus's**: (MCorr in 3D: lifted in the 3D round below,) MCorr's own `useExact` (design note `C19_MCORR_USEEXACT_DESIGN_NOTE_2026-12-08.md`, outside the repo), a solid in the domain.
 
 **Measured** (Mac arm64, `conda-dev-mpich`, pinned partition; engine against proteus's kernels in the same run):
 * unit (`generator_test.py` 3b5, 3d): VOF with theta varying vs the hand-written VOF 1.4e-16 (2D, 1.3e-15 3D), theta = 1 bitwise `vof` / `vof_unlagged`, `aLast = a` bitwise, the lagged Jacobian vs central
@@ -1029,3 +1029,32 @@ Three lifted refusals, all with the same rule as before: the engine answers, and
   per step, RDLS 6.9e-13 (1.8e-12 absolute on a field of 2.6), and the proteus-computed models that see it, NCLS 6.9e-13, VOF 7.2e-13, MCorr 2.9e-11, RANS 5.8e-13 to 1.0e-12. `check`, 1 rank: residual 5.7e-14 absolute
   (3.4e-16 of the run's largest), Jacobian 2.8e-15, `q_numDiff_u` 3.9e-12, `q_dH` 2.2e-12. With `rdls_exact=1` (the sign changes the RDLS dofs by 5.8e-3 against the regularized run): 6.9e-13 per step, residual 5.7e-14, Jacobian 2.8e-15.
   2 ranks: RDLS 6.9e-13, residual 5.7e-14 and 2.8e-14 (ranks 1 and 0), Jacobian 3.0e-15, all calls answered on both. RDLS kernel-call time 0.175 vs 0.309 s (0.204 in the functors), wall 8.98 vs 9.12 s; 2 ranks 13.88 vs 14.45 s.
+
+## 3D VOF, NCLS and MCorr in a run; a fine 3D case (row E, wave 12-09, `c19-3d`)
+
+The 3D run answers four models from generated functors: **VOF, NCLS, RDLS and MCorr** (`engine_run.py ... case=3d`, default `ENGINE_MODELS=vof,ncls,rdls,mcorr`; the flow of `damBreakLevelSet3D.py` is
+the RANS3PF family, proteus's). New generator inputs, written by `make_inputs.py` from the same ymf spec re-dimensioned to 3D (the 2D inputs and every old byte of `generated.h` are unchanged): `vof_3d`,
+`ncls_3d`, `mcorr_3d`, and `vof_unlagged_3d`, `ncls_unlagged_3d` (the start-up calls, before the shock-capturing lag switches on). `engine_scalar.py`'s point volumes are the tetrahedron's
+`|det J|`; `engine_level.py` no longer refuses MCorr in 3D. Still refused in 3D, by name: MCorr with a porosity (`mcorr_theta` has no 3D input), VOF with a porosity (the 3D `porous_vof` takes the
+porous spec's own layout, not the run's `q_porosity`: the call stays proteus's and the log says so), a solid, `useExact`.
+
+**Tolerances.** Per call (`check` mode: the engine answers each call on a copy, proteus's kernel drives the run): residual 1e-12 of the run's largest entry, Jacobian 1e-10 relative, outputs 1e-9
+relative (`q_numDiff_u` of the not-lagged start-up calls, which are tiny numbers differenced, 1e-8). Per step and final (`engine` vs `proteus`, same run): 1e-9 of the step's field maximum
+(`compare`'s gate), MCorr in addition 1e-12 absolute (its field is 1e-4 to 1e-3).
+
+**Measured** (`damBreakLevelSet3D`, he = 0.2, T = 0.2, 19 steps, Mac arm64, pinned partition; engine vs proteus in the same run):
+* `check`, 1 rank: all calls answered (VOF 43, NCLS 61, RDLS 61, MCorr 42); residual relative to the run's largest 1.3e-14 / 3.0e-16 / 3.4e-16 / 3.7e-15; Jacobian 1.3e-12 / 4.0e-16 / 2.8e-15 / 3.9e-16.
+* per step, 1 rank: VOF 7.2e-13, NCLS 6.9e-13, RDLS 6.9e-13, MCorr 2.9e-11 (7.6e-15 absolute, field 9.8e-4); final step the same except MCorr 2.9e-12. 2 ranks: 7.3e-13 / 6.9e-13 / 6.9e-13 / 3.1e-11 (7.3e-15), all answered on both ranks.
+* unit (`generator_test.py`): 3D VOF / NCLS / MCorr vs the hand-written functors 0 / 1.4e-16 / 8.8e-17 (random tetrahedra), not-lagged = lagged-with-its-own-viscosity bitwise in 3D, `generated.h` = the generator's output.
+
+**Fine case** (ceds-model, 192 cores shared with CI: load 28 to 48 during the runs; `proteus-ci-main` env, extensions rebuilt in the tree first): he = 0.05 (86 867 nodes, 498 702 tetrahedra, about
+1 800 nodes per rank), T = 0.2, 47 steps, 48 ranks, pinned partition; three runs of 18 to 20 minutes (proteus, engine, check):
+* `check` (all 48 ranks print; the two shown are 0 and 47): VOF 143 calls, NCLS 189, RDLS 145, MCorr 98, **every call answered by the engine on every rank**. Residual relative to the run's largest: VOF 1.4e-14 to 1.8e-14, NCLS 3.8e-16
+  to 4.4e-16, RDLS 3.0e-16 to 4.2e-16, MCorr 2.4e-15 to 2.7e-15. Jacobian: VOF 6.9e-12 (the 8 not-lagged start-up calls; 4.4e-16 on the lagged ones), NCLS 5.5e-16, RDLS 8.9e-16, MCorr 4.5e-16.
+* engine vs proteus per step, worst over the 48 ranks (worst step; final step): VOF 2.1e-12 (1.6e-12), NCLS 4.4e-13 (4.0e-13), RDLS 4.4e-13 (4.0e-13), MCorr 7.5e-11 (1.5e-11; 1.2e-15 absolute on a field of 1.4e-4). The
+  proteus-computed flow (4 fields) sees it at 3.5e-13 to 3.1e-12. All within the stated tolerances.
+* **Kernel-call time** (residual + Jacobian calls, s, the rank's own, worst rank; proteus's C++ kernel vs the engine): VOF 16.8 vs 15.5, NCLS 18.3 vs 20.7, RDLS 9.5 vs 13.8 (5.6 in the generated functors), MCorr 5.4 vs 6.0
+  (2.0 in the functors). The four models' kernel calls are 50 s of a 1 152 s run (4%) in proteus, 56 s of 1 059 s with the engine: the flow's RANS3PF assembly and solves are the other 96%. The engine's numpy glue
+  (scatter into the CSR arrays, point data) costs what the C++ kernels save on VOF and loses on NCLS/RDLS/MCorr, as in 2D; the two wall times differ by the run-to-run noise of a shared machine (the engine run
+  was the lighter one), not by the kernels.
+* he = 0.1 (8 ranks, 30 steps): VOF 1.2e-12, NCLS 6.5e-13, RDLS 6.5e-13, MCorr 9.2e-11 (4.1e-15 absolute); 88 / 118 / 94 / 64 calls all answered; kernel-call time VOF 5.2 vs 4.5, NCLS 5.9 vs 6.1, RDLS 3.3 vs 3.8, MCorr 1.8 vs 1.7 s of 184 vs 173 s.

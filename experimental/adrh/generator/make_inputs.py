@@ -45,7 +45,7 @@ def redimension(doc, dim, depth=0.6):
     return doc
 
 
-SPECS = (("dambreak_formulation.ymf", "", (2,)), ("dambreak_porous.ymf", "Porous", (2, 3)))
+SPECS = (("dambreak_formulation.ymf", "", (2, 3)), ("dambreak_porous.ymf", "Porous", (2, 3)))
 
 
 def constructed(doc, equation, lagged=None):
@@ -251,8 +251,10 @@ def main(fixtures, only=None):
         sub = next(s for s in split["subproblems"] if s["name"] == "ncls")
         write("%s_2d" % name, kernel_input(split, sub, name.title()))
     for name in ("vof", "ncls"):
-        split = split_problem(shock_unlagged(base, name), DISCRETIZATION)
-        write("%s_unlagged_2d" % name, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name), name.title() + "Unlagged"))
+        for dim in (2, 3):                     # row E: the 3D run's start-up calls (the shock-capturing viscosity not lagged yet)
+            split = split_problem(shock_unlagged(redimension(base, dim), name), DISCRETIZATION)
+            assert split["dim"] == dim
+            write("%s_unlagged_%dd" % (name, dim), kernel_input(split, next(s for s in split["subproblems"] if s["name"] == name), name.title() + "Unlagged"))
     # the scalar SUPG lag: tau from the previous time level's advective velocity, with the shock-capturing lag as stated and not lagged
     for name in ("vof", "ncls"):
         for suffix, make in (("_sglag", lambda d, n: d), ("_unlagged_sglag", shock_unlagged)):
@@ -298,6 +300,8 @@ def main(fixtures, only=None):
             split = split_problem(redimension(doc, dim), DISCRETIZATION)
             assert split["dim"] == dim
             for sub in split["subproblems"]:
+                if sub["name"] == "flow" and dim == 3 and not prefix:
+                    continue                   # the 3D flow variants are write_flows'; the as-written flow is checked in 2D
                 spec = kernel_input(split, sub, prefix + sub["name"].upper())
                 if spec is not None and not (prefix and len(spec["adr"]["equations"]) > 1):   # the vector problem is kept once, unprefixed
                     write("%s%s_%dd" % (prefix.lower() + "_" if prefix else "", sub["name"], dim), spec)

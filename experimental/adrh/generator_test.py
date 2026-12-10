@@ -59,7 +59,9 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # row E: VOF with the porosity a per-point input (the lags as stated)
               'vof_theta_2d', 'vof_theta_unlagged_2d', 'vof_theta_sglag_2d', 'vof_theta_unlagged_sglag_2d',
               # row E: RDLS as proteus runs it, in 3D (background diffusion, tau lag, useExact)
-              'rdls_proteus_3d', 'rdls_proteus_sglag_3d', 'rdls_proteus_exact_3d', 'rdls_proteus_exact_sglag_3d']
+              'rdls_proteus_3d', 'rdls_proteus_sglag_3d', 'rdls_proteus_exact_3d', 'rdls_proteus_exact_sglag_3d',
+              # row E (c19-3d): VOF, NCLS and MCorr in 3D, and the unlagged shock-capturing variants (the 3D run's start-up calls)
+              'vof_3d', 'ncls_3d', 'mcorr_3d', 'vof_unlagged_3d', 'ncls_unlagged_3d']
 
 
 def say(*a):
@@ -198,9 +200,8 @@ def compare_case(label, d, tol=1e-13):
     porθ = theta(x[..., 0], x[..., 1], d['hq'])
     nd = d['nd']
     out = {}
-    if nd == 2:
-        out['vof'] = compare('VOF (no porosity) %s' % label, run_gen('vof', d, 'v'), run_hand('vof', d, por1), tol)
-        out['ncls'] = compare('NCLS %s' % label, run_gen('ncls', d, 'v'), run_hand('ncls', d, por1), tol)
+    out['vof'] = compare('VOF (no porosity) %s' % label, run_gen('vof', d, 'v'), run_hand('vof', d, por1), tol)       # 2D and 3D (row E)
+    out['ncls'] = compare('NCLS %s' % label, run_gen('ncls', d, 'v'), run_hand('ncls', d, por1), tol)
     out['pvof'] = compare('VOF with the spec\'s porosity %s' % label, run_gen('porous_vof', d, 'h'), run_hand('vof', d, porθ), tol)
     out['pncls'] = compare('NCLS (porous spec) %s' % label, run_gen('porous_ncls', d, 'v'), run_hand('ncls', d, por1), tol)
     return out
@@ -278,18 +279,18 @@ def lagged():
 def shock_lag_variants():
     """The spec's `shock_capturing: {lagged: false}` (make_inputs.shock_unlagged; proteus evaluates the viscosity at the current iterate
     until its lag switches on): the unlagged functor's residual is the lagged one's with the viscosity it computes itself in place of
-    the last step's, and the other outputs (the next viscosity, cfl) are the same, for VOF and NCLS, 2D random states."""
+    the last step's, and the other outputs (the next viscosity, cfl) are the same, for VOF and NCLS, 2D and 3D random states (row E)."""
     rng = np.random.default_rng(11)
-    d = random_case(rng, 2)
-    for name in ('vof', 'ncls'):
+    for nd, name in ((2, 'vof'), (2, 'ncls'), (3, 'vof'), (3, 'ncls')):
+        d = random_case(rng, nd) if name == 'vof' else d
         args = (d['nd'], d['xn'], d['u'], d['qp'], d['qw'], d['v'])
         unl = gen.generated_supg(name + '_unlagged', *args, d['beta'], d['nl'], d['h'], ALPHA, False)
         lag = gen.generated_supg(name, *args, d['beta'], unl[2], d['h'], ALPHA, False)       # the unlagged viscosity as the "last" one
-        compare('%s: shock capturing not lagged = lagged with its own viscosity: R, numDiff, cfl' % name,
+        compare('%s %dD: shock capturing not lagged = lagged with its own viscosity: R, numDiff, cfl' % (name, nd),
                 (unl[0], unl[2], unl[3]), (lag[0], lag[2], lag[3]), 1e-14)
         stale = gen.generated_supg(name, *args, d['beta'], d['nl'], d['h'], ALPHA, False)
         dR = np.abs(unl[0] - stale[0]).max() / np.abs(stale[0]).max()
-        say('  %-70s %.2e' % ('%s: not lagged vs lagged with the last step\'s viscosity (must differ)' % name, dR))
+        say('  %-70s %.2e' % ('%s %dD: not lagged vs lagged with the last step\'s viscosity (must differ)' % (name, nd), dR))
         check('%s: the lag words are read' % name, dR > 1e-6)
 
 
@@ -665,7 +666,7 @@ def slice3(f_rdls, f_mcorr, rng):
         d['Hv'] = rng.uniform(0.0, 1.0, d['hq'].shape)
         x = points(d)
         compare('MCorr (no porosity), random state, %dD, %d elements' % (nd, d['xn'].shape[0]), mcorr_gen('mcorr', d),
-                mcorr_hand(d, np.ones(d['hq'].shape)), 1e-12) if nd == 2 else None
+                mcorr_hand(d, np.ones(d['hq'].shape)), 1e-12)
         compare('MCorr with the spec\'s porosity theta(x, h), random, %dD' % nd, mcorr_gen('porous_mcorr', d),
                 mcorr_hand(d, theta(x[..., 0], x[..., 1], d['hq'])), 1e-12)
 

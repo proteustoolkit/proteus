@@ -239,8 +239,8 @@ def _make_mcorr(adrh):
             why.append('a solid in the domain (phi_solid <= 0): the generated mcorr states none')
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
-        if d['mesh_l2g'].shape[1] - 1 != 2:
-            why.append('the generated mcorr is read in 2D')
+        if d['mesh_l2g'].shape[1] - 1 != 2 and functor_of(d) != functors[0]:
+            why.append('the generated mcorr_theta (a porosity) is read in 2D')
         return (not why), '; '.join(why)
 
     def check_configuration(d):
@@ -249,7 +249,7 @@ def _make_mcorr(adrh):
         assert float(d['epsFactDiffusion']) == diffusion_fact, 'epsFactDiffusion: the deck sets %r, the spec states %r' % (d['epsFactDiffusion'], diffusion_fact)
         assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()
         nS = d['mesh_l2g'].shape[1] - 1
-        assert [adrh.functor_info(f, nS)['nFields'] for f in functors] == [3, 4]
+        assert [adrh.functor_info(f, nS)['nFields'] for f in functors[:1 if nS == 3 else 2]] == [3, 4][:1 if nS == 3 else 2]   # the 3D run's mcorr has no porosity variant
 
     def functor_of(d):
         return functors[0 if np.all(d['q_porosity'] == 1.0) else 1]
