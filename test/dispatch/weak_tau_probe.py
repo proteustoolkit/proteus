@@ -29,7 +29,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = os.path.join(HERE, "dambreak_short.ymf")
 
 
-def run_deck(outdir, spec=SPEC, discretization="level_set_five"):
+def run_deck(outdir, spec=SPEC, discretization="level_set_five", edit=None):
     from proteus import DispatchRun, Profiling, runtime
     from proteus.Dispatch import dispatch
     from ymf.closure import load
@@ -38,6 +38,8 @@ def run_deck(outdir, spec=SPEC, discretization="level_set_five"):
     Profiling.logLevel = 1
     Profiling.verbose = False
     doc, _, _ = load(spec)
+    if edit is not None:
+        edit(doc)
     found = dispatch(doc, discretization)
     split = split_problem(doc, discretization)
     os.chdir(outdir)
@@ -251,10 +253,247 @@ def probe_rans2p(m, record, rho, mu):
     return out
 
 
+def probe_rans2p_tau_p(m, record, rho, mu, seed=7):
+    """tau_p, from the kernel's pressure-stabilizing term alone: with ``PRESSURE_SGE`` 1 and 0 on the same state the
+    residuals differ by ``Σ_K ∫K ε τ_p R_c (∂w/∂x_i)`` (the adjoint of the pressure term, ``-ε∇w``, times
+    ``-τ_p R_c``), whose strong continuity residual ``R_c = ε ∇·v`` is known for a velocity linear in x and y. The
+    lagged velocity of tau (``v_last``) is set to a different random value at every quadrature point, so tau_p varies
+    inside an element; the rows compared are those of interior nodes whose elements lie far from the interface
+    (``(kernel difference, recorded formula's sum)`` per velocity row, both components)."""
+    from proteus import DispatchWeak
+    rng = numpy.random.RandomState(seed)
+    mesh = m.mesh
+    xy = mesh.nodeArray[:, :2]
+    c, d = 0.3, 0.2
+    m.u[0].dof[:] = 0.0
+    m.u[1].dof[:] = c * xy[:, 0] + 0.1
+    m.u[2].dof[:] = d * xy[:, 1] - 0.2
+    free = _free(m)
+    m.stabilization.v_last = rng.uniform(0.2, 1.5, size=m.q[("velocity", 0)].shape)
+    saved = m.coefficients.PRESSURE_SGE
+    r1, r0 = numpy.zeros(m.dim), numpy.zeros(m.dim)
+    try:
+        m.coefficients.PRESSURE_SGE = 1.0
+        m.getResidual(free, r1)
+        m.coefficients.PRESSURE_SGE = 0.0
+        m.getResidual(free, r0)
+    finally:
+        m.coefficients.PRESSURE_SGE = saved
+    diff = r1 - r0
+    phi = m.coefficients.q_phi
+    eps_phi = m.coefficients.epsFact * m.mesh.h
+    porosity = getattr(m.coefficients, "q_porosity", None)
+    assert porosity is None or numpy.allclose(porosity, 1.0), "the probe's formula has ε = 1"
+    dv = m.q["dV"]
+    div_v = c + d
+    dt_alpha = float(m.timeIntegration.alpha_bdf)
+    l2g = m.u[1].femSpace.dofMap.l2g
+    predicted = numpy.zeros(m.dim)
+    far = numpy.ones(mesh.nNodes_global, dtype=bool)
+    taus = []
+    for e in range(mesh.nElements_global):
+        g = _element_metric(m, e)
+        grads, _ = _grad_phi(xy[mesh.elementNodesArray[e]])
+        for k in range(dv.shape[1]):
+            if abs(phi[e, k]) < 2.0 * eps_phi:
+                far[mesh.elementNodesArray[e]] = False
+                continue
+            density = rho[1] if phi[e, k] > 0 else rho[0]
+            viscosity = mu[1] if phi[e, k] > 0 else mu[0]
+            a = density * m.stabilization.v_last[e, k]
+            values = dict(record["constants"])
+            values.update(rho=density, mu=viscosity, A0=density * dt_alpha, vGv=float(a @ g @ a),
+                          GdG=float((g * g).sum()), trG=float(numpy.trace(g)),
+                          nrm_a=float(numpy.linalg.norm(a)),
+                          h=float(record["constants"]["hFactor"] * mesh.elementDiametersArray[e]))
+            values["tau_v"] = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
+            tau_p = DispatchWeak.evaluate(record["tau_formulas"]["tau_p"], **values)
+            taus.append(tau_p)
+            for i in range(3):
+                node = l2g[e, i]
+                for comp in (1, 2):
+                    predicted[m.offset[comp] + m.stride[comp] * node] += tau_p * div_v * grads[i, comp - 1] * dv[e, k]
+    # rows of interior nodes only (a boundary row is replaced by its Dirichlet condition) all of whose elements are far
+    interior = numpy.array([mesh.nodeMaterialTypes[n] == 0 for n in range(mesh.nNodes_global)])
+    rows = [m.offset[c_] + m.stride[c_] * n for n in range(mesh.nNodes_global) if far[n] and interior[n]
+            for c_ in (1, 2)]
+    return [(float(diff[r]), float(predicted[r])) for r in rows], (min(taus), max(taus))
+
+
+def probe_rans2p_shock_capturing(m, record, rho, g):
+    """The shock-capturing viscosity the kernel computes (``q_numDiff_u``, the current residual's, before the lag) in
+    a state with ``v = 0``, the time term zeroed and a linear pressure, where the strong momentum residual is
+    ``ε ∇p - ρ ε g`` (ε = 1) in the one phase's density: ``(kernel, recorded)`` at the quadrature points far from the
+    interface."""
+    from proteus import DispatchWeak
+    mesh = m.mesh
+    xy = mesh.nodeArray[:, :2]
+    grad_p = numpy.array([40.0, -25.0])
+    m.u[0].dof[:] = grad_p[0] * xy[:, 0] + grad_p[1] * xy[:, 1]
+    m.u[1].dof[:] = 0.0
+    m.u[2].dof[:] = 0.0
+    free = _free(m)
+    m.shockCapturing.shockCapturingFactor = record["shock_capturing"]["factor"]
+    r = numpy.zeros(m.dim)
+    m.getResidual(free, r)
+    for comp in (1, 2):
+        m.timeIntegration.m_last[comp][:] = m.q[("m", comp)]
+    m.getResidual(free, r)
+    numdiff = m.q[("numDiff", 1, 1)]
+    phi = m.coefficients.q_phi
+    eps_phi = m.coefficients.epsFact * m.mesh.h
+    out = []
+    for e in range(mesh.nElements_global):
+        gm = _element_metric(m, e)
+        for k in range(numdiff.shape[1]):
+            if abs(phi[e, k]) < 2.0 * eps_phi:
+                continue
+            density = rho[1] if phi[e, k] > 0 else rho[0]
+            r_m = grad_p - density * numpy.array(g[:2])
+            values = dict(record["constants"])
+            values.update(Rv=float(numpy.linalg.norm(r_m)), GdG=float((gm * gm).sum()),
+                          h_K=float(mesh.elementDiametersArray[e]))
+            out.append((float(numdiff[e, k]), DispatchWeak.evaluate(record["tau_formulas"]["nu_sc"], **values)))
+    return out
+
+
 def _free(m):
     free = numpy.zeros(m.dim)
     m.setFreeDOF(free)
     return free
+
+
+def _rans3pf_deck(outdir, method):
+    """The projection deck with the flow sub-problem's stabilization set to ``method`` (``SUPG`` or
+    ``residual_shock_capturing``)."""
+    def edit(doc):
+        entry = [d for d in doc["solution_paths"]["discretizations"] if d["name"] == "clsvof_projection"][0]
+        for sub in entry["subproblems"]:
+            if sub["name"] == "flow":
+                sub["stabilization"] = {"method": method}
+    return run_deck(outdir, spec=os.path.join(HERE, "dambreak_short_projection.ymf"),
+                    discretization="clsvof_projection", edit=edit)
+
+
+def _rans3pf_state(m, seed):
+    """A state where the strong momentum residual is known: zero velocity (so ``v·∇v`` and the time term's
+    ``α m`` vanish), the time term's history ``β`` random at every quadrature point, no pressure in the strong residual
+    (the dispatch integrates it by parts), ``R_m = ρ ε β - ρ ε g``. Returns ``(R_u, R_v, ρ, ε)`` at the points."""
+    rng = numpy.random.RandomState(seed)
+    c = m.coefficients
+    # the first residual call after a step rewrites the time integrator's beta_bdf (101 off here): evaluate once first
+    free = numpy.zeros(m.dim)
+    m.setFreeDOF(free)
+    m.getResidual(free, numpy.zeros(m.dim))
+    for comp in (0, 1):
+        m.u[comp].dof[:] = 0.0
+    shape = m.q["dV"].shape
+    beta_u, beta_v = rng.uniform(-1.0, 1.0, shape), rng.uniform(-1.0, 1.0, shape)
+    m.timeIntegration.beta_bdf[0][:] = beta_u
+    m.timeIntegration.beta_bdf[1][:] = beta_v
+    m.q["dV_last"][:] = m.q["dV"]
+    rho, porosity = c.q_rho, c.q_porosity
+    assert numpy.allclose(porosity, 1.0), "the probe's formulas have ε = 1"
+    g = numpy.array(c.g)
+    return rho * porosity * (beta_u - g[0]), rho * porosity * (beta_v - g[1]), rho, porosity
+
+
+def probe_rans3pf_tau_v(m, record, seed=11):
+    """tau_v of RANS3PF's SUPG term: the residual with ``USE_SUPG`` 1 minus the residual with 0 on the same state is
+    ``Σ_K ∫K τ_v R_m·(a·∇w)`` with a = ρ ε v* (v* the model's ``velocityStar``, set to a random value at every point), the
+    strong residual known (:func:`_rans3pf_state`); ``(kernel, recorded)`` per velocity row of an interior dof."""
+    from proteus import DispatchWeak
+    mesh = m.mesh
+    c = m.coefficients
+    r_u, r_v, rho, porosity = _rans3pf_state(m, seed)
+    rng = numpy.random.RandomState(seed + 1)
+    star = rng.uniform(0.2, 1.5, m.q[("velocityStar", 0)].shape)
+    m.q[("velocityStar", 0)][:] = star
+    free = numpy.zeros(m.dim)
+    m.setFreeDOF(free)
+    r1, r0 = numpy.zeros(m.dim), numpy.zeros(m.dim)
+    saved = c.USE_SUPG
+    try:
+        c.USE_SUPG = 1
+        m.getResidual(free, r1)
+        c.USE_SUPG = 0
+        m.getResidual(free, r0)
+    finally:
+        c.USE_SUPG = saved
+    diff = r1 - r0
+    space = m.u[0].femSpace
+    l2g = space.dofMap.l2g
+    ref = space.grad_psi                       # [point, dof, ref direction]
+    dv, alpha = m.q["dV"], float(m.timeIntegration.alpha_bdf)
+    predicted = numpy.zeros(m.dim)
+    for e in range(mesh.nElements_global):
+        xs = mesh.nodeArray[mesh.elementNodesArray[e], :2]
+        jac_inv = numpy.linalg.inv(numpy.array([xs[1] - xs[0], xs[2] - xs[0]]).T)
+        g = _element_metric(m, e)
+        for k in range(dv.shape[1]):
+            a = rho[e, k] * porosity[e, k] * star[e, k, :2]
+            values = dict(record["constants"])
+            values.update(A0=rho[e, k] * porosity[e, k] * alpha, vGv=float(a @ g @ a), GdG=float((g * g).sum()),
+                          nrm_a=float(numpy.linalg.norm(a)), mu=float(rho[e, k] * c.q_nu[e, k]),
+                          h=float(record["constants"]["hFactor"] * mesh.elementDiametersArray[e]))
+            tau = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
+            for i in range(l2g.shape[1]):
+                grad = jac_inv.T @ ref[k, i]
+                for comp, resid in ((0, r_u), (1, r_v)):
+                    predicted[m.offset[comp] + m.stride[comp] * l2g[e, i]] += tau * resid[e, k] * float(a @ grad) * dv[e, k]
+    # the rows of Dirichlet dofs are replaced by the condition (the same in both residuals): leave them out
+    fixed = set()
+    for key, conditions in m.dirichletConditionsForceDOF.items():
+        fixed |= {m.offset[key] + m.stride[key] * d for d in conditions.DOFBoundaryConditionsDict}
+    rows = [r for r in range(m.dim) if r not in fixed]
+    return [(float(diff[r]), float(predicted[r])) for r in rows], len(fixed)
+
+
+def probe_rans3pf_shock_capturing(m, record, seed=13):
+    """The residual shock-capturing viscosity the kernel computes (``q_numDiff_u``, ``ARTIFICIAL_VISCOSITY`` 1) in the
+    state of :func:`_rans3pf_state`: ``(kernel, recorded)`` at every quadrature point."""
+    from proteus import DispatchWeak
+    mesh = m.mesh
+    r_u, r_v, _, _ = _rans3pf_state(m, seed)
+    free = numpy.zeros(m.dim)
+    m.setFreeDOF(free)
+    r = numpy.zeros(m.dim)
+    m.getResidual(free, r)
+    numdiff = m.q[("numDiff", 0, 0)]
+    out = []
+    for e in range(mesh.nElements_global):
+        g = _element_metric(m, e)
+        for k in range(numdiff.shape[1]):
+            values = dict(record["constants"])
+            values.update(Rv=float(numpy.hypot(r_u[e, k], r_v[e, k])), GdG=float((g * g).sum()),
+                          h_K=float(mesh.elementDiametersArray[e]))
+            out.append((float(numdiff[e, k]), DispatchWeak.evaluate(record["tau_formulas"]["nu_sc"], **values)))
+    return out
+
+
+def main_rans3pf():
+    from proteus import DispatchWeak
+    result = {}
+    outdir = tempfile.mkdtemp(prefix="weak_tau3_")
+    doc, found, ns = _rans3pf_deck(outdir, "SUPG")
+    index = {model.subproblem: i for i, model in enumerate(found)}
+    form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
+    pairs, boundary = probe_rans3pf_tau_v(_level(ns, index["flow"]), form)
+    result["rans3pf_tau_v"] = {"kernel": [p[0] for p in pairs], "recorded": [p[1] for p in pairs],
+                               "form": {k: form[k] for k in ("method", "tau", "lagged")}}
+    print("WEAK_TAU " + json.dumps(result), flush=True)
+
+
+def main_rans3pf_shock_capturing():
+    from proteus import DispatchWeak
+    outdir = tempfile.mkdtemp(prefix="weak_sc3_")
+    doc, found, ns = _rans3pf_deck(outdir, "residual_shock_capturing")
+    index = {model.subproblem: i for i, model in enumerate(found)}
+    form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
+    pairs = probe_rans3pf_shock_capturing(_level(ns, index["flow"]), form)
+    result = {"rans3pf_shock_capturing": {"kernel": [p[0] for p in pairs], "recorded": [p[1] for p in pairs],
+                                          "form": {k: form[k] for k in ("method", "tau", "shock_capturing")}}}
+    print("WEAK_TAU " + json.dumps(result), flush=True)
 
 
 def main():
@@ -278,6 +517,12 @@ def main():
     rho = (coefficients.rho_0, coefficients.rho_1)
     mu = (coefficients.rho_0 * coefficients.nu_0, coefficients.rho_1 * coefficients.nu_1)
     triples = probe_rans2p(_level(ns, index["flow"]), forms["flow"]["stabilization"], rho, mu)
+    pairs, tau_range = probe_rans2p_tau_p(_level(ns, index["flow"]), forms["flow"]["stabilization"], rho, mu)
+    result["flow_tau_p"] = {"kernel": [p[0] for p in pairs], "recorded": [p[1] for p in pairs],
+                            "tau_p_range": list(tau_range)}
+    pairs = probe_rans2p_shock_capturing(_level(ns, index["flow"]), forms["flow"]["stabilization"], rho,
+                                         list(coefficients.g))
+    result["flow_shock_capturing"] = {"kernel": [p[0] for p in pairs], "recorded": [p[1] for p in pairs]}
     result["flow"] = {"kernel": [t[0] for t in triples], "recorded": [t[1] for t in triples],
                       "lag_difference": [t[2] for t in triples],
                       "lagged": forms["flow"]["stabilization"]["lagged"]}
@@ -285,4 +530,5 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    {"": main, "--rans3pf": main_rans3pf, "--rans3pf-shock-capturing": main_rans3pf_shock_capturing}[
+        sys.argv[1] if len(sys.argv) > 1 else ""]()

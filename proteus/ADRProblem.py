@@ -710,6 +710,12 @@ NULL_SPACE_SOLVER = {"ksp_type": "gmres", "pc_type": "lu",
 MUMPS_SOLVER = {"ksp_type": "preonly", "pc_type": "lu",
                 "pc_factor_mat_solver_type": "mumps"}
 
+#: the Krylov solve of ``linear_solver: petsc`` on a SUPG/PSPG system when the spec gives no ``petsc_options``. PETSc's own
+#: defaults (GMRES(30) with ILU(0)) stall on the equal-order velocity-pressure matrix once the mesh is fine enough:
+#: Kovasznay flow, P1/P1, 256x256, 1000 iterations without reducing the residual (C51 r3); ILU(2) with GMRES(200) reaches
+#: the direct solve's answer at 256 and 512 (ILU(1) with the default restart only at 256). A spec's ``petsc_options`` win.
+PSPG_ITERATIVE = {"ksp_type": "gmres", "ksp_gmres_restart": "200", "pc_type": "ilu", "pc_factor_levels": "2"}
+
 #: the spec's ``linear_solver`` values Proteus has a solver for (see
 #: :func:`linear_solver_choice`); ``umfpack`` is the schema's fourth, and has none
 LINEAR_SOLVERS = ("direct", "iterative", "superlu", "mumps", "petsc")
@@ -1190,6 +1196,8 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
         # floor well under Newton's, so Newton still meets its tolerance
         n.linTolFac = 0.001
         n.l_atol_res = 0.001 * n.nl_atol_res
+    if solver == "petsc" and stabilization == "supg/pspg":
+        options = dict(PSPG_ITERATIVE, **options)
     # data, not a write to PETSc's options database: NS_base sets them
     # while it builds and runs the solvers, then puts the database back
     n.petscOptions = options

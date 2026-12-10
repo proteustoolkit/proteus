@@ -17,15 +17,20 @@ What each family records (the tau of each is the kernel's, :mod:`proteus.kernels
   lagged by default; ``lagged: true`` builds ``RDLS.SubgridError(lag=True)`` and the kernel's ``lag_subgridError = 1``:
   tau's dH from the previous accepted step, residual and adjoint current (the decided meaning).
 * ``rans2p``: ASGS, ``tau_v`` and ``tau_p`` (metric: ``1/sqrt(Ct A0² + a·G a + 1e-12 + Cd μ² G:G)``,
-  ``1/(ε tr(G) tau_v)``), the shock-capturing viscosity ``C_dc |R_v| / sqrt(G:G)``. ``lagged: true`` is the
+  ``1/(ε tr(G) tau_v)``), the shock-capturing viscosity ``C_dc |R_v| / sqrt(G:G)``. Kernel = record at quadrature
+  points on the dam-break deck: ``tau_v`` 8e-12 (661 points), ``tau_p`` 5e-15 (128 velocity rows of the residual's
+  pressure-stabilizing term, ``tau_p`` between 1.26 and 6.95), the shock-capturing viscosity 2e-15 (661 points). ``lagged: true`` is the
   decided meaning: the velocity of tau is the previous time level's (``SubgridError(lag=True)``; the first step is
   unlagged, as the class says). The kernel's adjoint terms take the lagged velocity too (``q_velocity_sge``), which
   the decided meaning does not say; the record says so in the symbol ``a``.
 * ``sw2dcv``, ``gn_sw2dcv``: no weak form in the residual-based sense: the low-order scheme's graph viscosity, an
   entropy viscosity of coefficient ``cE`` and a convex-limited blend of the two (EV/FCT), recorded as that.
 * ``mcorr``, ``clsvof``, ``pres``, ``presinc``, ``presinit``: no stabilization (``method: none``).
-* ``rans3pf``: the flags the dispatch set (``ARTIFICIAL_VISCOSITY``, ``USE_SUPG``) as words; its tau formulas are
-  not recorded this round (stated in the entry's notes).
+* ``rans3pf``: the flags the dispatch set (``ARTIFICIAL_VISCOSITY``, ``USE_SUPG``) as words; with ``SUPG``,
+  ``tau_v`` (metric ``1/sqrt(Ct A0² + a·G a + Cd μ² G:G + 1e-12)``, or the element-size one) and the SUPG term, with
+  ``tau_p`` recorded as computed and unused; with ``residual_shock_capturing`` the viscosity ``C_dc |R_m| / sqrt(G:G)``.
+  The advective velocity of tau is the kernel's extrapolated ``velocityStar`` (the previous levels' only), so
+  the lag is always on and ``lagged: false`` is refused.
 
 :func:`evaluate` evaluates a recorded formula with given values, which is how the tests compare it with the kernel.
 """
@@ -225,8 +230,10 @@ def _rans2p(model):
         "R_m": "the strong momentum residual, the pressure gradient included",
         "R_c": "the strong continuity residual ∇·(ε v)",
     }
-    terms = {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ ε (a_τ·∇)w) dx + Σ_K ∫K τ_p R_c ∇·w dx",
-             "pressure": "+ Σ_K ∫K τ_v R_m·∇q dx"}
+    # the adjoint of the pressure gradient in the momentum rows is -ε∇w and of the divergence in the continuity row -ε∇q
+    # (RANS2P.h: dmom_u_ham_grad_p = ε, dmass_adv_u = ε): both stabilization terms carry the porosity
+    terms = {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ ε (a_τ·∇)w) dx + Σ_K ∫K ε τ_p R_c ∇·w dx",
+             "pressure": "+ Σ_K ∫K ε τ_v R_m·∇q dx"}
     stabilization = {"method": "ASGS", "tau": kind, "lagged": lagged}
     if c_dc:
         stabilization["shock_capturing"] = {"factor": c_dc, "lagged": bool(model.numerics.get("shockCapturing.lag", True))}
@@ -256,25 +263,75 @@ def _rans2p(model):
 _RANS3PF_METHODS = {3: "graph_viscosity_smoothness", 4: "graph_viscosity_entropy_residual",
                     2: "entropy_viscosity", 1: "residual_shock_capturing", 0: "none"}
 
+RANS3PF_CT, RANS3PF_CD = 4.0, 36.0
+
 
 def _rans3pf(model):
+    """The velocity step of the projection scheme. ``USE_SUPG`` 1 (the ``SUPG`` word): the momentum equation's
+    SUPG term with ``tau_v`` (RANS3PF2D.h ``calculateSubgridError_tau``); ``ARTIFICIAL_VISCOSITY`` 1: the residual
+    shock-capturing viscosity; 2, 3, 4: entropy and graph viscosity, algebraic (flags only).
+
+    Facts of the kernel the record states: (1) the advective velocity of tau and of the adjoint is the model's
+    ``velocityStar``, the extrapolation ``(1 + r) v^n - r v^{n-1}`` of the previous levels (``RANS3PF.Coefficients.preStep``;
+    ``r = Δt/Δt_old``, 1 for first order), never the iterate; the SubgridError's own ``lag`` and ``v_last`` are not read by the
+    kernel, so ``subgridError.lag`` changes nothing and the dispatch refuses ``lagged: false``; (2) ``tau_p`` and its
+    term are computed but commented out of the residual (the pressure comes from the projection steps), so only
+    ``tau_v`` is part of the weak form; (3) the pressure does not enter the strong momentum residual (the dispatch sets
+    ``INT_BY_PARTS_PRESSURE`` 1: the pressure term is integrated by parts and the strong residual lacks ε∇p)."""
     coefficients = model.coefficients
     av, supg = int(coefficients.get("ARTIFICIAL_VISCOSITY", 3)), int(coefficients.get("USE_SUPG", 0))
     method = "SUPG" if supg else _RANS3PF_METHODS[av]
+    tau_p_note = ""
     block = {"method": method, "constants": {"ARTIFICIAL_VISCOSITY": float(av), "USE_SUPG": float(supg)},
              "symbols": {"ARTIFICIAL_VISCOSITY": "the kernel's switch: 0 none, 1 residual shock capturing, "
                                                  "2 entropy viscosity, 3 graph viscosity with a smoothness "
                                                  "indicator, 4 graph viscosity with an entropy residual"}}
-    if method == "SUPG":
-        block["terms"] = {"supg": "+ Σ_K ∫K τ_v R_m·(ρ ε (a·∇)w) dx"}
-        block["symbols"]["R_m"] = "the strong momentum residual"
-    elif method == "residual_shock_capturing":
-        block["terms"] = {"shock_capturing": "+ Σ_K ∫K ν_sc ∇v:∇w dx"}
+    if method == "SUPG" or (method == "residual_shock_capturing"):
+        kind = _tau_kind(coefficients, model.subproblem)
+        h_factor = float(model.numerics.get("subgridError.hFactor", 1.0))
+        constants = block["constants"]
+        constants.update(hFactor=h_factor)
+        symbols = block["symbols"]
+        symbols.update({
+            "GdG": "G:G, the squared Frobenius norm of the element metric G = J⁻ᵀ J⁻¹ of the reference map",
+            "R_m": "the strong momentum residual ρ ε (∂v/∂t + v·∇v) - ρ ε g + the drag sources (the pressure gradient "
+                   "is not in it: the pressure term is integrated by parts)"})
+        if method == "SUPG":
+            constants.update(Ct=RANS3PF_CT, Cd=RANS3PF_CD)
+            formulas = {"tau_v": ("1/sqrt(Ct A0**2 + vGv + Cd mu**2 GdG + 1e-12)" if kind == "metric" else
+                                  "1/(4 mu/h**2 + 2 nrm_a/h + abs(A0))")}
+            symbols.update({
+                "a": "ρ ε v*, v* the extrapolated velocity (1 + r) v^n - r v^{n-1} of the previous time levels (the model's "
+                     "velocityStar, set once per step; r = Δt/Δt_old, 1 for first order and on the first step v* = v^n): the "
+                     "advective velocity of τ_v and of the adjoint term. Never the Newton iterate",
+                "A0": "the time derivative of the momentum mass coefficient plus the drag source's derivative, "
+                      "ρ ε α_BDF + dS/du (α_BDF the time integrator's leading coefficient)",
+                "vGv": "aᵀ G a", "nrm_a": "|a|", "h": "hFactor h_K, h_K the element diameter",
+                "mu": "the dynamic viscosity ρ ν of the point's mixture (the (1, 1) entry of the momentum diffusion "
+                      "tensor, per unit porosity and solid-fraction factor)"})
+            block["tau"] = kind
+            block["lagged"] = True
+            block["shock_capturing"] = "none"
+            block["tau_formulas"] = formulas
+            block["terms"] = {"supg": "+ Σ_K ∫K τ_v R_m·(ρ ε (a·∇)w) dx"}
+            tau_p_note = (" tau_p = 1/(ε tr(G) τ_v) (times PSTAB) is computed by the kernel but its term is "
+                          "commented out of the residual: it is not part of this weak form.")
+        else:
+            c_dc = float(model.numerics.get("shockCapturing.shockCapturingFactor", 0.0))
+            constants["C_dc"] = c_dc
+            block["tau"] = kind
+            block["shock_capturing"] = {"factor": c_dc, "lagged": bool(model.numerics.get("shockCapturing.lag", True))}
+            block["tau_formulas"] = {"nu_sc": ("C_dc abs(Rv) / sqrt(GdG + 1e-12)" if kind == "metric" else
+                                               "C_dc abs(Rv) hFactor**2 h_K**2")}
+            symbols["Rv"] = "|R_m|, the Euclidean norm of the strong momentum residual"
+            symbols["h_K"] = "the element diameter"
+            symbols["ν_sc"] = ("the shock-capturing viscosity, from the previous time level where lagged: true (the "
+                               "class delays the lag by one step)")
+            block["terms"] = {"shock_capturing": "+ Σ_K ∫K ν_sc ∇v:∇w dx"}
     return _entry(model, "velocity_step",
-                  "v: ∫Ω ρ ε (∂v/∂t + v·∇v)·w dx + ∫Ω 2 μ ε D(v):∇w dx - ∫Ω p ε ∇·w dx + artificial viscosity "
+                  "v: ∫Ω ρ ε (∂v/∂t + v·∇v)·w dx + ∫Ω 2 μ ε D(v):∇w dx - ∫Ω p ε ∇·w dx + stabilization "
                   "(%s)" % method, "v: ∫Ω ρ ε g·w dx + boundary tractions", block,
-                  "The velocity step of the projection scheme (the pressure comes from PresInc and Pres). The "
-                  "tau formulas of this kernel are not recorded in this round; the entry states the method.")
+                  "The velocity step of the projection scheme (the pressure comes from PresInc and Pres)." + tau_p_note)
 
 
 def _none_entry(model, equation, bilinear):
