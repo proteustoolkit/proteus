@@ -279,6 +279,9 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     def attachModels(self, modelList):
         if self.nModelId is not None:
             self.nModel = modelList[self.nModelId]
+            # q_u0, ebqe_u0 are the level set model's bare quadrature arrays: one rule (TADR.checkCoupledQuadrature)
+            from proteus.kernels.TADR import checkCoupledQuadrature
+            checkCoupledQuadrature(modelList[self.rdModelId], 'RDLS', self.nModel, 'level set model')
             self.q_u0 = self.nModel.q[('u', 0)]
             if ('u', 0) in self.nModel.ebq:
                 self.ebq_u0 = self.nModel.ebq[('u', 0)]

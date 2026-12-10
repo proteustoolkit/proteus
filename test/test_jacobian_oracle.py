@@ -89,8 +89,8 @@ def test_rans3pf_open_faces_on_a_porous_deck(kinds, scratch):
 @pytest.mark.parametrize("deck", ["adr_sgs", "elastoplastic", "elastoplastic-mcdp"])
 def test_adr_and_elastoplastic_have_the_jacobian_of_their_residual(deck, scratch):
     """C0 round 24: the kernels that had no deck. ADR (variable diffusion, subgrid error: 3.3e-11), ElastoPlastic (von Mises past yield with
-    load stepping 4.7e-6 of its block, 3.2e-11 of the whole matrix; Mohr-Coulomb / Drucker-Prager with dilation 5.9e-8). Tresca is not pinned:
-    its yield function is not smooth at the confined-compression state (the deck's), see the handoff."""
+    load stepping 4.7e-6 of its block, 3.2e-11 of the whole matrix; Mohr-Coulomb / Drucker-Prager with dilation 5.9e-8). Tresca is pinned
+    apart, in ``test_tresca_block_error_is_the_vertex_of_its_yield_function``."""
     recs = check(deck, scratch)
     assert recs and "maxErr" in recs[0], recs
     assert recs[0]["maxErrAll"] < 1.0e-8, recs[0]
@@ -104,3 +104,23 @@ def test_use_exact_set_after_the_model_was_built_is_refused(scratch):
     assert exact[0]["maxErrAll"] < 1.0e-10, exact[0]
     late = run_deck("cylinder_cutcell_late", os.path.join(scratch, "late"))
     assert "error" in late[0] and "useExact is True and was False when the model was built" in late[0]["error"], late
+
+
+def test_tresca_block_error_is_the_vertex_of_its_yield_function(scratch):
+    """C0 round 25: the Tresca block that is 4.3e-1 off a finite difference (round 24) is not a missing term in the tangent.
+
+    The deck's stress is the confined-compression state, sigma_x = sigma_y, the vertex of the Tresca hexagon seen in the Lode angle: the
+    second derivative of the plastic potential, dr/dsigma, has entries ~ 1/(sigma_x - sigma_y) there (the kernel smooths the vertex
+    by 1e-8 inside ``targ``). A probe of ``tresca.h`` alone (``tresca(phi, psi, c, sigma, f, df, g, r, dr)`` against central differences
+    of ``df``, ``r`` and ``g``, 3 steps h = 1e-4, 1e-5, 1e-6): ``df`` and ``r = dg/dsigma`` agree with the differences to 1e-9
+    wherever the differences are not themselves across the vertex; ``dr`` at sigma_x - sigma_y = 1e-1 has error 2.0e-5, 2.0e-7, 2.0e-9
+    (= h^2 times the curvature, the order of a differentiated function), at 1e-2 2.0e-2 .. 2.0e-6, and at 1e-4 and 0 the differences
+    stay 1.5e+0 .. 1.6e+4 of entries 9e+3 .. 2e+4 (a difference across a conical point). So the tangent is the derivative where
+    it exists and the oracle's central difference cannot follow it at this state: the whole matrix agrees (5.9e-8, the block is small:
+    its entries are 1/delta-large only where the stress is at the vertex), the one block that touches the vertex is 4.3e-1 on the Mac and
+    1.7e-6 on x86_64 Linux: most likely which side of the vertex the platform's rounding puts the stress on (not isolated)."""
+    recs = check("elastoplastic-tresca", scratch)
+    assert recs and "maxErr" in recs[0], recs
+    # the block's own error is a rounding-level accident of where the deck's stress falls against the vertex: 4.3e-1 on the Mac (arm64,
+    # round 24 and 25), 1.7e-6 on ceds-model (x86_64 Linux, the same deck, round 25). Only the whole matrix is platform independent.
+    assert recs[0]["maxErrAll"] < 1.0e-6, recs[0]

@@ -115,6 +115,10 @@ class RKEV(proteus.TimeIntegration.SSP):
         argsDict["wall_dof"] = self.transport.wall_dof
         argsDict["tailwater_dof"] = self.transport.tailwater_dof
         argsDict["tailwater_depth_dof"] = self.transport.tailwater_depth_dof
+        argsDict["weak_dof"] = self.transport.weak_dof
+        argsDict["weak_h_dof"] = self.transport.weak_h_dof
+        argsDict["weak_hu_dof"] = self.transport.weak_hu_dof
+        argsDict["weak_hv_dof"] = self.transport.weak_hv_dof
         argsDict["porosity_dof"] = self.transport.coefficients.porosity_dof
         argsDict["debug"] = 0
         return self.transport.sw2d.calculateEdgeBasedCFL(argsDict)
@@ -564,6 +568,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             self.updateDragLaw(t)
         if self.tailwater is not None:
             self.model.updateTailwater(t)
+        if self.model.weakDirichletNodes is not None:
+            self.model.updateWeakDirichlet(t)
 
     def updateDragLaw(self, t):
         """re-evaluate the nodal Forchheimer coefficient from the current state"""
@@ -605,7 +611,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         yield ArchiveField("eta", self.b.dof + lm.u[0].dof)
 
 class LevelModel(proteus.Transport.OneLevelTransport):
-    # per-face boundary kinds (BoundaryKinds): strong and none only; the edge based kernel never reads isDOFBoundary
+    # per-face boundary kinds (BoundaryKinds): strong, weak (a ghost-state flux, see setWeakDOFs) and none
     implementsBoundaryKinds = True
     nCalls = 0
 
@@ -1060,7 +1066,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         # a weak face is refused (the kernel has no weak term)
         self.forceStrongConditions = self.coefficients.forceStrongConditions
         self.dirichletConditionsForceDOF = {}
-        declaredRows = BoundaryKinds.strongOnlyRows(self, dofBoundaryConditionsSetterDict, list(range(self.nc)), 'SW2DCV')
+        declaredRows = BoundaryKinds.strongOnlyRows(self, dofBoundaryConditionsSetterDict, list(range(self.nc)), 'SW2DCV',
+                                                    weakKernel=True)
+        self.weakDirichletDeclared = declaredRows is not None
         if declaredRows is not None:
             self.dirichletConditionsForceDOF = declaredRows
             self.forceStrongConditions = True
@@ -1475,7 +1483,13 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         self.wall_dof = np.zeros(self.u[0].dof.shape, 'd')
         self.tailwater_dof = np.zeros(self.u[0].dof.shape, 'd')
         self.tailwater_depth_dof = np.zeros(self.u[0].dof.shape, 'd')
+        self.weak_dof = np.zeros(self.u[0].dof.shape, 'd')
+        self.weak_h_dof = np.zeros(self.u[0].dof.shape, 'd')
+        self.weak_hu_dof = np.zeros(self.u[0].dof.shape, 'd')
+        self.weak_hv_dof = np.zeros(self.u[0].dof.shape, 'd')
+        self.weakDirichletNodes = None
         if not self.coefficients.INTEGRATE_BY_PARTS_WALLS:
+            self.setWeakDOFs()
             return
         wall_function = self.coefficients.wall_function
         if self.reflectingBoundaryConditions or wall_function is not None:
@@ -1490,6 +1504,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         if self.coefficients.WALL_RIEMANN:
             self.wall_dof[self.wall_dof > 0.5] = 2.0
         self.setTailwaterDOFs()
+        self.setWeakDOFs()
 
     def setTailwaterDOFs(self):
         """1 on the open boundary nodes that carry a tailwater stage."""
@@ -1503,6 +1518,55 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         self.tailwater_dof[nodes] = 1.0
         self.wall_dof[nodes] = 0.0
         self.updateTailwater(0.0)
+
+    def setWeakDOFs(self):
+        """Weak Dirichlet rows from the faces a declared setter marks ``weak`` (BoundaryKinds).
+
+        The kernel is edge based and nodal, so a weak face is a set of nodes whose boundary flux is taken against a ghost
+        state: the datum (all of h, hu, hv given on the face: ``weak_dof`` = 1, a Rusanov flux against that state), or
+        the depth only (h given alone: a tailwater row whose stage is that depth, the outgoing invariant kept). A node
+        that is on a strong face (its row is replaced) is not weak, and a weak node is not a wall (nor a tailwater node):
+        at a corner where a weak face meets a wall the whole boundary vector of the node, both faces, takes the ghost
+        flux, an O(h) effect on that one node. hu or hv weak without h (or only one of them) leaves the ghost state
+        under-determined: refused, naming the faces. Nothing is read without a declared setter (the legacy path:
+        every Dirichlet face strong through ``forceStrongConditions``).
+        """
+        if not self.weakDirichletDeclared:
+            return
+        weak, gOf = BoundaryKinds.weakFaceNodes(self)
+        full = np.nonzero(weak.all(axis=0))[0]
+        stage = np.nonzero(weak[0] & ~weak[1] & ~weak[2])[0]
+        nBad = int((weak.any(axis=0)).sum()) - len(full) - len(stage)
+        nBad = Comm.get().globalSum(nBad)
+        if nBad:
+            raise ValueError(
+                "SW2DCV: %d boundary nodes are weak in some of h, hu, hv but not in the combination the kernel can impose: all three "
+                "(the ghost state is the datum) or h alone (a stage: the outgoing characteristic is kept); declare the faces "
+                "together" % nBad)
+        if len(full) + len(stage) and not self.coefficients.INTEGRATE_BY_PARTS_WALLS:
+            raise ValueError("SW2DCV: weak Dirichlet faces need INTEGRATE_BY_PARTS_WALLS (the boundary flux is the nodal "
+                             "boundary vector the integration by parts gives)")
+        nodes = np.concatenate([full, stage])
+        self.wall_dof[nodes] = 0.0
+        self.tailwater_dof[nodes] = 0.0
+        self.weak_dof[full] = 1.0
+        self.tailwater_dof[stage] = 1.0
+        self.weakDirichletNodes = dict(full=full, stage=stage, g=gOf)
+        self.updateWeakDirichlet(0.0)
+
+    def updateWeakDirichlet(self, t):
+        """The datum of the weak rows at time t (per step: it is a boundary state, derived, not solver state)."""
+        w = self.weakDirichletNodes
+        X = self.mesh.nodeArray
+        for n in w['full']:
+            self.weak_h_dof[n] = w['g'][0][int(n)](X[n], t)
+            self.weak_hu_dof[n] = w['g'][1][int(n)](X[n], t)
+            self.weak_hv_dof[n] = w['g'][2][int(n)](X[n], t)
+        for n in w['stage']:
+            self.tailwater_depth_dof[n] = max(w['g'][0][int(n)](X[n], t), 0.0)
+        # ghost nodes take the owners' values (their faces may not be in this rank's mesh)
+        for pv in getattr(self, 'par_weak', []):
+            pv.scatter_forward_insert()
 
     def updateTailwater(self, t):
         """depth of the ghost state at the tailwater nodes: max(stage - Z, 0)"""
@@ -1643,6 +1707,11 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                                                      n=n,N=N,nghosts=nghosts,
                                                      subdomain2global=subdomain2global)
         self.par_tailwater_dof.scatter_forward_insert()
+        self.par_weak = []
+        for a in (self.weak_dof, self.weak_h_dof, self.weak_hu_dof, self.weak_hv_dof, self.tailwater_depth_dof):
+            pv = LAT.ParVec_petsc4py(a, bs=1, n=n, N=N, nghosts=nghosts, subdomain2global=subdomain2global)
+            pv.scatter_forward_insert()
+            self.par_weak.append(pv)
         
         # size_of_domain, used in the relaxation of the bounds, is the plan area of the whole
         # domain: the sum of the owned elements' areas over the ranks (a subdomain's mesh.volume
@@ -1850,6 +1919,10 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["wall_dof"] = self.wall_dof
         argsDict["tailwater_dof"] = self.tailwater_dof
         argsDict["tailwater_depth_dof"] = self.tailwater_depth_dof
+        argsDict["weak_dof"] = self.weak_dof
+        argsDict["weak_h_dof"] = self.weak_h_dof
+        argsDict["weak_hu_dof"] = self.weak_hu_dof
+        argsDict["weak_hv_dof"] = self.weak_hv_dof
         argsDict["porosity_dof"] = self.coefficients.porosity_dof
         argsDict["drag_alpha_dof"] = self.coefficients.drag_alpha_dof
         argsDict["drag_beta_dof"] = self.coefficients.drag_beta_dof

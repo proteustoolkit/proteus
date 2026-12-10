@@ -407,6 +407,12 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
     def attachModels(self, modelList):
         # self
         self.model = modelList[self.modelIndex]
+        # the coupled fields below are bare quadrature arrays: the models must share one rule (TADR.checkCoupledQuadrature)
+        from proteus.kernels.TADR import checkCoupledQuadrature
+        if self.LS_modelIndex is not None:
+            checkCoupledQuadrature(self.model, 'VOF', modelList[self.LS_modelIndex], 'level set model')
+        if self.V_model is not None:
+            checkCoupledQuadrature(self.model, 'VOF', modelList[self.V_model], 'flow model')
         # redistanced level set
         if self.RD_modelIndex is not None:
             self.rdModel = modelList[self.RD_modelIndex]
@@ -605,6 +611,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                  bdyNullSpace=False):
         if coefficients.useExact_s:
             self.hasCutCells=True
+        self._useExactAtConstruction = bool(coefficients.useExact_s)
         self.auxiliaryCallCalculateResidual = False
         #
         # set the objects describing the method and boundary conditions
@@ -1358,7 +1365,22 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         if self.globalResidualDummy is None:
             self.globalResidualDummy = np.zeros(r.shape, 'd')
 
+    def _checkUseExactUnchanged(self):
+        """Refuse a ``useExact_s`` that is not what it was when the model was built (``getJacobian`` calls it; the residual alone is
+        harmless, as in RANS2P, whose guard this is).
+
+        With ``useExact_s`` the edge-based ghost-penalty couplings across the faces of cut cells are in the Jacobian's sparsity
+        pattern (``hasCutCells``, decided when the model is built). Set afterwards, the Jacobian scatters them into a pattern that has no
+        slot for them. Set it in the Coefficients' arguments."""
+        built = getattr(self, '_useExactAtConstruction', None)
+        if built is not None and bool(self.coefficients.useExact_s) != built:
+            raise RuntimeError(
+                "VOF: coefficients.useExact_s is %s and was %s when the model was built; it fixes the Jacobian's "
+                "sparsity pattern (the ghost-penalty couplings of the cut cells), so set it in the Coefficients' "
+                "arguments, before the model is built" % (bool(self.coefficients.useExact_s), built))
+
     def getJacobian(self, jacobian):
+        self._checkUseExactUnchanged()
         cfemIntegrals.zeroJacobian_CSR(self.nNonzerosInJacobian,
                                        jacobian)
 

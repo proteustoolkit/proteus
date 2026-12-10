@@ -419,7 +419,7 @@ def checkCoupledQuadrature(modelA, nameA, modelB, nameB):
         if pA.shape != pB.shape or not np.allclose(pA, pB, rtol=0.0, atol=1e-14):
             raise ValueError(
                 "Coupled models {} and {} do not share an {} quadrature rule "
-                "({} vs {} points per element). Coupled fields (velocity, "
+                "({} vs {} points per element). Coupled fields (velocity, level set, "
                 "theta, rho) are exchanged as raw quadrature arrays, so both "
                 "models must be given the same elementQuadrature and "
                 "elementBoundaryQuadrature in their _n.py files, and the same "
