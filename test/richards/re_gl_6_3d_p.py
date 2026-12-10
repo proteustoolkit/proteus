@@ -76,11 +76,21 @@ psi0 = SaturatedIC()
               
 initialConditions  = {0:psi0}
 
+xRight = 2*33.5+124.4
 def getDBC(x,flag):
-    if flag in [boundaryFlags['left'],boundaryFlags['leftTop']]:
-        return lambda x,t: psi0.uOfXT(x,0)+10.0#leftHead - x[2] 
-    elif flag == boundaryFlags['right']:
-        return lambda x,t: psi0.uOfXT(x,0)#rightHead - x[2]
+    # left and right are decided by position as well as by flag: proteus 1.9.x gives the nodes of the unflagged bottom and
+    # top facets tetgen's default marker 1, which is 'left' here, so a strongly imposed (forceStrongConditions) Dirichlet
+    # row at a bottom or right-face node got the LEFT head (+10 m): 741 nodes, a final head 19% from this branch's
+    # (differences of exactly 10.0 on the right). The left face is x = 0, the right face x = xRight.
+    if flag in [boundaryFlags['left'], boundaryFlags['right']]:
+        if abs(x[0]) < 1.0e-8:
+            return lambda x,t: psi0.uOfXT(x,0)+10.0#leftHead - x[2]
+        elif abs(x[0]-xRight) < 1.0e-8:
+            return lambda x,t: psi0.uOfXT(x,0)#rightHead - x[2]
+        else:
+            return None
+    elif flag == boundaryFlags['leftTop']:
+        return lambda x,t: psi0.uOfXT(x,0)+10.0#leftHead - x[2]
     elif flag == boundaryFlags['rightTop']:
         if useSeepageFace:
             return lambda x,t: 0.0
