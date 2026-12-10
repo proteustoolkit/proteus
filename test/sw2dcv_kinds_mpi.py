@@ -4,12 +4,12 @@ the four walls (C12). Run by test_sw2dcv_boundary_kinds.py, serially and under m
 
 The deck has reflecting walls (no Dirichlet data); here ``reflecting_BCs=False`` and every component of every wall named in KINDS
 gets a state that is not the still water as data (h = 1.3, hu = 0.05, hv = -0.03, and for the dispersive model heta = 1.69, hw = hbeta = 0), so
-the boundary dofs jump and a wave runs in from every strong wall. These kernels have
-no weak Dirichlet term (the edge based kernel never reads ``isDOFBoundary``): a Dirichlet condition has always been imposed by
-replacing the rows of its dofs, ``forceStrongConditions`` (default True), so the undeclared run is the legacy all-strong path.
+the boundary dofs jump and a wave runs in from every strong wall. A Dirichlet
+condition has always been imposed by replacing the rows of its dofs, ``forceStrongConditions`` (default True), so the undeclared
+run is the legacy all-strong path; a declared ``weak`` face goes through the ghost-state flux (round 25).
 
 Environment: MODEL (sw | gn), KINDS (left=strong,bottom=strong,right=none,top=none; a wall left out has no condition; ``weak``
-and ``bare`` ask for what the model refuses), DECLARE (0: a plain setter, the kinds are not read), NEWFLAG (set: the coefficient flag
+and ``bare`` give a weak face, which the kernel reads through the ghost-state flux), DECLARE (0: a plain setter, the kinds are not read), NEWFLAG (set: the coefficient flag
 forceStrongConditions=False is given to a declared run), TF.
 Rank 0 leaves u.csv (the owned nodes, sorted by x, y: x, y, then every component) and prints ``RESULT {json}``.
 """

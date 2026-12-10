@@ -1,6 +1,6 @@
 #!/bin/sh
 # ymf spec -> generator inputs -> generated.h.  usage: sh regenerate.sh <ymf checkout>   (inside an env with sympy; PYTHONPATH gets <ymf>/src)
-# The inputs are the sub-problems of the dam break (2D) and of the porous dam break (2D and 3D); the kernels listed are the ones
+# The inputs are the sub-problems of the dam break (2D, and 3D for VOF, NCLS and MCorr: the 3D deck's run) and of the porous dam break (2D and 3D); the kernels listed are the ones
 # the engine takes (the others, `flow`, are refused by the generator and tested as refusals).
 set -e
 cd "$(dirname "$0")"
@@ -19,4 +19,5 @@ python generate.py ../generated.h inputs/vof_2d.json inputs/ncls_2d.json inputs/
   inputs/vof_sglag_2d.json inputs/ncls_sglag_2d.json inputs/vof_unlagged_sglag_2d.json inputs/ncls_unlagged_sglag_2d.json inputs/rdls_proteus_sglag_2d.json \
   inputs/rdls_proteus_exact_2d.json inputs/rdls_proteus_exact_sglag_2d.json inputs/mcorr_theta_2d.json \
   inputs/vof_theta_2d.json inputs/vof_theta_unlagged_2d.json inputs/vof_theta_sglag_2d.json inputs/vof_theta_unlagged_sglag_2d.json \
-  inputs/rdls_proteus_3d.json inputs/rdls_proteus_sglag_3d.json inputs/rdls_proteus_exact_3d.json inputs/rdls_proteus_exact_sglag_3d.json
+  inputs/rdls_proteus_3d.json inputs/rdls_proteus_sglag_3d.json inputs/rdls_proteus_exact_3d.json inputs/rdls_proteus_exact_sglag_3d.json \
+  inputs/vof_3d.json inputs/ncls_3d.json inputs/mcorr_3d.json inputs/vof_unlagged_3d.json inputs/ncls_unlagged_3d.json

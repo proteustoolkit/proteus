@@ -182,6 +182,12 @@ CELLS = [
                                     "entropy_viscosity": {"ARTIFICIAL_VISCOSITY": 2, "USE_SUPG": 0},
                                     "residual_shock_capturing": {"ARTIFICIAL_VISCOSITY": 1, "USE_SUPG": 0},
                                     "SUPG": {"ARTIFICIAL_VISCOSITY": 0, "USE_SUPG": 1}},
+                          # the kernel's tau and adjoint take q_velocity_sge = velocityStar, the extrapolation of the
+                          # previous levels set by preStep (RANS3PF.Coefficients), whatever the SubgridError's lag is:
+                          # lagged: true is what it does, lagged: false it cannot
+                          "lag_fixed": True,
+                          "lag_reason": "RANS3PF's tau takes the extrapolated velocity of the previous time levels "
+                                        "(velocityStar), never the iterate (lagged: true)",
                           "subgrid_lag": True, "shock_capturing": {"factor": 0.5, "lag": True}},
         "requires": ["pressure_increment", "pressure", "pressure_spin_up"],
         "physics": {

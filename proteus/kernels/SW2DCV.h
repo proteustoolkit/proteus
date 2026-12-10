@@ -735,6 +735,47 @@ public:
             (mass_i * (un_i * nuy + ut * ty) + p_i * nuy)) * nn;
   }
 
+  // Weak Dirichlet rows (weak_dof = 1: all of h, hu, hv are given on the
+  // boundary). The datum U_b = (hb, hub, hvb) is the ghost state of a Rusanov
+  // flux, and, as on a tailwater row, only the difference to the natural
+  // (open) row, which carries F(U_i).nu through c_ij, is added:
+  //   F* = (F(U_i) + F(U_b)).nu / 2 - lambda (U_b - U_i) / 2,
+  //   dF = F* - F(U_i).nu                            (zero when U_b = U_i)
+  // times the boundary length |n_i|, to the low- and high-order updates.
+  // lambda = max(|u_n,i| + c_i, |u_n,b| + c_b) bounds the wave speeds of the
+  // Riemann problem; rate = lambda |n_i| bounds the damping (for the CFL).
+  // The datum enters through the upwinding only: when U_b = U_i nothing is
+  // added. A datum that is not what the flow carries out reflects the
+  // outgoing wave, as for any weak (characteristic) condition; the strong
+  // row replaces the state instead (the two meet as h -> 0).
+  inline void weakDirichletFlux(double g, double hi, double hui, double hvi,
+                                double hb, double hub, double hvb,
+                                double nx, double ny, double hEps,
+                                double &dFh, double &dFhu, double &dFhv,
+                                double &rate) {
+    dFh = dFhu = dFhv = rate = 0.;
+    const double nn = std::sqrt(nx * nx + ny * ny);
+    if (nn <= 0. || (hi <= hEps && hb <= hEps))
+      return;
+    const double nux = nx / nn, nuy = ny / nn;
+    const double oi = 2.0 * hi / (hi * hi + std::pow(fmax(hi, hEps), 2));
+    const double ob = 2.0 * hb / (hb * hb + std::pow(fmax(hb, hEps), 2));
+    const double ui = hui * oi, vi = hvi * oi;
+    const double ub = hub * ob, vb = hvb * ob;
+    const double un_i = ui * nux + vi * nuy, un_b = ub * nux + vb * nuy;
+    const double c_i = std::sqrt(g * fmax(hi, 0.));
+    const double c_b = std::sqrt(g * fmax(hb, 0.));
+    const double lambda = fmax(std::fabs(un_i) + c_i, std::fabs(un_b) + c_b);
+    rate = lambda * nn;
+    const double qn_i = hui * nux + hvi * nuy, qn_b = hub * nux + hvb * nuy;
+    const double p_i = 0.5 * g * hi * hi, p_b = 0.5 * g * hb * hb;
+    dFh = (0.5 * (qn_b - qn_i) - 0.5 * lambda * (hb - hi)) * nn;
+    dFhu = (0.5 * ((qn_b * ub + p_b * nux) - (qn_i * ui + p_i * nux)) -
+            0.5 * lambda * (hub - hui)) * nn;
+    dFhv = (0.5 * ((qn_b * vb + p_b * nuy) - (qn_i * vi + p_i * nuy)) -
+            0.5 * lambda * (hvb - hvi)) * nn;
+  }
+
   // On an edge touching a wall row, c'_ij = -c_ji no longer equals -c'_ji,
   // so mu_ij computed from row i alone differs from mu_ji. The dissipation
   // sum_j mu_ij (U_j - U_i) is conservative only if mu is symmetric, so take
@@ -779,6 +820,10 @@ public:
     proteus::pyarray<double> &tailwater_dof = args.array<double>("tailwater_dof");
     proteus::pyarray<double> &tailwater_depth_dof =
         args.array<double>("tailwater_depth_dof");
+    proteus::pyarray<double> &weak_dof = args.array<double>("weak_dof");
+    proteus::pyarray<double> &weak_h_dof = args.array<double>("weak_h_dof");
+    proteus::pyarray<double> &weak_hu_dof = args.array<double>("weak_hu_dof");
+    proteus::pyarray<double> &weak_hv_dof = args.array<double>("weak_hv_dof");
     proteus::pyarray<double> &porosity_dof = args.array<double>("porosity_dof");
 
     double max_edge_based_cfl = 0.;
@@ -852,6 +897,13 @@ public:
         tailwaterFlux(g, hi, hui, hvi, tailwater_depth_dof[i], nix, niy, hEps,
                       dFh_t, dFhu_t, dFhv_t, rate_t);
         wall_margin += 0.5 * porosity_dof[i] * rate_t;
+      }
+      if (weak_dof[i] > 0.5) {
+        double dFh_w, dFhu_w, dFhv_w, rate_w;
+        weakDirichletFlux(g, hi, hui, hvi, weak_h_dof[i], weak_hu_dof[i],
+                          weak_hv_dof[i], nix, niy, hEps, dFh_w, dFhu_w,
+                          dFhv_w, rate_w);
+        wall_margin += 0.5 * porosity_dof[i] * rate_w;
       }
       edge_based_cfl[i] = (fabs(dLowii) + wall_margin) / mi;
       max_edge_based_cfl = fmax(max_edge_based_cfl, edge_based_cfl[i]);
@@ -1175,6 +1227,10 @@ public:
     proteus::pyarray<double> &tailwater_dof = args.array<double>("tailwater_dof");
     proteus::pyarray<double> &tailwater_depth_dof =
         args.array<double>("tailwater_depth_dof");
+    proteus::pyarray<double> &weak_dof = args.array<double>("weak_dof");
+    proteus::pyarray<double> &weak_h_dof = args.array<double>("weak_h_dof");
+    proteus::pyarray<double> &weak_hu_dof = args.array<double>("weak_hu_dof");
+    proteus::pyarray<double> &weak_hv_dof = args.array<double>("weak_hv_dof");
     // Canopy: porosity phi (storage phi h, flux phi h u, pressure
     // phi g h grad(h+Z)) and Darcy-Forchheimer drag -(alpha + beta|u|) h u per
     // unit plan area. All nodal; phi = 1, alpha = beta = 0 outside canopies.
@@ -1330,7 +1386,7 @@ public:
         for (int i = 0; i < numDOFsPerEqn; i++)
           for (proteus_csr_index_t offset = csrRowIndeces_DofLoops[i];
                offset < csrRowIndeces_DofLoops[i + 1]; offset++) {
-            if (wall_dof[i] > 0.5 || tailwater_dof[i] > 0.5) {
+            if (wall_dof[i] > 0.5 || tailwater_dof[i] > 0.5 || weak_dof[i] > 0.5) {
               wall_nx[i] += CTx[ij_w];
               wall_ny[i] += CTy[ij_w];
             }
@@ -1635,6 +1691,28 @@ public:
                                 (huLow[i] * huLow[i] + hvLow[i] * hvLow[i]));
         }
 
+        // weak Dirichlet rows: Rusanov flux against the datum, as the tailwater
+        // rows above
+        if (weak_dof[i] > 0.5) {
+          double dFh_w, dFhu_w, dFhv_w, rate_w;
+          weakDirichletFlux(g, h_dof_old[i], hu_dof_old[i], hv_dof_old[i],
+                            weak_h_dof[i], weak_hu_dof[i], weak_hv_dof[i],
+                            wall_nx[i], wall_ny[i], hEps, dFh_w, dFhu_w,
+                            dFhv_w, rate_w);
+          hLow[i] -= dt / mi * porosity_dof[i] * dFh_w;
+          huLow[i] -= dt / mi * porosity_dof[i] * dFhu_w;
+          hvLow[i] -= dt / mi * porosity_dof[i] * dFhv_w;
+          hLow[i] = fmax(hLow[i], 0.);
+          h_min[i] = std::min(h_min[i], hLow[i]);
+          h_max[i] = std::max(h_max[i], hLow[i]);
+          const double one_over_hLow_w =
+              2.0 * hLow[i] /
+              (hLow[i] * hLow[i] + std::pow(fmax(hLow[i], hEps), 2));
+          kin_max[i] = fmax(kin_max[i],
+                            0.5 * one_over_hLow_w *
+                                (huLow[i] * huLow[i] + hvLow[i] * hvLow[i]));
+        }
+
         // Then do relaxation of bounds here. If confused, see convex
         // limiting paper
         kin_max[i] = std::min(urelax[i] * kin_max[i],
@@ -1813,6 +1891,17 @@ public:
           hyp_flux_h[i] += phi_i * dFh_t;
           hyp_flux_hu[i] += phi_i * dFhu_t;
           hyp_flux_hv[i] += phi_i * dFhv_t;
+        }
+
+        // weak Dirichlet rows: the same boundary-flux correction
+        if (weak_dof[i] > 0.5) {
+          double dFh_w, dFhu_w, dFhv_w, rate_w;
+          weakDirichletFlux(g, hi, hui, hvi, weak_h_dof[i], weak_hu_dof[i],
+                            weak_hv_dof[i], wall_nx[i], wall_ny[i], hEps,
+                            dFh_w, dFhu_w, dFhv_w, rate_w);
+          hyp_flux_h[i] += phi_i * dFh_w;
+          hyp_flux_hu[i] += phi_i * dFhu_w;
+          hyp_flux_hv[i] += phi_i * dFhv_w;
         }
 
         // COMPUTE SMOOTHNESS INDICATOR //

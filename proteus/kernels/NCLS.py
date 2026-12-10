@@ -352,11 +352,14 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                          movingDomain=self.movingDomain)
 
     def attachModels(self, modelList):
+        # the coupled fields below are bare quadrature arrays: the models must share one rule (TADR.checkCoupledQuadrature)
+        from proteus.kernels.TADR import checkCoupledQuadrature
         # the level set model
         self.model = modelList[self.modelIndex]
         # the velocity
         if self.flowModelIndex >= 0:
             self.flowModel = modelList[self.flowModelIndex]
+            checkCoupledQuadrature(self.model, 'NCLS', self.flowModel, 'flow model')
             self.q_v = modelList[self.flowModelIndex].q[('velocity', 0)]
             self.ebqe_v = modelList[self.flowModelIndex].ebqe[('velocity', 0)]
             if ('velocity', 0) in modelList[self.flowModelIndex].ebq:
@@ -372,6 +375,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         if self.RD_modelIndex is not None:
             # print self.RD_modelIndex,len(modelList)
             self.rdModel = modelList[self.RD_modelIndex]
+            checkCoupledQuadrature(self.model, 'NCLS', self.rdModel, 'redistancing model')
             self.ebqe_rd_u = self.rdModel.ebqe[('u',0)]
 
     def initializeElementQuadrature(self, t, cq):

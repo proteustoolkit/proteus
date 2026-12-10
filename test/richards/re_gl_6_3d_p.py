@@ -6,7 +6,9 @@ import os
 nd=3
 # gl_6_3d() (the domain) lives in test/griffiths_lane_6, not next to this deck
 import sys
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'griffiths_lane_6'))
+# appended, not inserted first: test/griffiths_lane_6 has its OWN, different re_gl_6_3d_p.py, which the n file's
+# `from re_gl_6_3d_p import *` must not find before this directory's (the 1.9.1 loader does not register the p module)
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'griffiths_lane_6'))
 from griffiths_lane_6 import *
 
 opts= Context.Options([
@@ -74,11 +76,21 @@ psi0 = SaturatedIC()
               
 initialConditions  = {0:psi0}
 
+xRight = 2*33.5+124.4
 def getDBC(x,flag):
-    if flag in [boundaryFlags['left'],boundaryFlags['leftTop']]:
-        return lambda x,t: psi0.uOfXT(x,0)+10.0#leftHead - x[2] 
-    elif flag == boundaryFlags['right']:
-        return lambda x,t: psi0.uOfXT(x,0)#rightHead - x[2]
+    # left and right are decided by position as well as by flag: proteus 1.9.x gives the nodes of the unflagged bottom and
+    # top facets tetgen's default marker 1, which is 'left' here, so a strongly imposed (forceStrongConditions) Dirichlet
+    # row at a bottom or right-face node got the LEFT head (+10 m): 741 nodes, a final head 19% from this branch's
+    # (differences of exactly 10.0 on the right). The left face is x = 0, the right face x = xRight.
+    if flag in [boundaryFlags['left'], boundaryFlags['right']]:
+        if abs(x[0]) < 1.0e-8:
+            return lambda x,t: psi0.uOfXT(x,0)+10.0#leftHead - x[2]
+        elif abs(x[0]-xRight) < 1.0e-8:
+            return lambda x,t: psi0.uOfXT(x,0)#rightHead - x[2]
+        else:
+            return None
+    elif flag == boundaryFlags['leftTop']:
+        return lambda x,t: psi0.uOfXT(x,0)+10.0#leftHead - x[2]
     elif flag == boundaryFlags['rightTop']:
         if useSeepageFace:
             return lambda x,t: 0.0
@@ -197,4 +209,8 @@ else:
                                         cK=1.0,
                                         # OUTPUT quantDOFs
                                         outputQuantDOFs=False,
+                                        # Dirichlet rows imposed strongly: with the weak (IIPG exterior flux) imposition Newton stalls at
+                                        # t = 0.1157 on main and on 1.9.1 (|r| plateau 7.7e-5 against atol 1e-8, 100 line searches per
+                                        # iteration, whatever nl_atol_res); strong, the deck runs to its end, t = 5, with no failed step
+                                        forceStrongConditions=True,
                                          getSeepageFace=getSeepageFace)

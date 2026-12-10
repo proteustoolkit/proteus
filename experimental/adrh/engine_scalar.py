@@ -87,9 +87,11 @@ def make(adrh, name, tau_lag=False, reference=False):
             assert (d['phi_solid'] > 0).all() and (d['ebqe_phi_s'] > 0).all() and int(d['useExact']) == 0
 
     def point_volumes(d):
+        """|det J| dV_ref at every point: the Jacobian of the affine map of the simplex (nS = 2: triangle, 3: tetrahedron)."""
         l2g, X = d['mesh_l2g'], d['mesh_dof']
-        x0, x1, x2 = X[l2g[:, 0]], X[l2g[:, 1]], X[l2g[:, 2]]
-        det = (x1[:, 0] - x0[:, 0]) * (x2[:, 1] - x0[:, 1]) - (x2[:, 0] - x0[:, 0]) * (x1[:, 1] - x0[:, 1])
+        nS = l2g.shape[1] - 1
+        J = np.stack([X[l2g[:, j + 1], :nS] - X[l2g[:, 0], :nS] for j in range(nS)], axis=-1)       # (nE, nS, nS)
+        det = np.linalg.det(J) if nS == 3 else J[:, 0, 0] * J[:, 1, 1] - J[:, 0, 1] * J[:, 1, 0]
         return np.abs(det)[:, None] * np.asarray(d['dV_ref'])[None, :]
 
     def start(d):
