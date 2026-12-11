@@ -235,11 +235,27 @@ def mpi_launch_never_started(result):
 CRASH_SIGNALS = ('SIGSEGV', 'SIGABRT', 'SIGBUS', 'SIGILL', 'SIGFPE')
 CRASH_MESSAGES = ('exited on signal', 'Segmentation fault', 'Bus error', 'Abort trap')
 
+# PETSc installs its own signal handler in PetscInitialize. On a SEGV it prints "Caught signal
+# number 11 SEGV: Segmentation Violation" and calls MPI_Abort(PETSC_ERR_SIG), so the launch ends
+# with exit status 59, not a signal status, and none of the checks above see a crash. That is how
+# the intermittent Open MPI btl_sm SEGV on the ceds-model runners (about 1 in 2700 launches,
+# HANDOFF_2026-12-10_spec-run-segv-done.md) reached CI: four red legs, rerun by hand. Only
+# signal 11 is taken for the crash: a PETSc exit 59 for another signal (SIGFPE from a numerical
+# fault, say) is the job's own and is not relaunched.
+PETSC_SIGNAL_EXIT_STATUS = 59
+PETSC_SEGV_MESSAGE = 'Caught signal number 11'
+
 
 def died_by_signal(result):
     """The signal name a ``subprocess.CompletedProcess`` died by, or None."""
     import signal
     rc = result.returncode
+    if rc == PETSC_SIGNAL_EXIT_STATUS:
+        err = getattr(result, 'stderr', None)
+        if isinstance(err, bytes):
+            err = err.decode(errors='replace')
+        if isinstance(err, str) and PETSC_SEGV_MESSAGE in err:
+            return 'SIGSEGV caught by PETSc'
     number = -rc if rc < 0 else rc - 128 if 128 < rc < 160 else None
     if number is not None:
         try:
@@ -303,6 +319,11 @@ def launched_environment(env):
     MPI's TCP traffic on the loopback interface (OPEN_MPI_TCP_LOOPBACK), unless the caller chose."""
     env = dict(os.environ if env is None else env)
     env.setdefault('PYTHONFAULTHANDLER', '1')
+    # PETSc's own SEGV handler replaces faulthandler's and ends the job with exit status 59 and
+    # no Python stack; with it off a crash is a real signal death, with the stack in stderr
+    # (died_by_signal counts either). A caller that set a signal option keeps it.
+    if 'signal_handler' not in env.get('PETSC_OPTIONS', ''):
+        env['PETSC_OPTIONS'] = (env.get('PETSC_OPTIONS', '') + ' -no_signal_handler').strip()
     if 'OMPI_MCA_btl_tcp_if_exclude' not in env:
         env.setdefault(*OPEN_MPI_TCP_LOOPBACK)
     return env
