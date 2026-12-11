@@ -412,7 +412,11 @@ def mcorr_exact_porous_3d():
         res(a, 1)
         check('residual at %s (of |R_0|)' % label, np.abs(a['globalResidual'] - ref_r).max() / np.abs(d['out_globalResidual']).max(), 1e-12)
         if np.abs(d[pre + 'q_r']).max() > 0:
-            check('q_r at %s' % label, rel(a['q_r'], d[pre + 'q_r']), 1e-12)
+            # 1e-10, not the 1e-12 of the other fixtures: the fixture was captured on arm64 and two of its cut elements are slivers
+            # (one node with |phi + u| 1e-3 of the element's largest), where the cut-cell Heaviside is ~0 and the equivalent-polynomial
+            # arithmetic amplifies the platform's rounding (x86-64 gcc vs arm64 clang: 22 of 12480 points differ, <= 2.9e-12 of
+            # max|q_r| 0.79; the residual (3e-14 of |R_0|) and the Jacobian (5e-14), which sum over the points, stay inside 1e-12)
+            check('q_r at %s' % label, rel(a['q_r'], d[pre + 'q_r']), 1e-10)
         if np.abs(d[pre + 'q_n']).max() > 0:
             check('q_n at %s' % label, rel(a['q_n'][..., :nS], d[pre + 'q_n'][..., :nS]), 1e-11)
         if pre == 'out_':
