@@ -22,7 +22,9 @@ What each family records (the tau of each is the kernel's, :mod:`proteus.kernels
   pressure-stabilizing term, ``tau_p`` between 1.26 and 6.95), the shock-capturing viscosity 2e-15 (661 points). ``lagged: true`` is the
   decided meaning: the velocity of tau is the previous time level's (``SubgridError(lag=True)``; the first step is
   unlagged, as the class says). The kernel's adjoint terms take the lagged velocity too (``q_velocity_sge``), which
-  the decided meaning does not say; the record says so in the symbol ``a``.
+  the decided meaning does not say; the record says so in the symbol ``a``. The element-size tau (``useMetrics`` 0,
+  ``tau: element_size``) is checked the same way (C51 round 4): ``tau_v`` 9.5e-12 (661 points), ``tau_p`` 5.6e-15 (128
+  rows), the shock-capturing viscosity 2e-15 (661 points).
 * ``sw2dcv``, ``gn_sw2dcv``: no weak form in the residual-based sense: the low-order scheme's graph viscosity, an
   entropy viscosity of coefficient ``cE`` and a convex-limited blend of the two (EV/FCT), recorded as that.
 * ``mcorr``, ``clsvof``, ``pres``, ``presinc``, ``presinit``: no stabilization (``method: none``).
@@ -30,7 +32,9 @@ What each family records (the tau of each is the kernel's, :mod:`proteus.kernels
   ``tau_v`` (metric ``1/sqrt(Ct A0² + a·G a + Cd μ² G:G + 1e-12)``, or the element-size one) and the SUPG term, with
   ``tau_p`` recorded as computed and unused; with ``residual_shock_capturing`` the viscosity ``C_dc |R_m| / sqrt(G:G)``.
   The advective velocity of tau is the kernel's extrapolated ``velocityStar`` (the previous levels' only), so
-  the lag is always on and ``lagged: false`` is refused.
+  the lag is always on and ``lagged: false`` is refused. The element-size ``tau_v`` equals the kernel's at 1188 SUPG
+  rows (1.6e-14; the metric one 3.8e-14) and its shock-capturing viscosity at 1911 points (2e-16); ``mu`` in them is the
+  kernel's blend ρ₀ν₀(1-H) + ρ₁ν₁H, not (blended ρ)(blended ν).
 
 :func:`evaluate` evaluates a recorded formula with given values, which is how the tests compare it with the kernel.
 """
