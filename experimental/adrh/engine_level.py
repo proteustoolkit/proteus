@@ -305,6 +305,7 @@ def _make_mcorr(adrh):
     def residual(d, useExact=0):
         l2g = d['mesh_l2g']
         nS = l2g.shape[1] - 1
+        residual.used[functor_of(d, useExact)] = residual.used.get(functor_of(d, useExact), 0) + 1
         R, J, (xn, ue, qp, fld) = elements(d, useExact)
         _scatter(d['globalResidual'], l2g, R)
         qu, qr, qg = adrh.generated_galerkin_points(functor_of(d, useExact), nS, xn, ue, qp, fld)
@@ -335,5 +336,6 @@ def _make_mcorr(adrh):
         _csr_add(d['globalJacobian'], rows, cols, J)
 
     residual.supported = jacobian.supported = supported
+    residual.used = {}          # the functors that answered a residual call, and how many times
     jacobian.refused = refused
     return residual, jacobian

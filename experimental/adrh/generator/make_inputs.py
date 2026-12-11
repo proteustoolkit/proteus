@@ -307,7 +307,7 @@ def main(fixtures, only=None):
         write("vof_theta%s_2d" % suffix, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "vof"),
                                                        "VofTheta" + suffix.title().replace("_", "")))
     # row E (wave 12-11): MCorr with useExact, without and with the porosity, 2D and 3D (the per-point inputs Hx, Dx: module `mcorr_exact`);
-    # and the 3D porosity input of MCorr (a per-point input of the driver)
+    # and the 3D porosity inputs: the porosity a per-point input of the driver in VOF (the lags as stated) and MCorr
     porous3 = driver_porosity(load_ymf(os.path.join(fixtures, SPECS[1][0])), ("vof", "mcorr"))
     for dim in (2, 3):
         for porous_flag, source, tag in ((False, base, ""), (True, porous3, "Theta")):
@@ -317,6 +317,10 @@ def main(fixtures, only=None):
             write("%s_%dd" % (name, dim), exact_iterate(kernel_input(split, sub, "MCorr" + tag + "Exact"), "MCorr" + tag + "Exact", porous_flag))
     split = split_problem(without_flow(redimension(porous3, 3)), DISCRETIZATION)
     write("mcorr_theta_3d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCorrTheta"))
+    for suffix, make in (("", lambda d, n: d), ("_unlagged", shock_unlagged)):       # the 3D deck's calls: shock capturing lagged / not yet
+        split = split_problem(without_flow(redimension(make(porous3, "vof"), 3)), DISCRETIZATION)
+        write("vof_theta%s_3d" % suffix, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "vof"),
+                                                       "VofTheta" + suffix.title().replace("_", "")))
     # row E: the same four RDLS variants in 3D (rdls_sign has 3D; the spec's redistancing is dimension-free)
     for suffix, make in (("", lambda d: d), ("_sglag", lambda d: subgrid_lagged(d, "rdls")),
                          ("_exact", exact_cut_cells), ("_exact_sglag", lambda d: subgrid_lagged(exact_cut_cells(d), "rdls"))):

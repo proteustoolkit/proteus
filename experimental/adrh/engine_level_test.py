@@ -15,7 +15,8 @@ array its kernel was handed. Needs ``sh build.sh gen`` (module adrh_gen). Checks
    useExact, tau's lag, MCorr porosity, MCorr useExact); and what it asserts: a deck that sets a width the spec does not state
    (epsFact_redist, backgroundDiffusionFactor, epsFactDiffusion).
 4. generated_galerkin_points on random states against numpy.
-5. MCorr with useExact (generated `mcorr_exact` / `mcorr_theta_exact`; mcorr_exact_damBreak_he0.05.npz, vof_capture.py model=mcorr exact=1: the
+5. MCorr with useExact (generated `mcorr_exact` / `mcorr_theta_exact`; mcorr_exact_damBreak_he0.05.npz, vof_capture.py model=mcorr exact=1; and in 3D with
+   a porosity, mcorr_exact_porous_damBreak3D_he0.5.npz, `case=3d he=0.5 porosity=0.7,1.0`: 24 points, 59 cut tetrahedra): the
    deck's useExact rule, order 6, 12 points, 31 cut elements, exactJacobian 'auto' = analytic): residual, q_u, q_r, q_n, Jacobian at the
    iterate and the next one against proteus's kernel, one Newton step, and the module's `mcorr_exact` against equivalent_polynomials on the
    cut elements (a transcription of the cut: the integral of H over the element is its sub-area).
@@ -240,11 +241,6 @@ def mcorr():
 def mcorr_exact():
     print('MCorr useExact: generated mcorr_exact vs proteus, damBreak he=0.05 fixture (order 6, 12 points, exactJacobian auto = analytic)')
     d = dict(np.load(os.path.join(HERE, 'mcorr_exact_damBreak_he0.05.npz')))
-    r_fix = dict(np.load(os.path.join(HERE, 'rdls_damBreak_he0.05.npz')))
-    assert (r_fix['mesh_l2g'] == d['mesh_l2g']).all()
-    for k in ('u_trial_trace_ref', 'exteriorElementBoundariesArray', 'elementBoundaryElementsArray',
-              'elementBoundaryLocalElementBoundariesArray', 'dS_ref'):
-        d[k] = r_fix[k]
     assert int(d['useExact']) == 1 and int(d['exact_jacobian_fd']) == 0 and d['x_ref'].shape[0] == 12
     res, jac = engine_level.make(adrh, 'mcorr')
     nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
@@ -393,6 +389,54 @@ def points():
     check('r = H_eps(phi + u) - H_vof', rel(qr, Hs - Hv), 1e-13)
 
 
+def mcorr_exact_porous_3d():
+    print('MCorr useExact + porosity in 3D: generated mcorr_theta_exact vs proteus, damBreakLevelSet3D he=0.5 fixture (porosity 0.7..1.0 in x, order 6, 24 points)')
+    d = dict(np.load(os.path.join(HERE, 'mcorr_exact_porous_damBreak3D_he0.5.npz')))
+    assert int(d['useExact']) == 1 and int(d['exact_jacobian_fd']) == 0 and d['x_ref'].shape[0] == 24
+    res, jac = engine_level.make(adrh, 'mcorr')
+    nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
+    assert nS == 3 and d['q_porosity'].min() < 0.8
+    nExt = len(d['exteriorElementBoundariesArray'])
+    outs = ('q_u', 'q_r', 'q_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')
+    rowptr, colind = d['csrRowIndeces_DofLoops'], d['csrColumnOffsets_DofLoops']
+    l2g = d['mesh_l2g']
+    ph = d['phi_dof'][l2g] + d['u_dof'][l2g]
+    check('the fixture has cut elements', 0.0 if ((ph.min(axis=1) < 0) & (ph.max(axis=1) > 0)).sum() > 10 else 1.0, 0.0)
+    for label, u, ref_r, pre in (('the iterate proteus ran', d['u_dof'], d['out_globalResidual'], 'out_'),
+                                 ('proteus\'s next iterate', d['u_next'], d['out_residual_next'], 'out_next_')):
+        a = arguments(d, u, outs)
+        a['ebqe_u'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1]))
+        a['ebqe_n'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1], 3))
+        good, why = res.supported(a, 1)
+        check('supported with useExact (%s)' % label, 0.0 if good else 1.0, 0.0)
+        res(a, 1)
+        check('residual at %s (of |R_0|)' % label, np.abs(a['globalResidual'] - ref_r).max() / np.abs(d['out_globalResidual']).max(), 1e-12)
+        if np.abs(d[pre + 'q_r']).max() > 0:
+            check('q_r at %s' % label, rel(a['q_r'], d[pre + 'q_r']), 1e-12)
+        if np.abs(d[pre + 'q_n']).max() > 0:
+            check('q_n at %s' % label, rel(a['q_n'][..., :nS], d[pre + 'q_n'][..., :nS]), 1e-11)
+        if pre == 'out_':
+            jac(a, 1)
+            check('jacobian', rel(a['globalJacobian'], d['out_globalJacobian']), 1e-12)
+    check('the functor that answered is mcorr_theta_exact', 0.0 if res.used == {'mcorr_theta_exact': 2} else 1.0, 0.0)
+    a = arguments(d, d['u_dof'], outs)
+    a['ebqe_u'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1]))
+    a['ebqe_n'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1], 3))
+    c = dict(a)
+    c['u_dof'] = d['u_dof'].copy()
+    c['globalResidual'] = np.zeros(nN)
+    c['globalJacobian'] = np.zeros_like(a['globalJacobian'])
+    res(c, 1)
+    jac(c, 1)
+    J = sp.csr_matrix((c['globalJacobian'], colind, rowptr), shape=(nN, nN))
+    # the 3D deck's linear solves are iterative: proteus's step satisfies J du = -R only to the solver's tolerance (9e-4 here), so the
+    # step is checked as a solution of the generated system to that tolerance, and our direct solve as one to rounding
+    du = d['u_next'] - d['u_dof']
+    R = c['globalResidual']
+    check('proteus\'s Newton step solves the generated system to the deck\'s iterative tolerance (|J du + R| / |R|)', np.linalg.norm(J @ du + R) / np.linalg.norm(R), 2e-3)
+    check('direct solve of the generated system (|J du + R| / |R|)', np.linalg.norm(J @ spla.spsolve(J.tocsc(), -R) + R) / np.linalg.norm(R), 1e-12)
+
+
 def exact_functor_is_the_regularized_one():
     print('mcorr_exact / mcorr_theta_exact with Hx, Dx the regularized values = the mcorr / mcorr_theta functors (2D and 3D)')
     rng = np.random.default_rng(11)
@@ -427,6 +471,7 @@ if __name__ == '__main__':
     rdls()
     mcorr()
     mcorr_exact()
+    mcorr_exact_porous_3d()
     exact_functor_is_the_regularized_one()
     points()
     print('PASS' if ok_all else 'FAIL')

@@ -479,6 +479,8 @@ def main(argv):
         for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state:
                 print('rank %d: %s: %d residual calls, %s' % (rank, name, state[name]['calls'], 'calls left to proteus: ' + str(state[name]['fallback']) if state[name]['fallback'] else 'all answered by the engine'))
+                if name in engines and hasattr(engines[name][0], 'used'):
+                    print('rank %d: %s: functors that answered: %s' % (rank, name, engines[name][0].used))
     if mode == 'engine' and tau_lag:
         for name in ('vof', 'ncls'):
             if name in engines:

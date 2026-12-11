@@ -24,12 +24,13 @@ stops after that Newton iteration.
 Needs a built proteus (PYTHONPATH at a worktree with its extensions) and runs from a scratch directory (the case
 writes its archive there):
 
-    python vof_capture.py OUT.npz [he=0.05] [T=0.05] [model=vof|ncls|rdls|mcorr|rans2p] [solid=CX,CY,R] [exact=1] [quad=6]
+    python vof_capture.py OUT.npz [he=0.05] [T=0.05] [model=vof|ncls|rdls|mcorr|rans2p] [solid=CX,CY,R] [exact=1] [quad=6] [case=3d] [porosity=LO,HI]
 
 ``exact=1`` (model=mcorr) switches MCorr's own `useExact` on (the Heaviside of the iterate is the cut-cell Heaviside) with the element
 quadrature the deck's useExact asks of the P1 level-set family (``quad``, default 6: exact to degree nP + 2 = 4, so proteus's
 `exactJacobian='auto'` is the analytic Jacobian, D / |grad(phi + u)|); the fixture keeps `useExact` and `exact_jacobian_fd`. The flow stays
-the deck's (not exact), MCorr's solid path off.
+the deck's (not exact), MCorr's solid path off. ``case=3d`` runs test/TwoPhaseFlow/damBreakLevelSet3D.py (tetrahedra); ``porosity=LO,HI`` puts the
+flow model's q_porosity = LO + (HI - LO) x / Lx on the run (engine_run.py's option: VOF and MCorr read it from there).
 """
 import os
 import sys
@@ -103,6 +104,7 @@ def main(argv):
     model = opts.get('model', 'vof')
     solid = [float(v) for v in opts['solid'].split(',')] if 'solid' in opts else None
     exact = opts.get('exact', '0') == '1'
+    three_d = opts.get('case', '2d') == '3d'
     quad = int(opts.get('quad', '6' if exact else '0'))
     if exact:
         assert model == 'mcorr' and solid is None, 'exact= is for model=mcorr without a solid'
@@ -111,8 +113,11 @@ def main(argv):
     if solid is not None:
         assert model == 'mcorr', 'solid= is for model=mcorr'
         keep = KEEP_MCORR_SOLID
+    elif model == 'mcorr' and (exact or three_d):
+        keep = KEEP_MCORR + ('u_trial_trace_ref', 'exteriorElementBoundariesArray', 'elementBoundaryElementsArray',
+                             'elementBoundaryLocalElementBoundariesArray', 'dS_ref')       # the faces: a fixture of its own needs them
     here = os.path.dirname(os.path.abspath(__file__))
-    case = os.path.join(here, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet.py')
+    case = os.path.join(here, '..', '..', 'test', 'TwoPhaseFlow', 'damBreakLevelSet3D.py' if three_d else 'damBreakLevelSet.py')
 
     from proteus import Comm
     Comm.init()
@@ -159,7 +164,17 @@ def main(argv):
         inputs = [case]
         petsc_file = None
         pumi = False
-    Context.contextOptionsString = 'final_time=%r dt_output=%r he=%r genMesh=True' % (T + 0.05, T + 0.05, he)
+    Context.contextOptionsString = ('final_time=%r dt_output=%r he=%r' if three_d else 'final_time=%r dt_output=%r he=%r genMesh=True') % (T + 0.05, T + 0.05, he)
+    if 'porosity' in opts:
+        import proteus.kernels.RANS2P as R2
+        lo, hi = [float(v) for v in opts['porosity'].split(',')]
+        real_eq = R2.Coefficients.initializeElementQuadrature
+
+        def init_porous(self, t, cq):
+            real_eq(self, t, cq)
+            x = cq['x'][..., 0]
+            self.q_porosity[:] = lo + (hi - lo) * (x - x.min()) / (x.max() - x.min())
+        R2.Coefficients.initializeElementQuadrature = init_porous
     Profiling.logLevel = 1
     Profiling.verbose = False
     so, pList, nList, sList, two_phase = _load(Args(), Profiling.logEvent)
