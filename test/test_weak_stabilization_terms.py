@@ -49,6 +49,58 @@ def test_the_recorded_asgs_tau_is_the_one_the_class_computes_in_a_run():
     assert checked == 32 * 6
 
 
+def _kovasznay_run(tmp_path, spec):
+    """A steady equal-order SUPG/PSPG run of Kovasznay flow (4 cells a side, P1/P1), serial: the model after its last
+    Newton iteration. The strong residual, the tau and the adjoint are nonzero at every quadrature point."""
+    ymf = pytest.importorskip("ymf.symbolic")
+    from ymf.closure import load
+    import test_adr_problem
+    test_adr_problem._equal_order_kovasznay(spec, 4)
+    doc, _, _ = load(str(spec))
+    problem = ymf.adr_problem(doc)
+    spaces = {"v_0": ("CG", 1), "v_1": ("CG", 1), "p": ("CG", 1)}
+    return ADRProblem.run(problem, spaces, 4, stabilization="supg/pspg")[1]
+
+
+from test_adr_problem import kovasznay_spec  # noqa: E402,F401  (the fixture)
+
+
+def test_the_recorded_asgs_terms_are_the_ones_the_kernel_assembles(tmp_path, kovasznay_spec):
+    """The terms of ADRProblem.stabilization_record("supg/pspg"), evaluated at every quadrature point of a run's last
+    iterate with the kernel's own tau, equal what ``Transport`` assembles from ``subgridError`` and ``Lstar*w*dV``
+    for every test function of every row (C51 round 4). Without the transposed term ``ρ v·((∇w) R_m)`` the momentum
+    rows differ by 0.18 (the conservative flux's adjoint has it; ρ (v·∇)w does not), which is the 3-15 % the
+    dolfinx run of the older record showed in the equal-order Kovasznay errors."""
+    model = _kovasznay_run(tmp_path, kovasznay_spec)
+    record = ADRProblem.stabilization_record("supg/pspg")
+    q, sge = model.q, model.stabilization
+    assert "ρ v·((∇w) R_m)" in record["terms"]["momentum"]
+    tau_v, tau_p = sge.tau[0], sge.tau[1]
+    rho = q[("dm", 1, 1)]
+    v = numpy.stack([q[("u", 1)], q[("u", 2)]], axis=-1)
+    grad_v = numpy.stack([q[("grad(u)", 1)], q[("grad(u)", 2)]], axis=-2)        # [e, k, i, j] = d_j v_i
+    div_v = grad_v[..., 0, 0] + grad_v[..., 1, 1]
+    # R_m = rho ((v.grad) v + v div v) + grad p (mu lap v = 0 for P1), and the kernel's own residual is the same
+    R_m = rho[..., None] * (numpy.einsum("ekj,ekij->eki", v, grad_v) + v * div_v[..., None]) + q[("grad(u)", 0)]
+    for i in range(2):
+        assert q[("pdeResidual", 1 + i)] == pytest.approx(R_m[..., i], abs=1e-12)
+    dV = q["dV"]
+    grad_w = {c: q[("grad(v)", c)] for c in range(3)}                              # [e, k, node, j]
+    # the pressure row: tau_v R_m . grad q
+    kernel = sum((q[("subgridError", cj)][..., None] * q[("Lstar*w*dV", cj, 0)]).sum(axis=1) for cj in range(3))
+    recorded = numpy.einsum("ek,eki,ekni,ek->en", tau_v, R_m, grad_w[0], dV)
+    assert kernel == pytest.approx(recorded, abs=1e-14)
+    for i in range(2):                                                             # the momentum rows
+        c = 1 + i
+        kernel = sum((q[("subgridError", cj)][..., None] * q[("Lstar*w*dV", cj, c)]).sum(axis=1) for cj in range(3))
+        supg = numpy.einsum("ek,ek,ekj,eknj,ek->en", tau_v * rho, R_m[..., i], v, grad_w[c], dV)
+        cross = numpy.einsum("ek,ek,ekj,eknj,ek->en", tau_v * rho, v[..., i], R_m, grad_w[c], dV)
+        grad_div = numpy.einsum("ek,ek,ekn,ek->en", tau_p, div_v, grad_w[c][..., i], dV)
+        assert numpy.abs(cross).max() > 1e-3                                        # the term is not negligible here
+        assert kernel == pytest.approx(supg + cross + grad_div, abs=1e-14)
+        assert not numpy.allclose(kernel, supg + grad_div, atol=1e-6)               # and the old record missed it
+
+
 def test_the_asgs_tau_is_the_generators_template_and_rans2ps():
     """One example (a skewed element, a ρ that is not 1, a time term): ``SubgridError.metric_asgs_taus`` against the template's own
     words (written out here, not run: the compiled template needs the adrh build; c19's vms_test.py checks it against

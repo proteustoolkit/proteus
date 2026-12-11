@@ -562,7 +562,12 @@ def stabilization_record(stabilization):
     ``none`` is the Galerkin form, with no shock capturing either (Proteus installs none here). ``supg/pspg`` is the
     residual-based velocity-pressure method: the momentum residual ``R_m`` tested with the adjoint of the momentum
     operator, ``ρ (v·∇)w + μ Δw``, and with ``∇q`` (the streamline-upwind and pressure-stabilizing terms) through
-    ``τ_v``, and the continuity residual ``∇·v`` tested with ``∇·w`` (the grad-div term) through ``τ_p``. Both
+    ``τ_v``, and the continuity residual ``∇·v`` tested with ``∇·w`` (the grad-div term) through ``τ_p``. The adjoint
+    is that of the *conservative* flux ``ρ v⊗v`` (``Transport``'s ``Lstar*w`` is ``(∂f/∂u)ᵀ ∇w``), so it has one term
+    more than the convective form's ``ρ (v·∇)w``: the transposed one, ``ρ v·((∇w) R_m)``, from ``ρ v (∇·δv)`` in the
+    linearization (C51 round 4: the recorded form without it differed from the kernel by 0.175 at a quadrature point and
+    from dolfinx's by 3.2 / 1.2 / 0.2 % in v_0 and 15 / 14 / 13 % in p at 32 / 64 / 128 cells; with it the L2 errors agree
+    to 4 digits; test_weak_stabilization_terms checks the terms at every quadrature point). Both
     taus are the metric forms of ``SubgridError.metric_asgs_taus`` (the generator's template's: ``G = J⁻ᵀ J⁻¹``, ``ASGS``'s
     constants); the lag is ``numerics()``'s ``lag=False``.
     """
@@ -587,10 +592,13 @@ def stabilization_record(stabilization):
             "GdG": "G:G, the sum of the squared entries of G", "trG": "tr(G)",
             "mu": "ν, the smallest diagonal entry of the momentum equations' diffusion tensor",
             "epsilon": "the factor of the pressure tau (the porosity: 1)",
-            "R_m": "the strong momentum residual, second derivatives of v included",
+            "R_m": "the strong momentum residual of the conservative flux, ρ ((v·∇)v + v ∇·v) + ∇p − μ Δv "
+                   "(second derivatives of v included)",
             "Δw": "the Laplacian of w, from its Hessian; gradients of μ are not included",
+            "(∇w) R_m": "the vector with components Σ_j (∂w_i/∂x_j) R_m,j: ρ v·((∇w) R_m) = ρ v_i R_m,j ∂_j w_i, the "
+                        "term of the adjoint of the conservative flux that ρ (v·∇)w lacks",
         },
-        "terms": {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx",
+        "terms": {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx + Σ_K ∫K τ_v ρ v·((∇w) R_m) dx",
                   "pressure": "+ Σ_K ∫K τ_p (∇·v) (∇·w) dx"},
     }
 
