@@ -20,5 +20,6 @@ PYBIND11_MODULE(cRichards, m)
     .def("kth_FCT_step", &Richards_base::kth_FCT_step)
     .def("calculateResidual_entropy_viscosity", &Richards_base::calculateResidual_entropy_viscosity)
     .def("calculateMassMatrix", &Richards_base::calculateMassMatrix)
+    .def("updateSeepageFace", &Richards_base::updateSeepageFace)
     .def("calculateEdgeVelocity", &Richards_base::calculateEdgeVelocity);
 }

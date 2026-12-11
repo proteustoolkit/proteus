@@ -306,6 +306,16 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  PSK_type='VG',
                  diagonal_conductivity=True,
                  getSeepageFace=None,
+                 # SEEPAGE FACE ACTIVE SET (read only when getSeepageFace is given). 'lagged' decides which points of a seepage face
+                 # are open (psi = 0, outflow) and which are closed once per step, from the accepted state at the old time level
+                 # (Richards.updateSeepageFace), so the residual is smooth in psi within the step; 'newton' decides at every
+                 # residual evaluation from the current iterate. The edge-based schemes (STABILIZATION_TYPE > 0) apply the
+                 # boundary row as an IIPG block inside the clipped, upwinded transport matrix plus a penalty term, so their row
+                 # is not a pointwise function of psi, jumps where the face opens or closes, and Newton 2-cycles there
+                 # ('newton' is the behaviour before C0 round 26); STABILIZATION_TYPE 0 integrates the whole consistent flux
+                 # max(0, v.n + penalty psi), which is continuous. 'auto' (default): 'lagged' for the edge-based schemes, 'newton'
+                 # for STABILIZATION_TYPE 0, so decks that never cycled do not change.
+                 seepage_active_set='auto',
                  # WEAK (IIPG) DIRICHLET PENALTY
                  # Overrides NumericalFlux.Richards_IIPG_exterior's class default
                  # for this model only; None leaves the numerical flux alone.
@@ -381,6 +391,9 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         reaction={0:{0:'linear'}}
         hamiltonian={}
         self.getSeepageFace=getSeepageFace
+        if seepage_active_set not in ('auto', 'lagged', 'newton'):
+            raise ValueError("seepage_active_set must be 'auto', 'lagged' or 'newton', not %r" % (seepage_active_set,))
+        self.seepage_active_set=seepage_active_set      # 'auto' is resolved once STABILIZATION_TYPE is known (below)
         # Read back in LevelModel.__init__ right after the numerical flux is
         # built, before ebq_global['penalty']/ebqe['penalty'] are filled.
         self.penalty_constant=penalty_constant
@@ -476,6 +489,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             self.STABILIZATION_TYPE = stabilization_types[STABILIZATION_TYPE]
         except:
             raise ValueError("STABILIZATION_TYPE must be one of "+str(stabilization_types.keys())+" not "+STABILIZATION_TYPE)
+        if self.seepage_active_set == 'auto':
+            self.seepage_active_set = 'lagged' if self.STABILIZATION_TYPE > 0 else 'newton'
         
         # EDGE BASED (AND ENTROPY) VISCOSITY
         self.LUMPED_MASS_MATRIX = LUMPED_MASS_MATRIX
@@ -609,6 +624,12 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         from proteus.kernels.TADR import checkCoupledQuadrature
         checkCoupledQuadrature(self.model, 'Richards',
                                self.densityModel, 'density (transport) model')
+
+    def postStep(self, t, firstStep=False):
+        # an accepted step: the seepage faces' open/closed set of the next step is decided from this state
+        if getattr(self, 'seepage_active_set', None) == 'lagged' and hasattr(self, 'model'):
+            self.model.u_seepage_old = self.model.u[0].dof.copy()
+        return super().postStep(t, firstStep)
 
     def preStep(self, t, firstStep=False):
         # NODAL WATER SOURCE, before the uncoupled early return so a standalone
@@ -1018,6 +1039,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             for ci in range(1,coefficients.nc):
                 assert self.u[ci].femSpace.sameSpaceAs(self.u[0].femSpace), "to reuse_test_trial_quad all femSpaces must be the same!"
         self.u_dof_old = None
+        #the accepted state the seepage faces' open/closed set is decided from (Coefficients.postStep keeps it current; None until the
+        #first residual call, which takes the state it finds). u_dof_old is not it: only ThetaScheme moves u_dof_old.
+        self.u_seepage_old = None
         ## Simplicial Mesh
         self.mesh = self.u[0].femSpace.mesh #assume the same mesh for  all components for now
         self.testSpace = testSpaceDict
@@ -2441,6 +2465,16 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         #     with open("seepage_flux_try.txt", "a") as f:
         #         f.write(f"Rank {rank}:, {self.timeIntegration.t:.6f}, {seepage_flux_value:.8f}\n")
 
+        holdSeepage = self.coefficients.getSeepageFace is not None and self.coefficients.seepage_active_set == 'lagged'
+        argsDict["SEEPAGE_HOLD"] = int(holdSeepage)
+        if holdSeepage:
+            # the open/closed set of the seepage faces from the last accepted state, the same at every Newton iterate, FCT
+            # phase and retry of the step; the residual below only reads it
+            if self.u_seepage_old is None:
+                self.u_seepage_old = self.u[0].dof.copy()
+            argsDict["u_dof"] = self.u_seepage_old
+            self.richards.updateSeepageFace(argsDict)
+            argsDict["u_dof"] = self.u[0].dof
         if (self.kernelStabilizationType() == 0):  # SUPG
             self.calculateResidual = self.richards.calculateResidual
             self.calculateJacobian = self.richards.calculateJacobian
