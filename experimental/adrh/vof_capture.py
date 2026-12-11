@@ -24,7 +24,12 @@ stops after that Newton iteration.
 Needs a built proteus (PYTHONPATH at a worktree with its extensions) and runs from a scratch directory (the case
 writes its archive there):
 
-    python vof_capture.py OUT.npz [he=0.05] [T=0.05] [model=vof|ncls|rdls|mcorr|rans2p] [solid=CX,CY,R]
+    python vof_capture.py OUT.npz [he=0.05] [T=0.05] [model=vof|ncls|rdls|mcorr|rans2p] [solid=CX,CY,R] [exact=1] [quad=6]
+
+``exact=1`` (model=mcorr) switches MCorr's own `useExact` on (the Heaviside of the iterate is the cut-cell Heaviside) with the element
+quadrature the deck's useExact asks of the P1 level-set family (``quad``, default 6: exact to degree nP + 2 = 4, so proteus's
+`exactJacobian='auto'` is the analytic Jacobian, D / |grad(phi + u)|); the fixture keeps `useExact` and `exact_jacobian_fd`. The flow stays
+the deck's (not exact), MCorr's solid path off.
 """
 import os
 import sys
@@ -97,6 +102,10 @@ def main(argv):
     he, T = float(opts.get('he', 0.05)), float(opts.get('T', 0.05))
     model = opts.get('model', 'vof')
     solid = [float(v) for v in opts['solid'].split(',')] if 'solid' in opts else None
+    exact = opts.get('exact', '0') == '1'
+    quad = int(opts.get('quad', '6' if exact else '0'))
+    if exact:
+        assert model == 'mcorr' and solid is None, 'exact= is for model=mcorr without a solid'
     keep, outputs_r = {'ncls': (KEEP_NCLS, OUTPUTS_R_NCLS), 'rdls': (KEEP_RDLS, OUTPUTS_R_RDLS),
                        'mcorr': (KEEP_MCORR, OUTPUTS_R_MCORR), 'rans2p': (KEEP_RANS2P, OUTPUTS_R_RANS2P)}.get(model, (KEEP, OUTPUTS_R))
     if solid is not None:
@@ -123,6 +132,27 @@ def main(argv):
 
     from proteus import Context, NumericalSolution, Profiling
     from proteus.cli.run import _load
+    if quad:
+        # the deck's useExact rule for the P1 spaces (TwoPhaseFlowProblem.setFESpace: 6, else 3), without switching the flow's useExact
+        import proteus.TwoPhaseFlow.TwoPhaseFlowProblem as TPFmod
+        from proteus import FemTools as FTmod
+
+        class QuadShim(object):
+            def __getattr__(self, name):
+                return getattr(FTmod, name)
+
+            @staticmethod
+            def SimplexGaussQuadrature(nd, order):
+                return FTmod.SimplexGaussQuadrature(nd, quad if order == 3 else order)
+        TPFmod.ft = QuadShim()
+    if exact:
+        import proteus.kernels.MCorr as MCorrmod
+        real_init = MCorrmod.Coefficients.__init__
+
+        def init_exact(self, *a, **k):
+            real_init(self, *a, **k)
+            self.useExact = True
+        MCorrmod.Coefficients.__init__ = init_exact
     from proteus.iproteus import opts as runopts
 
     class Args(object):
@@ -211,6 +241,8 @@ def main(argv):
                 fixture['csrRowIndeces_DofLoops'] = np.array(rowptr, copy=True)
                 fixture['csrColumnOffsets_DofLoops'] = np.array(colind, copy=True)
             fixture['jac_u_dof'] = np.array(argsDict.seen['u_dof'], copy=True)
+            if model == 'mcorr':
+                fixture['exact_jacobian_fd'] = np.array(int(argsDict.seen['exact_jacobian_fd']))
             state['phase'] = 'jacobian'
 
     if solid is not None:

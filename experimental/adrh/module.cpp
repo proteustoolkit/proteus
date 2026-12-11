@@ -36,6 +36,10 @@ template <int nS> using RdlsProteusSglagFunctor = adrh::generated::RdlsProteusSg
 template <int nS> using RdlsProteusExactFunctor = adrh::generated::RdlsProteusExactCoefficients<nS>;
 template <int nS> using RdlsProteusExactSglagFunctor = adrh::generated::RdlsProteusExactSglagCoefficients<nS>;
 template <int nS> using MCorrThetaFunctor = adrh::generated::MCorrThetaCoefficients<nS>;
+// row E (wave 12-11): MCorr with proteus's useExact (the Heaviside of the iterate and its Jacobian coefficient per-point inputs of the driver,
+// ymf's `exact_cut_cells` on an unknown argument), without and with the porosity; the porosity variants in 3D
+template <int nS> using MCorrExactFunctor = adrh::generated::MCorrExactCoefficients<nS>;
+template <int nS> using MCorrThetaExactFunctor = adrh::generated::MCorrThetaExactCoefficients<nS>;
 // row E: VOF with the porosity a per-point input (fields (v..., theta); ymf's `via: driver`), the shock-capturing and subgrid lags as stated
 template <int nS> using VofThetaFunctor = adrh::generated::VofThetaCoefficients<nS>;
 template <int nS> using VofThetaUnlaggedFunctor = adrh::generated::VofThetaUnlaggedCoefficients<nS>;
@@ -251,6 +255,8 @@ py::object withGenerated(const std::string &kernel, F &&f)
   if (kernel == "rdls_proteus_exact") return f(RdlsProteusExactFunctor<nS>{});
   if (kernel == "rdls_proteus_exact_sglag") return f(RdlsProteusExactSglagFunctor<nS>{});
   if (kernel == "mcorr_theta") return f(MCorrThetaFunctor<nS>{});
+  if (kernel == "mcorr_exact") return f(MCorrExactFunctor<nS>{});
+  if (kernel == "mcorr_theta_exact") return f(MCorrThetaExactFunctor<nS>{});
   if (kernel == "vof_theta") return f(VofThetaFunctor<nS>{});
   if (kernel == "vof_theta_unlagged") return f(VofThetaUnlaggedFunctor<nS>{});
   if (kernel == "vof_theta_sglag") return f(VofThetaSglagFunctor<nS>{});
@@ -857,6 +863,44 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
     if (nd == 2) byQ(std::integral_constant<int, 2>{});
     else byQ(std::integral_constant<int, 3>{});
     return py::make_tuple(S, icase);
+  });
+
+  // MCorr's exact Heaviside of the iterate at the points (mcorr.h MCorrExact): xn (nE, nD, 3), phi_e (nE, nD) = (phi + u) at the nodes, xref
+  // (nQ, 3) the reference points as MCorr.h hands them to equivalent_polynomials, qp (nQ, nS) the same in the basis' coordinates. Returns
+  // H (nE, nQ), dr (nE, nQ) = D / max(|grad(phi + u)|, 1e-12) (the Jacobian's reaction coefficient without the porosity, MCorr.h's analytic
+  // route) and icase (nE): 1 above, -1 below the interface, 0 cut.
+  m.def("mcorr_exact", [](int nd, Arr xn, Arr phi_e, Arr xref, Arr qp) {
+    return dispatchSpace(nd, "p1", [&](auto spaceTag) -> py::tuple {
+      using S = decltype(spaceTag);
+      constexpr int nS = S::nS, nD = S::nDOF;
+      const int nE = xn.shape(0), nQ = xref.shape(0);
+      if (xn.shape(1) != nD || xn.shape(2) != 3 || phi_e.shape(0) != nE || phi_e.shape(1) != nD || xref.shape(1) != 3 || qp.shape(0) != nQ || qp.shape(1) != nS)
+        throw std::invalid_argument("mcorr_exact: xn (nE, nS+1, 3), phi_e (nE, nS+1), xref (nQ, 3), qp (nQ, nS)");
+      py::array_t<double> H({nE, nQ}), dr({nE, nQ});
+      py::array_t<int> icase(nE);
+      auto run = [&](auto nQt) {
+        constexpr int NQ = decltype(nQt)::value;
+        adrh::MCorrExact<S, NQ> gf;
+        for (int eN = 0; eN < nE; ++eN)
+          icase.mutable_data()[eN] = gf.element(xn.data() + eN * nD * 3, phi_e.data() + eN * nD, xref.data(), qp.data(),
+                                                H.mutable_data() + eN * nQ, dr.mutable_data() + eN * nQ);
+      };
+      switch (nQ)       // the rules SimplexGaussQuadrature gives (2D: 1 3 4 6 7 12, 3D: 1 4 5 14 15 24) up to the degree-6 one useExact asks of the deck
+      {
+        case 1: run(std::integral_constant<int, 1>{}); break;
+        case 3: run(std::integral_constant<int, 3>{}); break;
+        case 4: run(std::integral_constant<int, 4>{}); break;
+        case 5: run(std::integral_constant<int, 5>{}); break;
+        case 6: run(std::integral_constant<int, 6>{}); break;
+        case 7: run(std::integral_constant<int, 7>{}); break;
+        case 12: run(std::integral_constant<int, 12>{}); break;
+        case 14: run(std::integral_constant<int, 14>{}); break;
+        case 15: run(std::integral_constant<int, 15>{}); break;
+        case 24: run(std::integral_constant<int, 24>{}); break;
+        default: throw std::invalid_argument("mcorr_exact: nQ must be one of 1, 3-7, 12, 14, 15, 24");
+      }
+      return py::make_tuple(H, dr, icase);
+    });
   });
 
   // RANS2P's element integrals (rans2p.h, the two-phase Navier-Stokes VMS element): xn (nE, nD, 3), u (nE, 1 + nS, nD)

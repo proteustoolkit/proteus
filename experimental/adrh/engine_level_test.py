@@ -10,10 +10,15 @@ array its kernel was handed. Needs ``sh build.sh gen`` (module adrh_gen). Checks
    1e-12 in the denominator (S grad u / (|grad u| + 1e-12)) that ymf's derivative does not, a relative 1e-12 per point that the
    residual's cancellation (H and r nearly cancel where |grad u| = 1) amplifies to 4e-11 of its largest entry.
 2. MCorr (generated `mcorr`): the same, plus q_u, q_r, q_n and the active marks, at the iterate and at the next one, to 1e-12.
-3. What the engine refuses (`supported`): elliptic redistancing, the strong-residual lag (2), a time term, a solid, MCorr's useExact; what
-   it now answers (RDLS useExact, tau's lag, MCorr porosity); and what it asserts: a
-   deck that sets a width the spec does not state (epsFact_redist, backgroundDiffusionFactor, epsFactDiffusion).
+3. What the engine refuses (`supported`): elliptic redistancing, the strong-residual lag (2), a time term, a solid (MCorr: phi_solid <= 0 or a
+   cut solid under useExact_s; its nodal finite-difference Jacobian under useExact, `jacobian.refused`); what it now answers (RDLS
+   useExact, tau's lag, MCorr porosity, MCorr useExact); and what it asserts: a deck that sets a width the spec does not state
+   (epsFact_redist, backgroundDiffusionFactor, epsFactDiffusion).
 4. generated_galerkin_points on random states against numpy.
+5. MCorr with useExact (generated `mcorr_exact` / `mcorr_theta_exact`; mcorr_exact_damBreak_he0.05.npz, vof_capture.py model=mcorr exact=1: the
+   deck's useExact rule, order 6, 12 points, 31 cut elements, exactJacobian 'auto' = analytic): residual, q_u, q_r, q_n, Jacobian at the
+   iterate and the next one against proteus's kernel, one Newton step, and the module's `mcorr_exact` against equivalent_polynomials on the
+   cut elements (a transcription of the cut: the integral of H over the element is its sub-area).
 
 Usage: engine_level_test.py
 """
@@ -197,10 +202,12 @@ def mcorr():
     check('one Newton step: proteus\'s next iterate', rel(d['u_dof'] - spla.spsolve(J.tocsc(), r), d['u_next']), 1e-12)
 
     print('MCorr: what is refused or asserted')
-    for key, val, label in (('useExact_s', 1, 'a solid (useExact_s)'),):
-        b = dict(a)
-        b[key] = val
-        check('refused: %s' % label, 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
+    b = dict(a)
+    b['useExact_s'] = 1
+    b['phi_solid_nodes'] = np.where(np.arange(len(a['phi_solid_nodes'])) % 7 == 0, -1.0, 1.0)         # a solid cutting elements
+    check('refused: a cut solid under useExact_s', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
+    b['phi_solid_nodes'] = np.ones_like(a['phi_solid_nodes'])
+    check('answered: useExact_s with no solid in the domain (the deck\'s useExact switches it on)', 0.0 if res.supported(b, 0)[0] else 1.0, 0.0)
     b = dict(a)
     b['q_porosity'] = 0.9 * np.ones_like(d['q_porosity'])
     check('answered: porosity (mcorr_theta)', 0.0 if res.supported(b, 0)[0] else 1.0, 0.0)
@@ -213,7 +220,10 @@ def mcorr():
         res(c, 0)
         Rs.append(c['globalResidual'].copy())
     check('porosity: R linear in theta; theta = 1 is the proteus residual', max(rel(Rs[1], 0.5 * (Rs[0] + Rs[2])), np.abs(Rs[2] - d['out_globalResidual']).max() / np.abs(d['out_globalResidual']).max()), 1e-12)
-    check('refused: useExact', 0.0 if not res.supported(a, 1)[0] else 1.0, 0.0)
+    check('answered: useExact (mcorr_exact; its own fixture below)', 0.0 if res.supported(a, 1)[0] else 1.0, 0.0)
+    b = dict(a)
+    b['phi_solid'] = -np.ones_like(d['phi_solid'])
+    check('refused: a solid in the domain (phi_solid <= 0)', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
     for key, val in (('epsFactHeaviside', 1.0), ('epsFactDirac', 2.0), ('epsFactDiffusion', 2.0)):
         b = arguments(d, d['u_dof'], outs)
         b[key] = val
@@ -225,6 +235,135 @@ def mcorr():
         except AssertionError:
             failed = True
         check('asserted: the deck sets %s = %s, the spec states another' % (key, val), 0.0 if failed else 1.0, 0.0)
+
+
+def mcorr_exact():
+    print('MCorr useExact: generated mcorr_exact vs proteus, damBreak he=0.05 fixture (order 6, 12 points, exactJacobian auto = analytic)')
+    d = dict(np.load(os.path.join(HERE, 'mcorr_exact_damBreak_he0.05.npz')))
+    r_fix = dict(np.load(os.path.join(HERE, 'rdls_damBreak_he0.05.npz')))
+    assert (r_fix['mesh_l2g'] == d['mesh_l2g']).all()
+    for k in ('u_trial_trace_ref', 'exteriorElementBoundariesArray', 'elementBoundaryElementsArray',
+              'elementBoundaryLocalElementBoundariesArray', 'dS_ref'):
+        d[k] = r_fix[k]
+    assert int(d['useExact']) == 1 and int(d['exact_jacobian_fd']) == 0 and d['x_ref'].shape[0] == 12
+    res, jac = engine_level.make(adrh, 'mcorr')
+    nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
+    nExt = len(d['exteriorElementBoundariesArray'])
+    outs = ('q_u', 'q_r', 'q_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')
+    rowptr, colind = d['csrRowIndeces_DofLoops'], d['csrColumnOffsets_DofLoops']
+    l2g = d['mesh_l2g']
+    ph = d['phi_dof'][l2g] + d['u_dof'][l2g]
+    check('the fixture has cut elements', 0.0 if ((ph.min(axis=1) < 0) & (ph.max(axis=1) > 0)).sum() > 10 else 1.0, 0.0)
+    for label, u, ref_r, pre in (('the iterate proteus ran', d['u_dof'], d['out_globalResidual'], 'out_'),
+                                 ('proteus\'s next iterate', d['u_next'], d['out_residual_next'], 'out_next_')):
+        a = arguments(d, u, outs)
+        a['ebqe_u'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1]))
+        a['ebqe_n'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1], 3))
+        good, why = res.supported(a, 1)
+        check('supported with useExact (%s)' % label, 0.0 if good else 1.0, 0.0)
+        check('Jacobian not refused (exact_jacobian_fd = 0)', 0.0 if not jac.refused(a, 1) else 1.0, 0.0)
+        res(a, 1)
+        check('residual at %s (of |R_0|)' % label, np.abs(a['globalResidual'] - ref_r).max() / np.abs(d['out_globalResidual']).max(), 1e-12)
+        for k in ('q_u', 'q_r'):
+            if np.abs(d[pre + k]).max() > 0:
+                check('%s at %s' % (k, label), rel(a[k], d[pre + k]), 1e-12)
+        if np.abs(d[pre + 'q_n']).max() > 0:
+            check('q_n at %s' % label, rel(a['q_n'][..., :nS], d[pre + 'q_n'][..., :nS]), 1e-12)
+        if pre == 'out_':
+            jac(a, 1)
+            check('jacobian (proteus\'s analytic route: D / |grad(phi + u)| with the cut-cell D)', rel(a['globalJacobian'], d['out_globalJacobian']), 1e-12)
+    a = arguments(d, d['u_dof'], outs)
+    a['ebqe_u'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1]))
+    a['ebqe_n'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1], 3))
+
+    def step(u):
+        c = dict(a)
+        c['u_dof'] = u.copy()
+        c['globalResidual'] = np.zeros(nN)
+        c['globalJacobian'] = np.zeros_like(a['globalJacobian'])
+        res(c, 1)
+        jac(c, 1)
+        return c['globalResidual'], sp.csr_matrix((c['globalJacobian'], colind, rowptr), shape=(nN, nN))
+    r, J = step(d['u_dof'])
+    check('one Newton step: proteus\'s next iterate', rel(d['u_dof'] - spla.spsolve(J.tocsc(), r), d['u_next']), 1e-12)
+    # the exact residual is not the regularized one: the Heaviside of the cut elements is the sharp one, integrated exactly
+    c = arguments(d, d['u_dof'], outs)
+    c['ebqe_u'], c['ebqe_n'] = np.zeros_like(a['ebqe_u']), np.zeros_like(a['ebqe_n'])
+    res(c, 0)
+    check('useExact moves the residual (vs the regularized Heaviside, the same call)', 0.0 if rel(c['globalResidual'], a['globalResidual']) > 1e-3 else 1.0, 0.0)
+    # the porosity variant: R linear in a constant theta as above, theta = 1 is the same residual
+    Rs = []
+    for th in (0.0, 0.5, 1.0):
+        c = arguments(d, d['u_dof'], outs)
+        c['ebqe_u'], c['ebqe_n'] = np.zeros_like(a['ebqe_u']), np.zeros_like(a['ebqe_n'])
+        c['q_porosity'] = th * np.ones_like(d['q_porosity'])
+        res(c, 1)
+        Rs.append(c['globalResidual'].copy())
+    check('useExact + porosity: R linear in theta; theta = 1 is the fixture\'s residual',
+          max(rel(Rs[1], 0.5 * (Rs[0] + Rs[2])), np.abs(Rs[2] - d['out_globalResidual']).max() / np.abs(d['out_globalResidual']).max()), 1e-12)
+    # the Jacobian of the porosity variant: the reaction part scales with theta (diffusion does not)
+    c = arguments(d, d['u_dof'], outs)
+    c['ebqe_u'], c['ebqe_n'] = np.zeros_like(a['ebqe_u']), np.zeros_like(a['ebqe_n'])
+    c['q_porosity'] = 0.8 * np.ones_like(d['q_porosity'])
+    jac(c, 1)
+    c0 = arguments(d, d['u_dof'], outs)
+    c0['q_porosity'] = np.zeros_like(d['q_porosity'])
+    jac(c0, 1)
+    c1 = arguments(d, d['u_dof'], outs)
+    jac(c1, 1)
+    check('useExact + porosity: the Jacobian is diffusion + theta (reaction)',
+          rel(c['globalJacobian'], c0['globalJacobian'] + 0.8 * (c1['globalJacobian'] - c0['globalJacobian'])), 1e-12)
+    # the nodal finite-difference route is refused by name, and the quadrature the module can take is checked
+    f = dict(a)
+    f['exact_jacobian_fd'] = 1
+    check('refused: the Jacobian\'s exact_jacobian_fd = 1 route', 0.0 if jac.refused(f, 1) else 1.0, 0.0)
+    check('not refused without useExact', 0.0 if not jac.refused(f, 0) else 1.0, 0.0)
+    # module mcorr_exact against an independent transcription: on a cut element the exact integral of H over the element is the
+    # area of the part where phi + u > 0 (the moment fit reproduces it: sum_q w_q H_q |J| = area), D integrates to the cut's length
+    xn = d['mesh_dof'][l2g]
+    phi_e = np.ascontiguousarray(d['phi_dof'][l2g] + d['u_dof'][l2g])
+    xref = np.ascontiguousarray(d['x_ref'], dtype=np.float64)
+    Hx, dr, icase = adrh.mcorr_exact(nS, xn, phi_e, xref, np.ascontiguousarray(xref[:, :nS]))
+    Hx, dr, icase = np.asarray(Hx), np.asarray(dr), np.asarray(icase)
+    Jm = (xn[:, 1:, :2] - xn[:, :1, :2]).transpose(0, 2, 1)
+    area = np.abs(np.linalg.det(Jm)) / 2.0
+    dV = np.abs(np.linalg.det(Jm))[:, None] * d['dV_ref'][None, :]
+    ex_area = (Hx * dV).sum(axis=1)
+    # the area of {phi_e > 0} of a P1 level set (a polygon cut by the line): by clipping the triangle
+    ref = np.zeros(len(l2g))
+    for e in range(len(l2g)):
+        poly = [(xn[e, i, :2], phi_e[e, i]) for i in range(3)]
+        out = []
+        for i in range(3):
+            (p, f), (q, g) = poly[i], poly[(i + 1) % 3]
+            if f > 0:
+                out.append(p)
+            if f * g < 0:
+                out.append(p + (q - p) * f / (f - g))
+        if len(out) >= 3:
+            out = np.array(out)
+            ref[e] = 0.5 * abs(sum(out[i, 0] * out[(i + 1) % len(out), 1] - out[(i + 1) % len(out), 0] * out[i, 1] for i in range(len(out))))
+    cut = icase == 0
+    check('module mcorr_exact: the integral of H over a cut element is the area where phi + u > 0 (clipped triangle)',
+          np.abs(ex_area - ref)[cut].max() / area[cut].mean(), 1e-12)
+    check('module mcorr_exact: uncut elements are sharp 0 / 1, dr = 0', max(np.abs(Hx[icase == 1] - 1.0).max(), np.abs(Hx[icase == -1]).max(),
+                                                                             np.abs(dr[~cut]).max()), 0.0)
+    g = np.linalg.solve(Jm.transpose(0, 2, 1), (phi_e[:, 1:] - phi_e[:, :1])[..., None])[..., 0]
+    length = (dr * np.maximum(np.sqrt((g * g).sum(axis=1)), 1e-12)[:, None] * dV).sum(axis=1)       # integral of D over the element = the cut's length
+    seg = np.zeros(len(l2g))
+    for e in np.nonzero(cut)[0]:
+        pts = []
+        for i in range(3):
+            j = (i + 1) % 3
+            f, gg = phi_e[e, i], phi_e[e, j]
+            if f * gg < 0:
+                pts.append(xn[e, i, :2] + (xn[e, j, :2] - xn[e, i, :2]) * f / (f - gg))
+            elif f == 0:
+                pts.append(xn[e, i, :2])
+        if len(pts) >= 2:
+            seg[e] = np.linalg.norm(pts[0] - pts[1])
+    check('module mcorr_exact: the integral of the surface Dirac over a cut element is the cut\'s length',
+          np.abs(length - seg)[cut].max() / seg[cut].mean(), 1e-9)
 
 
 def points():
@@ -254,9 +393,41 @@ def points():
     check('r = H_eps(phi + u) - H_vof', rel(qr, Hs - Hv), 1e-13)
 
 
+def exact_functor_is_the_regularized_one():
+    print('mcorr_exact / mcorr_theta_exact with Hx, Dx the regularized values = the mcorr / mcorr_theta functors (2D and 3D)')
+    rng = np.random.default_rng(11)
+    for nS in (2, 3):
+        nE, nD = 30, nS + 1
+        nQ = 4
+        xn = np.zeros((nE, nD, 3))
+        xn[:, :, :nS] = 0.3 * rng.normal(size=(nE, nD, nS)) + np.vstack([np.zeros(nS), np.eye(nS)])[None]
+        ue = 0.02 * rng.normal(size=(nE, nD))
+        qp = rng.random((nQ, nS)) / nS
+        qw = np.ones(nQ) / (nQ * (2 if nS == 2 else 6))
+        h = 0.05 * (1 + rng.random((nE, nQ)))
+        phi = rng.normal(size=(nE, nQ)) * h
+        Hv = rng.random((nE, nQ))
+        th = 0.7 + 0.3 * rng.random((nE, nQ))
+        bary = np.concatenate([1 - qp.sum(axis=1, keepdims=True), qp], axis=1)
+        s = phi + ue @ bary.T
+        eps = 1.5 * h
+        inside = np.abs(s) <= eps
+        Hr = np.where(s > eps, 1.0, np.where(s < -eps, 0.0, 0.5 * (1 + s / eps + np.sin(np.pi * s / eps) / np.pi)))
+        Dr = np.where(inside, 0.5 * (1 + np.cos(np.pi * s / eps)) / eps, 0.0)
+        for plain, exact, with_theta in (('mcorr', 'mcorr_exact', False), ('mcorr_theta', 'mcorr_theta_exact', True)):
+            fa = np.stack([phi, Hv] + ([th] if with_theta else []) + [h], axis=-1)
+            fb = np.stack([Hv] + ([th] if with_theta else []) + [Hr, Dr, h], axis=-1)
+            Ra, Ja = adrh.generated_galerkin(plain, nS, xn, ue, qp, qw, np.ascontiguousarray(fa))
+            Rb, Jb = adrh.generated_galerkin(exact, nS, xn, ue, qp, qw, np.ascontiguousarray(fb))
+            check('%dD %s: residual' % (nS, exact), rel(np.asarray(Rb), np.asarray(Ra)), 1e-13)
+            check('%dD %s: Jacobian' % (nS, exact), rel(np.asarray(Jb), np.asarray(Ja)), 1e-13)
+
+
 if __name__ == '__main__':
     rdls()
     mcorr()
+    mcorr_exact()
+    exact_functor_is_the_regularized_one()
     points()
     print('PASS' if ok_all else 'FAIL')
     sys.exit(0 if ok_all else 1)

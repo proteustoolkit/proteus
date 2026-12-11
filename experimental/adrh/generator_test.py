@@ -61,7 +61,11 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # row E: RDLS as proteus runs it, in 3D (background diffusion, tau lag, useExact)
               'rdls_proteus_3d', 'rdls_proteus_sglag_3d', 'rdls_proteus_exact_3d', 'rdls_proteus_exact_sglag_3d',
               # row E (c19-3d): VOF, NCLS and MCorr in 3D, and the unlagged shock-capturing variants (the 3D run's start-up calls)
-              'vof_3d', 'ncls_3d', 'mcorr_3d', 'vof_unlagged_3d', 'ncls_unlagged_3d']
+              'vof_3d', 'ncls_3d', 'mcorr_3d', 'vof_unlagged_3d', 'ncls_unlagged_3d',
+              # row E (wave 12-11): MCorr useExact (the Heaviside of the iterate Hx and its Jacobian coefficient Dx per-point inputs), with and
+              # without the porosity, 2D and 3D; the 3D porosity input of MCorr
+              'mcorr_exact_2d', 'mcorr_exact_3d', 'mcorr_theta_exact_2d', 'mcorr_theta_exact_3d',
+              'mcorr_theta_3d']
 
 
 def say(*a):

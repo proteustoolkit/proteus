@@ -19,7 +19,15 @@ output arrays.
          1.5 h, the diffusion 10 h), with q_u, q_r (the functor's reaction) and q_n (grad u / sqrt(1e-8 + |grad u|^2)) at the points
          from the same functor (module `generated_galerkin_points`), and the active marks (1: no solid). NOT the functor's: MCorr's
          mass sum, its Newton-with-a-constraint bookkeeping and the write-back into VOF and NCLS (MCorr.py's coefficients), which
-         stay proteus's, as do the solid's cut-cell path (useExact_s: the call stays proteus's).
+         stay proteus's, as do the solid's cut-cell path (a solid in the domain: the call stays proteus's).
+         The porosity (`q_porosity` not 1 anywhere) is the `mcorr_theta` functor, in 2D and 3D (a per-point input, ymf's `via: driver`).
+         useExact (MCorr.h: the Heaviside of the iterate phi + u is the cut-cell Heaviside of the element's nodal phi + u, exact on the cut
+         elements, sharp 0/1 elsewhere): the `mcorr_exact` / `mcorr_theta_exact` functors read it, and the coefficient of the Jacobian's
+         reaction term, as per-point inputs Hx and Dx (module `mcorr_exact`: proteus's own equivalent_polynomials on phi + u, as RDLS's
+         `rdls_sign` for its sign). The Jacobian is proteus's ANALYTIC route, dr = porosity D / max(|grad(phi + u)|, 1e-12) with D the
+         surface Dirac of the same fit (`exactJacobian` 'analytic', and 'auto' when the quadrature is exact to degree 4, as the deck's
+         useExact rule, order 6, is). The nodal finite-difference route (`exact_jacobian_fd` = 1, the quadrature of degree < 4 under 'auto'
+         or `exactJacobian='fd'`) is not the engine's: `jacobian.refused` says so and that call stays proteus's, reported by name.
 What the spec states is checked against what the deck set on the kernel, as engine_scalar's is: the engine does not guess.
 `supported(d, *extra)` says (True, '') or (False, the reason): the call then stays proteus's and is reported.
 """
@@ -216,9 +224,10 @@ def _make_rdls(adrh):
 
 # ---------------------------------------------------------------------------------------------------------------------
 def _make_mcorr(adrh):
-    functors = ('mcorr', 'mcorr_theta')                 # porosity 1 everywhere | the porosity a per-point input (q_porosity)
     spec = _spec('mcorr')
     seen = {}
+    functors = ('mcorr', 'mcorr_theta')                   # by the porosity: 1 everywhere | a field
+    exact_functors = ('mcorr_exact', 'mcorr_theta_exact')   # the same with useExact: the Heaviside of the iterate Hx and its derivative Dx per-point inputs
 
     def spec_constants():
         """The widths the spec states: the smoothed Heaviside's (the reaction) and Dirac's (its derivative) factor of h, and the
@@ -233,15 +242,22 @@ def _make_mcorr(adrh):
 
     def supported(d, useExact=0):
         why = []
-        if int(useExact) != 0 or int(d['useExact_s']) != 0:
-            why.append('useExact / useExact_s: the sharp-Heaviside and cut-cell paths are proteus\'s')
+        if int(d['useExact_s']) != 0 and not (d['phi_solid_nodes'] > 1.0e-8).all():
+            why.append('useExact_s with a cut or inside solid: the solid\'s cut-cell path is proteus\'s')
+        if int(useExact) != 0 and d['x_ref'].shape[0] not in (1, 3, 4, 5, 6, 7, 12, 14, 15, 24):
+            why.append('useExact with %d points per element: no moment-fit instance for it' % d['x_ref'].shape[0])
         if not (d['phi_solid'] > 0).all():
             why.append('a solid in the domain (phi_solid <= 0): the generated mcorr states none')
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
-        if d['mesh_l2g'].shape[1] - 1 != 2 and functor_of(d) != functors[0]:
-            why.append('the generated mcorr_theta (a porosity) is read in 2D')
         return (not why), '; '.join(why)
+
+    def refused(d, useExact=0):
+        """The Jacobian's own refusal: the nodal finite-difference route of the exact Heaviside's derivative is proteus's (the design note's
+        route b); the analytic one is the engine's."""
+        if int(useExact) != 0 and int(d.get('exact_jacobian_fd', 0)) == 1:
+            return 'useExact with exact_jacobian_fd = 1 (the quadrature is exact to degree < 4 under exactJacobian auto, or fd was asked): the nodal finite-difference Jacobian is proteus\'s'
+        return ''
 
     def check_configuration(d):
         assert (float(d['epsFactHeaviside']), float(d['epsFactDirac'])) == (heaviside_fact, dirac_fact), \
@@ -249,17 +265,32 @@ def _make_mcorr(adrh):
         assert float(d['epsFactDiffusion']) == diffusion_fact, 'epsFactDiffusion: the deck sets %r, the spec states %r' % (d['epsFactDiffusion'], diffusion_fact)
         assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()
         nS = d['mesh_l2g'].shape[1] - 1
-        assert [adrh.functor_info(f, nS)['nFields'] for f in functors[:1 if nS == 3 else 2]] == [3, 4][:1 if nS == 3 else 2]   # the 3D run's mcorr has no porosity variant
+        assert [adrh.functor_info(f, nS)['nFields'] for f in functors + exact_functors] == [3, 4, 4, 5]
 
-    def functor_of(d):
-        return functors[0 if np.all(d['q_porosity'] == 1.0) else 1]
+    def functor_of(d, useExact=0):
+        return (exact_functors if int(useExact) != 0 else functors)[0 if np.all(d['q_porosity'] == 1.0) else 1]
 
-    def fields(d):
-        if functor_of(d) == functors[0]:
-            return np.ascontiguousarray(np.stack([d['q_phi'], d['q_H'], _node_diameters(d)], axis=-1))
-        return np.ascontiguousarray(np.stack([d['q_phi'], d['q_H'], d['q_porosity'], _node_diameters(d)], axis=-1))
+    def exact_fields(d, nS, xn, ue):
+        """The Heaviside of the iterate and the Jacobian's reaction coefficient at the points (module `mcorr_exact`, proteus's
+        equivalent_polynomials on the element's nodal phi + u, as MCorr.h's `element_phi`): Hx, Dx (nE, nQ)."""
+        l2g = d['u_l2g']
+        phi_e = np.ascontiguousarray(d['phi_dof'][l2g] + d['u_dof'][l2g])
+        xref = np.ascontiguousarray(d['x_ref'], dtype=np.float64)
+        Hx, Dx, _ = adrh.mcorr_exact(nS, np.ascontiguousarray(xn), phi_e, xref, np.ascontiguousarray(xref[:, :nS]))
+        return np.asarray(Hx), np.asarray(Dx)
 
-    def elements(d):
+    def fields(d, nS, xn, ue, useExact=0):
+        h = _node_diameters(d)
+        if int(useExact) != 0:                  # the spec's reads in order: chi_h, [theta,] Hx, Dx, then the mesh symbol h
+            Hx, Dx = exact_fields(d, nS, xn, ue)
+            cols = [d['q_H']] + ([d['q_porosity']] if functor_of(d, useExact) == exact_functors[1] else []) + [Hx, Dx, h]
+        elif functor_of(d) == functors[0]:
+            cols = [d['q_phi'], d['q_H'], h]
+        else:
+            cols = [d['q_phi'], d['q_H'], d['q_porosity'], h]
+        return np.ascontiguousarray(np.stack(cols, axis=-1))
+
+    def elements(d, useExact=0):
         if not seen:
             check_configuration(d)
             seen[True] = True
@@ -267,16 +298,16 @@ def _make_mcorr(adrh):
         nS = l2g.shape[1] - 1
         qp = np.ascontiguousarray(d['x_ref'][:, :nS])
         xn, ue = d['mesh_dof'][l2g], d['u_dof'][l2g]
-        fld = fields(d)
-        R, J = adrh.generated_galerkin(functor_of(d), nS, xn, ue, qp, d['dV_ref'], fld)
+        fld = fields(d, nS, xn, ue, useExact)
+        R, J = adrh.generated_galerkin(functor_of(d, useExact), nS, xn, ue, qp, d['dV_ref'], fld)
         return np.asarray(R), np.asarray(J), (xn, ue, qp, fld)
 
     def residual(d, useExact=0):
         l2g = d['mesh_l2g']
         nS = l2g.shape[1] - 1
-        R, J, (xn, ue, qp, fld) = elements(d)
+        R, J, (xn, ue, qp, fld) = elements(d, useExact)
         _scatter(d['globalResidual'], l2g, R)
-        qu, qr, qg = adrh.generated_galerkin_points(functor_of(d), nS, xn, ue, qp, fld)
+        qu, qr, qg = adrh.generated_galerkin_points(functor_of(d, useExact), nS, xn, ue, qp, fld)
         d['q_u'][:] = np.asarray(qu).reshape(d['q_u'].shape)
         d['q_r'][:] = np.asarray(qr).reshape(d['q_r'].shape)
         qg = np.asarray(qg)
@@ -298,10 +329,11 @@ def _make_mcorr(adrh):
     def jacobian(d, useExact=0):
         l2g = d['mesh_l2g']
         nE, nD = l2g.shape
-        J = elements(d)[1]
+        J = elements(d, useExact)[1]
         rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)
         cols = np.asarray(d['csrColumnOffsets_u_u']).reshape(nE, nD, nD)
         _csr_add(d['globalJacobian'], rows, cols, J)
 
     residual.supported = jacobian.supported = supported
+    jacobian.refused = refused
     return residual, jacobian

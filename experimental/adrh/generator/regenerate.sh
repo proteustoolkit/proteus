@@ -20,4 +20,6 @@ python generate.py ../generated.h inputs/vof_2d.json inputs/ncls_2d.json inputs/
   inputs/rdls_proteus_exact_2d.json inputs/rdls_proteus_exact_sglag_2d.json inputs/mcorr_theta_2d.json \
   inputs/vof_theta_2d.json inputs/vof_theta_unlagged_2d.json inputs/vof_theta_sglag_2d.json inputs/vof_theta_unlagged_sglag_2d.json \
   inputs/rdls_proteus_3d.json inputs/rdls_proteus_sglag_3d.json inputs/rdls_proteus_exact_3d.json inputs/rdls_proteus_exact_sglag_3d.json \
-  inputs/vof_3d.json inputs/ncls_3d.json inputs/mcorr_3d.json inputs/vof_unlagged_3d.json inputs/ncls_unlagged_3d.json
+  inputs/vof_3d.json inputs/ncls_3d.json inputs/mcorr_3d.json inputs/vof_unlagged_3d.json inputs/ncls_unlagged_3d.json \
+  inputs/mcorr_exact_2d.json inputs/mcorr_exact_3d.json inputs/mcorr_theta_exact_2d.json inputs/mcorr_theta_exact_3d.json \
+  inputs/mcorr_theta_3d.json
