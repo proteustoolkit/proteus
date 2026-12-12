@@ -266,6 +266,60 @@ def test_a_launchers_signal_report_counts_as_a_crash(launch_policy):
     assert died_by_signal(subprocess.CompletedProcess(['x'], 0, '', '')) is None
 
 
+# PETSc's SEGV handler ends a job with exit status 59 and "Caught signal number 11": the
+# intermittent Open MPI btl_sm crash on the ceds-model runners reached CI this way
+# (HANDOFF_2026-12-10_spec-run-segv-done.md), and no check saw a signal in it.
+PETSC_SEGV = textwrap.dedent('''\
+    [1]PETSC ERROR: ------------------------------------------------------------------------
+    [1]PETSC ERROR: Caught signal number 11 SEGV: Segmentation Violation, probably memory access out of range
+    [1]PETSC ERROR: Try option -start_in_debugger or -on_error_attach_debugger
+    ''')
+PETSC_FPE = PETSC_SEGV.replace('number 11 SEGV: Segmentation Violation', 'number 8 FPE: Floating Point Exception')
+
+
+def test_a_petsc_handled_segv_is_a_signal_death(launch_policy):
+    died_by_signal = launch_policy.died_by_signal
+    name = died_by_signal(subprocess.CompletedProcess(['mpiexec'], 59, '', PETSC_SEGV))
+    assert name is not None and 'SIGSEGV' in name
+    assert died_by_signal(subprocess.CompletedProcess(['mpiexec'], 59, '', PETSC_SEGV.encode())) is not None
+    # exit 59 alone, another PETSc signal, and the text under another status are not
+    assert died_by_signal(subprocess.CompletedProcess(['mpiexec'], 59, '', 'something else')) is None
+    assert died_by_signal(subprocess.CompletedProcess(['mpiexec'], 59, '', PETSC_FPE)) is None
+    assert died_by_signal(subprocess.CompletedProcess(['mpiexec'], 1, '', PETSC_SEGV)) is None
+    assert died_by_signal(subprocess.CompletedProcess(['mpiexec'], 59, b'', None)) is None
+
+
+def test_a_petsc_handled_segv_is_launched_once_more_and_reported(launch):
+    with pytest.warns(RuntimeWarning, match='died by SIGSEGV caught by PETSc') as warned:
+        result, calls = launch(1, PETSC_SEGV, 59)
+    assert result.returncode == 0 and 'started on call 2' in result.stdout
+    assert calls == 2
+    assert 'exit status 59' in str(warned[0].message)
+
+
+def test_a_petsc_handled_segv_that_repeats_fails(launch):
+    with pytest.warns(RuntimeWarning, match='died by SIGSEGV'):
+        result, calls = launch(10, PETSC_SEGV, 59)
+    assert result.returncode == 59 and 'Caught signal number 11' in result.stderr
+    assert calls == 2
+
+
+@pytest.mark.parametrize('text', [PETSC_FPE, SOMETHING_ELSE])
+def test_exit_59_for_another_reason_is_not_launched_again(launch, text):
+    result, calls = launch(10, text, 59)
+    assert result.returncode == 59 and calls == 1
+
+
+def test_petscs_signal_handler_is_off_in_a_launch_so_a_crash_keeps_its_python_stack(launch_policy):
+    env = launch_policy.launched_environment({'PATH': '/bin'})
+    assert env['PETSC_OPTIONS'] == '-no_signal_handler'
+    env = launch_policy.launched_environment({'PETSC_OPTIONS': '-mat_partitioning_type current'})
+    assert env['PETSC_OPTIONS'] == '-mat_partitioning_type current -no_signal_handler'
+    # a caller's own choice about the handler is kept
+    env = launch_policy.launched_environment({'PETSC_OPTIONS': '-signal_handler'})
+    assert env['PETSC_OPTIONS'] == '-signal_handler'
+
+
 def test_the_timeout_is_scaled_for_a_slow_runner(monkeypatch, launch_policy):
     # Not by running something slow against a short timeout: that depends on how long an
     # interpreter takes to start, which on a loaded runner is the very thing that varies
