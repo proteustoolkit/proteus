@@ -162,6 +162,7 @@ def make(adrh, name, tau_lag=False, reference=False):
 
     def residual(d):
         start(d)
+        residual.used[functor(d)] = residual.used.get(functor(d), 0) + 1
         l2g = d['mesh_l2g']
         nS = l2g.shape[1] - 1
         out, ue = elements(d)
@@ -204,4 +205,5 @@ def make(adrh, name, tau_lag=False, reference=False):
 
     residual.supported = jacobian.supported = supported
     residual.lag = lag
+    residual.used = {}          # the functors that answered a residual call, and how many times
     return residual, jacobian

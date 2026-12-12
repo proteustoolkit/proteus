@@ -104,6 +104,8 @@ def main(argv):
     he = float(opts.get('he', 0.05))
     rdls_lag = opts.get('rdls_lag', '0') == '1'
     rdls_exact = opts.get('rdls_exact', '0') == '1'
+    mcorr_exact = opts.get('mcorr_exact', '0') == '1'
+    quad = int(opts.get('quad', '6' if mcorr_exact else '0'))    # the element quadrature order of the level-set family (0: the deck's: 3)
     porosity = opts.get('porosity', '1')                # 'a,b': q_porosity = a + (b - a) x / Lx (the flow model's field; 1 = none)
     kernel = opts.get('kernel', 'flow_proteus')
     from proteus import Comm
@@ -159,6 +161,29 @@ def main(argv):
             real_init(self, *a, **k)
             self.useExact = True
         RDLSmod.Coefficients.__init__ = init_exact
+    if mcorr_exact:
+        # MCorr with proteus's useExact (the Heaviside of the iterate is the cut-cell Heaviside), the deck's SystemNumerics.useExact would also
+        # switch the flow's and RDLS's (and the solid's): the flow stays the deck's, RDLS and VOF/NCLS are not asked
+        real_mc_init = MCorrmod.Coefficients.__init__
+
+        def init_mcorr_exact(self, *a, **k):
+            real_mc_init(self, *a, **k)
+            self.useExact = True
+        MCorrmod.Coefficients.__init__ = init_mcorr_exact
+    if quad:
+        # the deck's useExact rule (TwoPhaseFlowProblem.setFESpace: order 6 for the P1 spaces, 3 otherwise): MCorr's 'auto' Jacobian is the
+        # analytic one when the rule is exact to degree nP + 2 = 4
+        import proteus.TwoPhaseFlow.TwoPhaseFlowProblem as TPFmod
+        from proteus import FemTools as FTmod
+
+        class QuadShim(object):
+            def __getattr__(self, name):
+                return getattr(FTmod, name)
+
+            @staticmethod
+            def SimplexGaussQuadrature(nd, order):
+                return FTmod.SimplexGaussQuadrature(nd, quad if order == 3 else order)
+        TPFmod.ft = QuadShim()
     if porosity != '1':
         # a non-uniform porosity in the flow model's field (VOF and MCorr read it from there): the flow, VOF, NCLS and RDLS are
         # proteus's in the comparison, MCorr is the lifted one
@@ -339,6 +364,13 @@ def main(argv):
                 d = dict(info['rseen'])
                 d.update(args.seen)
                 mode_here = info['last_here'] if info['last_here'] == 'proteus' else mode     # the residual's call decides (same lag)
+                refused = getattr(engines[name][1], 'refused', None) if name in engines else None
+                if mode_here in ('engine', 'check') and refused is not None and refused(d, *extra):
+                    # a Jacobian route the engine does not have (MCorr's nodal finite-difference one under useExact): proteus's matrix, the
+                    # residual stays the engine's (the two are independent calls)
+                    why = refused(d, *extra)
+                    info['fallback'][why] = info['fallback'].get(why, 0) + 1
+                    mode_here = 'proteus'
                 t0 = time.perf_counter()
                 if mode_here == 'check':
                     G = args.seen['globalJacobian']
@@ -447,6 +479,8 @@ def main(argv):
         for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models and name in state:
                 print('rank %d: %s: %d residual calls, %s' % (rank, name, state[name]['calls'], 'calls left to proteus: ' + str(state[name]['fallback']) if state[name]['fallback'] else 'all answered by the engine'))
+                if name in engines and hasattr(engines[name][0], 'used'):
+                    print('rank %d: %s: functors that answered: %s' % (rank, name, engines[name][0].used))
     if mode == 'engine' and tau_lag:
         for name in ('vof', 'ncls'):
             if name in engines:

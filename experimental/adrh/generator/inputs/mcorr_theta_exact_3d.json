@@ -1,0 +1,102 @@
+{
+ "kernel": "MCorrThetaExact",
+ "dim": 3,
+ "subproblem": "mcorr",
+ "adr": {
+  "dim": 3,
+  "components": [
+   "φc"
+  ],
+  "equations": [
+   {
+    "component": "φc",
+    "diffusion": {
+     "φc": {
+      "rowptr": [
+       0,
+       1,
+       2,
+       3
+      ],
+      "colind": [
+       0,
+       1,
+       2
+      ],
+      "a": [
+       "10*h",
+       "10*h",
+       "10*h"
+      ],
+      "da": {},
+      "depends_on": {}
+     }
+    },
+    "reaction": {
+     "r": "(Hx - χh)*θ",
+     "dr": {
+      "φc": "Dx*θ"
+     },
+     "depends_on": {
+      "φc": "nonlinear"
+     }
+    }
+   }
+  ]
+ },
+ "reads": {
+  "χh": {
+   "at": "current_step",
+   "via": "vof",
+   "components": [
+    "χh"
+   ]
+  },
+  "θ": {
+   "at": "current_step",
+   "via": "driver",
+   "components": [
+    "θ"
+   ]
+  },
+  "Hx": {
+   "at": "current_step",
+   "via": "driver",
+   "components": [
+    "Hx"
+   ]
+  },
+  "Dx": {
+   "at": "current_step",
+   "via": "driver",
+   "components": [
+    "Dx"
+   ]
+  }
+ },
+ "coefficient_roles": {
+  "porosity": "θ"
+ },
+ "regularized": {
+  "heaviside": {
+   "by": "exact_cut_cells",
+   "of": "φ + φc",
+   "derivative": "surface_dirac"
+  }
+ },
+ "unknowns": {
+  "φc": [
+   "φc"
+  ]
+ },
+ "finite_element": {
+  "fields": {
+   "family": "CG",
+   "order": 1
+  }
+ },
+ "mesh_symbols": [
+  "h"
+ ],
+ "boundary_conditions": []
+}

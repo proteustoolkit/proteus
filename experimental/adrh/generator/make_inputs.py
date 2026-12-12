@@ -140,6 +140,33 @@ def driver_porosity(doc, subproblems=("vof",)):
     return doc
 
 
+def exact_iterate(spec, kernel, porous):
+    """kernel_input of the mcorr sub-problem with proteus's `useExact` (MCorr.h: the Heaviside of the ITERATE phi + u is the cut-cell
+    Heaviside H of equivalent polynomials of the element's nodal phi + u, exact on the cut elements, the sharp 0 / 1 on the others;
+    the Jacobian's reaction coefficient is its analytic route, `dr = D / max(|grad(phi + u)|, 1e-12)` with D the surface Dirac of the same
+    fit: proteus's `exactJacobian` 'auto' when the quadrature is exact to degree nP + 2 = 4, which the deck's useExact rule (order 6) is).
+
+    ymf states the first as `regularize: {heaviside: {by: exact_cut_cells}}`; its split refuses it today on an unknown argument ("whose
+    argument must be a field the sub-problem reads"), and the word with a nodal derivative is the design note's open question 2
+    (C19_MCORR_USEEXACT_DESIGN_NOTE_2026-12-08.md), so the generator input states the consequence the way `rdls_proteus` states the
+    background diffusion: the reaction r = theta (Hx - chi_h) and its derivative dr = theta Dx with Hx and Dx per-point fields the driver
+    reads (via: driver; module `mcorr_exact`, proteus's equivalent_polynomials on phi + u), the level set phi left out of the reads (the
+    functor does not read it: it enters through Hx and Dx), everything else (the diffusion 10 h, the unknown) as the spec states it."""
+    spec = copy.deepcopy(spec)
+    eq = spec["adr"]["equations"][0]
+    unknown = eq["component"]
+    theta = "*\u03b8" if porous else ""
+    eq["reaction"]["r"] = "(Hx - \u03c7h)" + theta
+    eq["reaction"]["dr"] = {unknown: "Dx" + theta}
+    reads = {k: v for k, v in spec["reads"].items() if k != "\u03c6"}
+    for name in ("Hx", "Dx"):
+        reads[name] = {"at": "current_step", "via": "driver", "components": [name]}
+    spec["reads"] = reads
+    spec["regularized"] = {"heaviside": {"by": "exact_cut_cells", "of": "\u03c6 + " + unknown, "derivative": "surface_dirac"}}
+    spec["kernel"] = kernel
+    return spec
+
+
 def rdls_proteus(spec, factor=RDLS_BACKGROUND_FACTOR, kernel="RdlsProteus"):
     """kernel_input of the rdls sub-problem with proteus's background diffusion stated: a diffusion term a = factor h_e
     [|phi_s| > 2 eps] (isotropic, independent of u), a second mesh symbol h_e, and no other change."""
@@ -278,6 +305,21 @@ def main(fixtures, only=None):
                          ("_unlagged_sglag", lambda d, n: subgrid_lagged(shock_unlagged(d, n), n))):
         split = split_problem(without_flow(make(porous, "vof")), DISCRETIZATION)
         write("vof_theta%s_2d" % suffix, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "vof"),
+                                                       "VofTheta" + suffix.title().replace("_", "")))
+    # row E (wave 12-11): MCorr with useExact, without and with the porosity, 2D and 3D (the per-point inputs Hx, Dx: module `mcorr_exact`);
+    # and the 3D porosity inputs: the porosity a per-point input of the driver in VOF (the lags as stated) and MCorr
+    porous3 = driver_porosity(load_ymf(os.path.join(fixtures, SPECS[1][0])), ("vof", "mcorr"))
+    for dim in (2, 3):
+        for porous_flag, source, tag in ((False, base, ""), (True, porous3, "Theta")):
+            split = split_problem(without_flow(redimension(source, dim)), DISCRETIZATION)
+            sub = next(s for s in split["subproblems"] if s["name"] == "mcorr")
+            name = "mcorr_theta_exact" if porous_flag else "mcorr_exact"
+            write("%s_%dd" % (name, dim), exact_iterate(kernel_input(split, sub, "MCorr" + tag + "Exact"), "MCorr" + tag + "Exact", porous_flag))
+    split = split_problem(without_flow(redimension(porous3, 3)), DISCRETIZATION)
+    write("mcorr_theta_3d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCorrTheta"))
+    for suffix, make in (("", lambda d, n: d), ("_unlagged", shock_unlagged)):       # the 3D deck's calls: shock capturing lagged / not yet
+        split = split_problem(without_flow(redimension(make(porous3, "vof"), 3)), DISCRETIZATION)
+        write("vof_theta%s_3d" % suffix, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "vof"),
                                                        "VofTheta" + suffix.title().replace("_", "")))
     # row E: the same four RDLS variants in 3D (rdls_sign has 3D; the spec's redistancing is dimension-free)
     for suffix, make in (("", lambda d: d), ("_sglag", lambda d: subgrid_lagged(d, "rdls")),
