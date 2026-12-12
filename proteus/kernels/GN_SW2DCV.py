@@ -342,7 +342,13 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  INTEGRATE_BY_PARTS_WALLS=1,
                  porosity=None,
                  drag_alpha=None,
-                 drag_beta=None):
+                 drag_beta=None,
+                 wall_function=None):
+        # wall_function([x, y]) -> bool: which boundary nodes are no-flux walls (as in SW2DCV.Coefficients; the other
+        # boundary nodes keep the natural boundary flux, i.e. they are open). None: all boundary nodes with
+        # reflecting_BCs, else nodes flagged 99. Before 2026-12-11 the deck's boundaryConditions['walls'] was never read by
+        # the GN model, so a deck that declared its channel walls that way ran with open side boundaries.
+        self.wall_function = wall_function
         # Canopy model, as in SW2DCV.Coefficients: porosity phi and
         # Darcy-Forchheimer drag -(alpha + beta |u|) h u per unit plan area.
         self.porosity = porosity
@@ -1741,9 +1747,13 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         if not self.coefficients.INTEGRATE_BY_PARTS_WALLS:
             self.setWeakDOFs()
             return
-        if self.reflectingBoundaryConditions:
+        wall_function = self.coefficients.wall_function
+        if self.reflectingBoundaryConditions or wall_function is not None:
             ebN = self.mesh.exteriorElementBoundariesArray
             nodes = np.unique(self.mesh.elementBoundaryNodesArray[ebN].ravel())
+            if wall_function is not None:
+                X = self.mesh.nodeArray[nodes]
+                nodes = nodes[np.asarray(wall_function([X[:, 0], X[:, 1]]), bool)]
             self.wall_dof[nodes] = 1.0
         else:
             self.wall_dof[self.mesh.nodeMaterialTypes == 99] = 1.0

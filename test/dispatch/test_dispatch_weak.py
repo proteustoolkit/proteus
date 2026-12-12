@@ -207,6 +207,29 @@ def test_the_rans3pf_recorded_taus_are_the_kernels(tmp_path):
         assert numpy.abs(recorded).max() > 0
 
 
+def test_the_element_size_taus_are_the_kernels(tmp_path):
+    """C51 round 4: the element-size taus (``tau: element_size``, ``useMetrics`` 0) of RANS2P and RANS3PF, probed the way
+    the metric ones are. RANS2P (the dam-break deck's flow sub-problem): tau_v from the kernel's ``numerical_viscosity``
+    at the quadrature points far from the interface (661), tau_p from the pressure-stabilizing term of the residual
+    (128 rows), the shock-capturing viscosity (661); RANS3PF (the projection deck, SUPG): tau_v from the SUPG term of the
+    residual (1188 rows) and ``residual_shock_capturing`` (1911 points). Each is also not the metric tau's number: the
+    kernel's values change by 80-250 % between the two settings, so a record of the wrong one would fail."""
+    result = _probe(tmp_path, "--element-size")
+    assert result["flow"]["tau"] == "element_size"
+    assert result["flow"]["tau_v_formula"] == "1/(4 mu/h**2 + 2 nrm_a/h + abs(A0))"
+    for family, minimum in (("flow", 100), ("flow_tau_p", 100), ("flow_shock_capturing", 100)):
+        kernel, recorded = numpy.array(result[family]["kernel"]), numpy.array(result[family]["recorded"])
+        assert len(kernel) >= minimum, family
+        assert numpy.abs(kernel - recorded).max() <= 1e-9 * numpy.abs(recorded).max(), family
+    for mode, family, minimum in (("--rans3pf-element-size", "rans3pf_tau_v", 1000),
+                                  ("--rans3pf-element-size-shock-capturing", "rans3pf_shock_capturing", 1000)):
+        found = _probe(tmp_path, mode)[family]
+        assert found["form"]["tau"] == "element_size"
+        kernel, recorded = numpy.array(found["kernel"]), numpy.array(found["recorded"])
+        assert len(kernel) >= minimum, family
+        assert numpy.abs(kernel - recorded).max() <= 1e-9 * numpy.abs(recorded).max(), family
+
+
 def _env(tmp_path):
     env = dict(os.environ, OMP_NUM_THREADS="1", PETSC_OPTIONS="-mat_partitioning_type current",
                PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))

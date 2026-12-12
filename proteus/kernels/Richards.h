@@ -88,6 +88,7 @@ public:
   virtual void kth_FCT_step(arguments_dict &args)                        = 0;
   virtual void calculateResidual_entropy_viscosity(arguments_dict &args) = 0;
   virtual void calculateMassMatrix(arguments_dict &args)                 = 0;
+  virtual void updateSeepageFace(arguments_dict &args)                   = 0;
   virtual void calculateEdgeVelocity(arguments_dict &args)               = 0;
 };
 
@@ -314,7 +315,7 @@ inline void evaluateInverseCoefficients_Newton(const proteus_csr_index_t rowptr[
     numDiff = num / den;
   }
 
-  inline void exteriorNumericalFlux(const double &bc_flux, proteus_csr_index_t rowptr[nSpace], proteus_csr_index_t colind[nnz], int isSeepageFace, int &isDOFBoundary, double n[nSpace], double bc_u, double K[nnz], double grad_psi[nSpace], double u, double K_rho_g[nSpace], double penalty, double &flux)
+  inline void exteriorNumericalFlux(const double &bc_flux, proteus_csr_index_t rowptr[nSpace], proteus_csr_index_t colind[nnz], int isSeepageFace, int &isDOFBoundary, double n[nSpace], double bc_u, double K[nnz], double grad_psi[nSpace], double u, double K_rho_g[nSpace], double penalty, double &flux, const bool holdSeepage = false)
   {
     double v_I, bc_u_seepage = 0.0;
     if (isSeepageFace || isDOFBoundary) {
@@ -330,7 +331,10 @@ inline void evaluateInverseCoefficients_Newton(const proteus_csr_index_t rowptr[
       flux += penalty * (u - bc_u);
       //flux -= penalty * bc_u;
       if (isSeepageFace) {
-        if (flux > 0.0) {
+        //holdSeepage: the face point is open or closed as updateSeepageFace left it (a function of u at the old
+        //time level only), so the residual is a smooth function of u within a step; otherwise it is decided here
+        //from the current iterate, and the residual jumps where flux crosses 0
+        if (holdSeepage ? (isDOFBoundary != 0) : (flux > 0.0)) {
           isDOFBoundary = 1;
           bc_u          = bc_u_seepage;
         } else {
@@ -356,7 +360,7 @@ inline void evaluateInverseCoefficients_Newton(const proteus_csr_index_t rowptr[
     } else fluxJacobian = 0.0;
   }
 
-inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t rowptr[nSpace], proteus_csr_index_t colind[nnz], int isSeepageFace, int &isDOFBoundary, double n[nSpace], double bc_u, double K[nnz], double grad_psi[nSpace], double u, double K_rho_g[nSpace], double penalty, double &flux, double &bflux)
+inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t rowptr[nSpace], proteus_csr_index_t colind[nnz], int isSeepageFace, int &isDOFBoundary, double n[nSpace], double bc_u, double K[nnz], double grad_psi[nSpace], double u, double K_rho_g[nSpace], double penalty, double &flux, double &bflux, const bool holdSeepage = false)
   {
     double v_I, bc_u_seepage = 0.0;
     if (isSeepageFace || isDOFBoundary) {
@@ -373,7 +377,7 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
       flux += penalty * (u - bc_u);
       bflux += penalty * (u - bc_u);
       if (isSeepageFace) {
-        if (flux > 0.0) {
+        if (holdSeepage ? (isDOFBoundary != 0) : (flux > 0.0)) {
           isDOFBoundary = 1;
         } else {
           isDOFBoundary = 0;
@@ -421,6 +425,83 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
     return anb_seepage_flux;
   }
 
+
+  //Decide, once per time step, which quadrature points of a seepage face are open (psi = 0 held weakly, outflow) and which are
+  //closed (no flux). The criterion is the one exteriorNumericalFlux applies, flux = v.n + penalty*psi > 0, but evaluated at the
+  //OLD time level u_dof (the caller passes u_dof_old): the open/closed set is then a function of the accepted state alone, the
+  //same at every Newton iterate, every implicit-FCT phase and every retry of the step, and the residual with SEEPAGE_HOLD = 1
+  //is smooth in u (the applied boundary row of the transport form is not a pointwise function of u, so no semismooth form with
+  //its generalized Jacobian exists at the quadrature points; deciding at each iterate makes the row jump and Newton 2-cycles).
+  //Writes isDOFBoundary_u on seepage faces only.
+  void updateSeepageFace(arguments_dict &args)
+  {
+    proteus::pyarray<double> &mesh_dof                                   = args.array<double>("mesh_dof");
+    proteus::pyarray<proteus_index_t>    &mesh_l2g                       = args.array<proteus_index_t>("mesh_l2g");
+    proteus::pyarray<double> &mesh_trial_trace_ref                       = args.array<double>("mesh_trial_trace_ref");
+    proteus::pyarray<double> &mesh_grad_trial_trace_ref                  = args.array<double>("mesh_grad_trial_trace_ref");
+    proteus::pyarray<double> &u_trial_trace_ref                          = args.array<double>("u_trial_trace_ref");
+    proteus::pyarray<double> &u_grad_trial_trace_ref                     = args.array<double>("u_grad_trial_trace_ref");
+    proteus::pyarray<double> &normal_ref                                 = args.array<double>("normal_ref");
+    proteus::pyarray<double> &boundaryJac_ref                            = args.array<double>("boundaryJac_ref");
+    proteus::pyarray<double> &ebqe_penalty_ext                           = args.array<double>("ebqe_penalty_ext");
+    proteus::pyarray<int>    &elementMaterialTypes                       = args.array<int>("elementMaterialTypes");
+    proteus::pyarray<int>    &isSeepageFace                              = args.array<int>("isSeepageFace");
+    proteus::pyarray<proteus_csr_index_t>    &a_rowptr                   = args.array<proteus_csr_index_t>("a_rowptr");
+    proteus::pyarray<proteus_csr_index_t>    &a_colind                   = args.array<proteus_csr_index_t>("a_colind");
+    double               rho                                             = args.scalar<double>("rho");
+    double               beta                                            = args.scalar<double>("beta");
+    proteus::pyarray<double> &ebqe_rho                                   = args.array<double>("ebqe_rho");
+    proteus::pyarray<double> &ebqe_mu                                    = args.array<double>("ebqe_mu");
+    proteus::pyarray<double> &gravity                                    = args.array<double>("gravity");
+    proteus::pyarray<double> &alpha                                      = args.array<double>("alpha");
+    proteus::pyarray<double> &n                                          = args.array<double>("n");
+    proteus::pyarray<double> &thetaR                                     = args.array<double>("thetaR");
+    proteus::pyarray<double> &thetaSR                                    = args.array<double>("thetaSR");
+    PSK_TYPE_member = args.scalar<int>("PSK_TYPE");
+    VG_AIR_ENTRY_member = args.scalar<double>("VG_AIR_ENTRY");
+    proteus::pyarray<double> &KWs                                        = args.array<double>("KWs");
+    proteus_index_t                  nExteriorElementBoundaries_global   = args.scalar<proteus_index_t>("nExteriorElementBoundaries_global");
+    proteus::pyarray<proteus_index_t>    &exteriorElementBoundariesArray = args.array<proteus_index_t>("exteriorElementBoundariesArray");
+    proteus::pyarray<proteus_index_t>    &elementBoundaryElementsArray   = args.array<proteus_index_t>("elementBoundaryElementsArray");
+    proteus::pyarray<int>    &elementBoundaryLocalElementBoundariesArray = args.array<int>("elementBoundaryLocalElementBoundariesArray");
+    proteus::pyarray<proteus_index_t>    &u_l2g                          = args.array<proteus_index_t>("u_l2g");
+    proteus::pyarray<double> &u_dof                                      = args.array<double>("u_dof");
+    proteus::pyarray<int>    &isDOFBoundary_u                            = args.array<int>("isDOFBoundary_u");
+    for (proteus_index_t ebNE = 0; ebNE < nExteriorElementBoundaries_global; ebNE++) {
+      if (!isSeepageFace.data()[ebNE]) continue;
+      proteus_index_t    ebN = exteriorElementBoundariesArray.data()[ebNE], eN = elementBoundaryElementsArray.data()[ebN * 2 + 0], eN_nDOF_trial_element = eN * nDOF_trial_element;
+      int ebN_local = elementBoundaryLocalElementBoundariesArray.data()[ebN * 2 + 0];
+      for (int kb = 0; kb < nQuadraturePoints_elementBoundary; kb++) {
+        proteus_index_t ebNE_kb = ebNE * nQuadraturePoints_elementBoundary + kb;
+        int ebN_local_kb = ebN_local * nQuadraturePoints_elementBoundary + kb, ebN_local_kb_nSpace = ebN_local_kb * nSpace;
+        double u_ext = 0.0, grad_u_ext[nSpace], m_ext = 0.0, dm_ext = 0.0, f_ext[nSpace], df_ext[nSpace], a_ext[nnz], da_ext[nnz], as_ext[nnz],
+               Kr, dKr, thetaW_ext, jac_ext[nSpace * nSpace], jacDet_ext, jacInv_ext[nSpace * nSpace], boundaryJac[nSpace * (nSpace - 1)],
+               metricTensor[(nSpace - 1) * (nSpace - 1)], metricTensorDetSqrt, u_grad_trial_trace[nDOF_trial_element * nSpace], normal[3], x_ext, y_ext, z_ext;
+        ck.calculateMapping_elementBoundary(eN, ebN_local, kb, ebN_local_kb, mesh_dof.data(), mesh_l2g.data(), mesh_trial_trace_ref.data(), mesh_grad_trial_trace_ref.data(), boundaryJac_ref.data(), jac_ext, jacDet_ext, jacInv_ext, boundaryJac, metricTensor, metricTensorDetSqrt,
+                                            normal_ref.data(), normal, x_ext, y_ext, z_ext);
+        ck.gradTrialFromRef(&u_grad_trial_trace_ref.data()[ebN_local_kb_nSpace * nDOF_trial_element], jacInv_ext, u_grad_trial_trace);
+        ck.valFromDOF(u_dof.data(), &u_l2g.data()[eN_nDOF_trial_element], &u_trial_trace_ref.data()[ebN_local_kb * nDOF_trial_element], u_ext);
+        ck.gradFromDOF(u_dof.data(), &u_l2g.data()[eN_nDOF_trial_element], u_grad_trial_trace, grad_u_ext);
+        const double rho_ext = ebqe_rho.data()[ebNE_kb];
+        double KWs_mu[nnz];
+        for (int ii = 0; ii < nnz; ii++) KWs_mu[ii] = KWs.data()[elementMaterialTypes.data()[eN] * nnz + ii] / ebqe_mu.data()[ebNE_kb];
+        evaluateCoefficients(a_rowptr.data(), a_colind.data(), rho, rho_ext, beta, gravity.data(), alpha.data()[elementMaterialTypes.data()[eN]], n.data()[elementMaterialTypes.data()[eN]], thetaR.data()[elementMaterialTypes.data()[eN]],
+                             thetaSR.data()[elementMaterialTypes.data()[eN]], KWs_mu, u_ext, m_ext, dm_ext, f_ext, df_ext, a_ext, da_ext, as_ext, Kr, dKr, thetaW_ext);
+        int open = 0;
+        double flux = 0.0;
+        double bflux = 0.0;
+        double bc_u = 0.0;
+        double bc_flux = 0.0;
+        //the decision of exteriorNumericalFlux2 (non-holding): isDOFBoundary comes out 1 when flux > 0, else 0
+        exteriorNumericalFlux2(bc_flux, a_rowptr.data(), a_colind.data(), 1, open, normal, bc_u, a_ext, grad_u_ext, u_ext, f_ext,
+                               ebqe_penalty_ext.data()[ebNE_kb], flux, bflux, false);
+        //a closed point may not carry psi > 0 (the Signorini condition psi <= 0): ponding at the face opens it whatever the
+        //trace of v.n there says. An open point holds psi ~ 0 and is closed only by the flux test.
+        isDOFBoundary_u.data()[ebNE_kb] = (open || u_ext > 0.0) ? 1 : 0;
+      }
+    }
+  }
+
   void calculateResidual(arguments_dict &args)
   {
     proteus::pyarray<double> &mesh_trial_ref                             = args.array<double>("mesh_trial_ref");
@@ -447,6 +528,7 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
     proteus::pyarray<double> &ebqe_penalty_ext                           = args.array<double>("ebqe_penalty_ext");
     proteus::pyarray<int>    &elementMaterialTypes                       = args.array<int>("elementMaterialTypes");
     proteus::pyarray<int>    &isSeepageFace                              = args.array<int>("isSeepageFace");
+    const bool holdSeepage = args.scalar<int>("SEEPAGE_HOLD") != 0;
     proteus::pyarray<proteus_csr_index_t>    &a_rowptr                                   = args.array<proteus_csr_index_t>("a_rowptr");
     proteus::pyarray<proteus_csr_index_t>    &a_colind                                   = args.array<proteus_csr_index_t>("a_colind");
     double               rho                                        = args.scalar<double>("rho");
@@ -783,7 +865,7 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
                               isSeepageFace.data()[ebNE], //tricky, this is a face flag not face quad
                               isDOFBoundary_u.data()[ebNE_kb], normal, bc_u_ext, a_ext, grad_u_ext, u_ext, f_ext,
                               ebqe_penalty_ext.data()[ebNE_kb], // penalty,
-                              flux_ext);
+                              flux_ext, holdSeepage);
         ebqe_flux.data()[ebNE_kb] = flux_ext;
 
         anb_seepage_flux             = seepagefluxcalculator(anb_seepage_flux, isSeepageFace.data()[ebNE], dS, flux_ext);
@@ -1662,6 +1744,7 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
     proteus::pyarray<double> &ebqe_penalty_ext                           = args.array<double>("ebqe_penalty_ext");
     proteus::pyarray<int>    &elementMaterialTypes                       = args.array<int>("elementMaterialTypes");
     proteus::pyarray<int>    &isSeepageFace                              = args.array<int>("isSeepageFace");
+    const bool holdSeepage = args.scalar<int>("SEEPAGE_HOLD") != 0;
     proteus::pyarray<proteus_csr_index_t>    &a_rowptr                                   = args.array<proteus_csr_index_t>("a_rowptr");
     proteus::pyarray<proteus_csr_index_t>    &a_colind                                   = args.array<proteus_csr_index_t>("a_colind");
     double               rho                                        = args.scalar<double>("rho");
@@ -2266,13 +2349,13 @@ inline void exteriorNumericalFlux2(const double &bc_flux, proteus_csr_index_t ro
                                 isSeepageFace.data()[ebNE], //tricky, this is a face flag not face quad
                                 isDOFBoundary_u.data()[ebNE_kb], normal, bc_u_ext, a_ext, grad_u_ext, u_ext, f_ext,
                                 ebqe_penalty_ext.data()[ebNE_kb], // penalty,
-                                flux_ext);
+                                flux_ext, holdSeepage);
         } else {
           exteriorNumericalFlux2(ebqe_bc_flux_ext[ebNE_kb], a_rowptr.data(), a_colind.data(),
                               isSeepageFace.data()[ebNE], //tricky, this is a face flag not face quad
                               isDOFBoundary_u.data()[ebNE_kb], normal, bc_u_ext, a_ext, grad_u_ext, u_ext, f_ext,
                               ebqe_penalty_ext.data()[ebNE_kb], // penalty,
-                              flux_ext, bflux_ext);
+                              flux_ext, bflux_ext, holdSeepage);
         }
 
         ebqe_flux.data()[ebNE_kb] = flux_ext;

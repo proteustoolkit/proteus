@@ -363,14 +363,14 @@ def _free(m):
     return free
 
 
-def _rans3pf_deck(outdir, method):
+def _rans3pf_deck(outdir, method, **extra):
     """The projection deck with the flow sub-problem's stabilization set to ``method`` (``SUPG`` or
-    ``residual_shock_capturing``)."""
+    ``residual_shock_capturing``), and ``extra`` stabilization words (``tau="element_size"``: ``useMetrics`` 0)."""
     def edit(doc):
         entry = [d for d in doc["solution_paths"]["discretizations"] if d["name"] == "clsvof_projection"][0]
         for sub in entry["subproblems"]:
             if sub["name"] == "flow":
-                sub["stabilization"] = {"method": method}
+                sub["stabilization"] = dict({"method": method}, **extra)
     return run_deck(outdir, spec=os.path.join(HERE, "dambreak_short_projection.ymf"),
                     discretization="clsvof_projection", edit=edit)
 
@@ -425,6 +425,10 @@ def probe_rans3pf_tau_v(m, record, seed=11):
     l2g = space.dofMap.l2g
     ref = space.grad_psi                       # [point, dof, ref direction]
     dv, alpha = m.q["dV"], float(m.timeIntegration.alpha_bdf)
+    # the kernel's mu is the blend rho_0 nu_0 (1 - H) + rho_1 nu_1 H of the two phases' dynamic viscosities, which is not
+    # q_rho q_nu (the blends of rho and of nu) at a point where H is between 0 and 1; H is read back from q_rho
+    h_mix = (rho - c.rho_0) / (c.rho_1 - c.rho_0)
+    mu_q = c.rho_0 * c.nu_0 * (1.0 - h_mix) + c.rho_1 * c.nu_1 * h_mix
     predicted = numpy.zeros(m.dim)
     for e in range(mesh.nElements_global):
         xs = mesh.nodeArray[mesh.elementNodesArray[e], :2]
@@ -434,7 +438,7 @@ def probe_rans3pf_tau_v(m, record, seed=11):
             a = rho[e, k] * porosity[e, k] * star[e, k, :2]
             values = dict(record["constants"])
             values.update(A0=rho[e, k] * porosity[e, k] * alpha, vGv=float(a @ g @ a), GdG=float((g * g).sum()),
-                          nrm_a=float(numpy.linalg.norm(a)), mu=float(rho[e, k] * c.q_nu[e, k]),
+                          nrm_a=float(numpy.linalg.norm(a)), mu=float(mu_q[e, k]),
                           h=float(record["constants"]["hFactor"] * mesh.elementDiametersArray[e]))
             tau = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
             for i in range(l2g.shape[1]):
@@ -471,11 +475,11 @@ def probe_rans3pf_shock_capturing(m, record, seed=13):
     return out
 
 
-def main_rans3pf():
+def main_rans3pf(**extra):
     from proteus import DispatchWeak
     result = {}
     outdir = tempfile.mkdtemp(prefix="weak_tau3_")
-    doc, found, ns = _rans3pf_deck(outdir, "SUPG")
+    doc, found, ns = _rans3pf_deck(outdir, "SUPG", **extra)
     index = {model.subproblem: i for i, model in enumerate(found)}
     form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
     pairs, boundary = probe_rans3pf_tau_v(_level(ns, index["flow"]), form)
@@ -484,10 +488,10 @@ def main_rans3pf():
     print("WEAK_TAU " + json.dumps(result), flush=True)
 
 
-def main_rans3pf_shock_capturing():
+def main_rans3pf_shock_capturing(**extra):
     from proteus import DispatchWeak
     outdir = tempfile.mkdtemp(prefix="weak_sc3_")
-    doc, found, ns = _rans3pf_deck(outdir, "residual_shock_capturing")
+    doc, found, ns = _rans3pf_deck(outdir, "residual_shock_capturing", **extra)
     index = {model.subproblem: i for i, model in enumerate(found)}
     form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
     pairs = probe_rans3pf_shock_capturing(_level(ns, index["flow"]), form)
@@ -496,10 +500,18 @@ def main_rans3pf_shock_capturing():
     print("WEAK_TAU " + json.dumps(result), flush=True)
 
 
-def main():
+def _element_size_flow(doc):
+    """The level_set_five deck with the flow sub-problem's tau set to ``element_size`` (RANS2P ``useMetrics`` 0)."""
+    entry = [d for d in doc["solution_paths"]["discretizations"] if d["name"] == "level_set_five"][0]
+    for sub in entry["subproblems"]:
+        if sub["name"] == "flow":
+            sub["stabilization"] = dict(sub["stabilization"], tau="element_size")
+
+
+def main(edit=None):
     from proteus import DispatchWeak
     outdir = tempfile.mkdtemp(prefix="weak_tau_")
-    doc, found, ns = run_deck(outdir)
+    doc, found, ns = run_deck(outdir, edit=edit)
     forms = DispatchWeak.weak_forms(found)
     index = {model.subproblem: i for i, model in enumerate(found)}
     result = {}
@@ -525,10 +537,17 @@ def main():
     result["flow_shock_capturing"] = {"kernel": [p[0] for p in pairs], "recorded": [p[1] for p in pairs]}
     result["flow"] = {"kernel": [t[0] for t in triples], "recorded": [t[1] for t in triples],
                       "lag_difference": [t[2] for t in triples],
-                      "lagged": forms["flow"]["stabilization"]["lagged"]}
+                      "lagged": forms["flow"]["stabilization"]["lagged"],
+                      "tau": forms["flow"]["stabilization"]["tau"],
+                      "tau_v_formula": forms["flow"]["stabilization"]["tau_formulas"]["tau_v"]}
     print("WEAK_TAU " + json.dumps(result), flush=True)
 
 
 if __name__ == "__main__":
-    {"": main, "--rans3pf": main_rans3pf, "--rans3pf-shock-capturing": main_rans3pf_shock_capturing}[
+    {"": main,
+     "--element-size": lambda: main(edit=_element_size_flow),
+     "--rans3pf": main_rans3pf,
+     "--rans3pf-element-size": lambda: main_rans3pf(tau="element_size"),
+     "--rans3pf-shock-capturing": main_rans3pf_shock_capturing,
+     "--rans3pf-element-size-shock-capturing": lambda: main_rans3pf_shock_capturing(tau="element_size")}[
         sys.argv[1] if len(sys.argv) > 1 else ""]()

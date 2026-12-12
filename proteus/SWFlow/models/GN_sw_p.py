@@ -63,7 +63,8 @@ coefficients = GN_SW2DCV.Coefficients(g=g,
                                       INTEGRATE_BY_PARTS_WALLS=INTEGRATE_BY_PARTS_WALLS,
                                       porosity=porosity,
                                       drag_alpha=drag_alpha,
-                                      drag_beta=drag_beta)
+                                      drag_beta=drag_beta,
+                                      wall_function=boundaryConditions.get('walls', None))
 
 # **************************************** #
 # ********** INITIAL CONDITIONS ********** #

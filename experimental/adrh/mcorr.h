@@ -34,6 +34,7 @@
 //    rows (in the matrix's own sparsity) and zeroes the inactive DOFs (replaceInactiveRows). This is row replacement, not a
 //    Dirichlet condition on the global system; the global-constraint form is a later behaviour-change round.
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <vector>
 #include "portable.h"
@@ -174,6 +175,42 @@ namespace adrh
       {
         gf.set_quad(q);
         S[q] = gf.H(eps[q], phi_q[q]) - gf.ImH(eps[q], phi_q[q]);
+      }
+      return icase;
+    }
+  };
+
+  // MCorr's Heaviside of the ITERATE with useExact (MCorr.h calculateResidual/calculateJacobian: element_phi = phi_dof + u_dof, then
+  // gf.calculate(element_phi, element_nodes, x_ref), per point gf.set_quad(k), H = gf.H(eps, phi + u), D = gf.D(eps, phi + u); gf the moment
+  // fit of degree 2, GeneralizedFunctions<nSpace, 2, ...>). On a cut element the Heaviside integrated exactly by equivalent polynomials and
+  // the SURFACE Dirac, on the others the sharp 0 / 1 (D = 0); eps and phi + u at the point are not read (the fit holds the values). The
+  // Jacobian's reaction coefficient is MCorr.h's analytic route (exactJacobian 'analytic', proteus's 'auto' when the quadrature is exact to
+  // degree nP + 2 = 4, which the deck's useExact rule (order 6) is): dr / porosity = D / max(|grad(phi + u)|, 1e-12), the gradient of the
+  // element's P1 level set phi + u. Both are per-point inputs of the generated mcorr_exact functor (ymf's `exact_cut_cells` on the
+  // iterate: the value is a function of the element's nodal level set, not of the point's). X: nD nodes x 3; phi_e: phi + u at the nodes.
+  template <class S, int nQ>
+  struct MCorrExact
+  {
+    static constexpr int nS = S::nS, nD = S::nDOF;
+    equivalent_polynomials::GeneralizedFunctions_mix<nS, 2, 2, nQ, 1, false> gf;
+    MCorrExact() : gf(true) {}
+    int element(const double *X, const double *phi_e, const double *xref, const double *qp, double *H, double *dr)
+    {
+      const int icase = gf.calculate(phi_e, X, xref, false);
+      PointGeometry<S> G;
+      for (int q = 0; q < nQ; ++q)
+      {
+        gf.set_quad(q);
+        H[q] = gf.H(0.0, 0.0);
+        G.compute(X, qp + q * nS);
+        double ng = 0.0;
+        for (int I = 0; I < nS; ++I)
+        {
+          double g = 0.0;
+          for (int b = 0; b < nD; ++b) g += phi_e[b] * G.gw[b][I];
+          ng += g * g;
+        }
+        dr[q] = gf.D(0.0, 0.0) / std::max(std::sqrt(ng), 1.0e-12);
       }
       return icase;
     }

@@ -160,6 +160,7 @@ def calc(self, *a, **k):
     hmax = Comm.get().globalMax(float(h.max()))
     hmin = Comm.get().globalMin(float(h.min()))
     nWeak = Comm.get().globalSum(int((m.weak_dof[:nOwned] > 0.5).sum())) if hasattr(m, "weak_dof") else -1
+    nWall = Comm.get().globalSum(int((m.wall_dof[:nOwned] > 0.5).sum())) if hasattr(m, "wall_dof") else -1
     nStage = Comm.get().globalSum(int(((m.tailwater_dof[:nOwned] > 0.5)).sum())) if hasattr(m, "tailwater_dof") else -1
     nStrong = Comm.get().globalSum(sum(len(rows.DOFBoundaryConditionsDict) for rows in m.dirichletConditionsForceDOF.values()))
     if comm.rank == 0:
@@ -167,7 +168,7 @@ def calc(self, *a, **k):
         np.savetxt("u.csv", a[np.lexsort((a[:, 1], a[:, 0]))], delimiter=",", header="x,y,components,ML")
         print("RESULT " + json.dumps(dict(model=MODEL, kind=KIND, he=HE, ranks=comm.size, errH=eh, errHu=ehu, gain=gain, exactGain=exact_gain,
                                           massRelErr=(gain - exact_gain) / exact_gain, hmax=hmax, hmin=hmin, nWeak=nWeak,
-                                          nTail=nStage, nStrong=int(nStrong), cwd=os.getcwd())), flush=True)
+                                          nTail=nStage, nWall=int(nWall), nStrong=int(nStrong), cwd=os.getcwd())), flush=True)
     return r
 
 

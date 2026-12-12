@@ -178,7 +178,7 @@ AGREEING_BLOCK = """\
         lagged: false
         shock_capturing: none
         constants: {Ct: 4.0, Cd: 36.0, epsilon: 1.0}
-        terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx"}"""
+        terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx + Σ_K ∫K τ_v ρ v·((∇w) R_m) dx"}"""
 
 
 def pro(*args, cwd):
@@ -288,7 +288,7 @@ def test_an_input_weak_form_that_states_what_is_solved_agrees(tmp_path):
     (AGREEING_BLOCK.replace("Ct: 4.0", "Ct: 8.0"), "states stabilization constants"),
     (AGREEING_BLOCK.replace("method: ASGS", "method: none").replace("        tau: metric\n", "")
      .replace("        lagged: false\n", "").replace("        constants: {Ct: 4.0, Cd: 36.0, epsilon: 1.0}\n", "")
-     .replace('        terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx"}', ""),
+     .replace('        terms: {momentum: "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx + Σ_K ∫K τ_v ρ v·((∇w) R_m) dx"}', ""),
      "states stabilization method none, and Proteus solved ASGS"),
 ], ids=["tau", "lagged", "constants", "method"])
 def test_an_input_weak_form_that_states_another_stabilization_stops_the_run(tmp_path, block, message):

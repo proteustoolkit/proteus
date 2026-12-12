@@ -61,7 +61,11 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # row E: RDLS as proteus runs it, in 3D (background diffusion, tau lag, useExact)
               'rdls_proteus_3d', 'rdls_proteus_sglag_3d', 'rdls_proteus_exact_3d', 'rdls_proteus_exact_sglag_3d',
               # row E (c19-3d): VOF, NCLS and MCorr in 3D, and the unlagged shock-capturing variants (the 3D run's start-up calls)
-              'vof_3d', 'ncls_3d', 'mcorr_3d', 'vof_unlagged_3d', 'ncls_unlagged_3d']
+              'vof_3d', 'ncls_3d', 'mcorr_3d', 'vof_unlagged_3d', 'ncls_unlagged_3d',
+              # row E (wave 12-11): MCorr useExact (the Heaviside of the iterate Hx and its Jacobian coefficient Dx per-point inputs), with and
+              # without the porosity, 2D and 3D; the 3D porosity inputs of VOF (lagged and not) and MCorr
+              'mcorr_exact_2d', 'mcorr_exact_3d', 'mcorr_theta_exact_2d', 'mcorr_theta_exact_3d',
+              'mcorr_theta_3d', 'vof_theta_3d', 'vof_theta_unlagged_3d']
 
 
 def say(*a):
@@ -436,8 +440,8 @@ def level_lifts():
     check('mcorr_theta: the Jacobian is exact', eJ < 1e-7)
 
 
-def vof_porosity():
-    """VOF with the porosity a per-point input (`vof_theta*`, ymf's `via: driver`), 2D random states, theta varying over the points
+def vof_porosity(nd=2):
+    """VOF with the porosity a per-point input (`vof_theta*`, ymf's `via: driver`), 2D (and 3D: row E of wave 12-11) random states, theta varying over the points
     (the flow model's q_porosity, not a formula of x):
     1. against the hand-written vof functor with the same (v, theta): R, J, numDiff, cfl (the generated = the hand-written);
     2. theta = 1 is the plain generated `vof` bitwise, the not-lagged-viscosity variant the plain `vof_unlagged` bitwise;
@@ -445,7 +449,7 @@ def vof_porosity():
     4. the lagged Jacobian against central differences of the residual (theta varying), and the exterior faces' flux = the hand-written
        face kernel's with the porosity at the face points (proteus: df_ext includes porosity)."""
     rng = np.random.default_rng(47)
-    d = random_case(rng, 2)
+    d = random_case(rng, nd)
     nE, nQ = d['v'].shape[:2]
     th = rng.uniform(0.4, 1.0, (nE, nQ))
     one = np.ones((nE, nQ))
@@ -457,6 +461,8 @@ def vof_porosity():
     compare('vof_theta with theta = 1 is vof: R, J, numDiff, cfl', gen.generated_supg('vof_theta', *args(fv(one)))[:4], plain, 0.0)
     compare('vof_theta_unlagged with theta = 1 is vof_unlagged', gen.generated_supg('vof_theta_unlagged', *args(fv(one)))[:4],
             gen.generated_supg('vof_unlagged', *args(np.ascontiguousarray(d['v'])))[:4], 0.0)
+    if nd == 3:
+        return                     # the subgrid lag (`_sglag`) is generated in 2D only, as vof_sglag is
     unl = gen.generated_supg('vof_theta', *args(fv(th)))
     a = d['v'] * th[..., None]
     lag = gen.generated_supg_lag('vof_theta_sglag', *args(fv(th)), np.ascontiguousarray(a))
@@ -480,6 +486,36 @@ def vof_porosity():
     eJ = np.abs(np.asarray(Jl) - fd).max() / np.abs(fd).max()
     say('  %-70s %.2e' % ('vof_theta_sglag: Jacobian vs central differences (theta varying)', eJ))
     check('vof_theta_sglag: the Jacobian is exact', eJ < 1e-8)
+
+
+def mcorr_porosity(nd):
+    """MCorr with the porosity a per-point input (`mcorr_theta`), random states in nd dimensions with theta varying over the points: against
+    the hand-written functor (theta varying, R and J), theta = 1 is `mcorr` bitwise, R linear in theta, the Jacobian exact (central
+    differences). Row E of wave 12-11: the same in 3D."""
+    rng = np.random.default_rng(59 + nd)
+    d = rdls_case(per_point_h(random_case(rng, nd), rng), rng)
+    d['Hv'] = rng.uniform(0.0, 1.0, d['hq'].shape)
+    nE, nQ = d['hq'].shape
+    th = rng.uniform(0.4, 1.0, (nE, nQ))
+    one = np.ones((nE, nQ))
+    mt = lambda t: np.ascontiguousarray(np.stack([d['phi'], d['Hv'], t, d['hq']], axis=-1))
+    G = lambda name, f, u=None: gen.generated_galerkin(name, nd, d['xn'], d['u'] if u is None else u, d['qp'], d['qw'], f)
+    compare('%dD mcorr_theta vs the hand-written mcorr (theta varying): R, J' % nd, G('mcorr_theta', mt(th)), mcorr_hand(d, th), 1e-12)
+    compare('%dD mcorr_theta with theta = 1 is mcorr: R, J' % nd, G('mcorr_theta', mt(one)), mcorr_gen('mcorr', d), 0.0)
+    R0, R1, Rh = (np.asarray(G('mcorr_theta', mt(c * one))[0]) for c in (0.0, 1.0, 0.5))
+    e = np.abs(Rh - 0.5 * (R0 + R1)).max() / np.abs(R1).max()
+    say('  %-70s %.2e' % ('%dD mcorr_theta: R(1/2) vs (R(0) + R(1))/2' % nd, e))
+    check('%dD mcorr_theta: R is linear in theta' % nd, e < 1e-13)
+    Jt = np.asarray(G('mcorr_theta', mt(th))[1])
+    fd = np.zeros_like(Jt)
+    for j in range(fd.shape[2]):
+        up, um = d['u'].copy(), d['u'].copy()
+        up[:, j] += 1e-6
+        um[:, j] -= 1e-6
+        fd[:, :, j] = (np.asarray(G('mcorr_theta', mt(th), up)[0]) - np.asarray(G('mcorr_theta', mt(th), um)[0])) / 2e-6
+    eJ = np.abs(Jt - fd).max() / np.abs(fd).max()
+    say('  %-70s %.2e' % ('%dD mcorr_theta: Jacobian vs central differences (theta varying)' % nd, eJ))
+    check('%dD mcorr_theta: the Jacobian is exact' % nd, eJ < 1e-7)
 
 
 def finite_difference(name, d, fields, alpha, exact, eps=1e-6):
@@ -850,6 +886,10 @@ def main(argv):
     level_lifts()
     say('3b5. VOF with the porosity a per-point input (vof_theta)')
     vof_porosity()
+    say('3b6. the porosity in 3D (row E of wave 12-11): vof_theta and mcorr_theta')
+    vof_porosity(3)
+    mcorr_porosity(2)
+    mcorr_porosity(3)
     say('3c. slots: h per point, dr, diffusion, d(dH)/d(grad u)')
     slots()
     say('3d. RDLS and MCorr from their sub-problems')
