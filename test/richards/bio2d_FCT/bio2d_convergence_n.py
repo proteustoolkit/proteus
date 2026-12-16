@@ -119,8 +119,8 @@ linearSmoother = None
 linTolFac = 0.001
 
 #conservativeFlux = {0:'pwl-bdm'}
-parallelPartitioningType = MeshParallelPartitioningTypes.element
+parallelPartitioningType = MeshParallelPartitioningTypes.node
 #default number of layers to use > 1 with element partition means
 #C0P1 methods don't need to do communication in global element assembly
 #nodal partitioning does not need communication for C0P1 (has overlap 1) regardless
-nLayersOfOverlapForParallel = 0
+nLayersOfOverlapForParallel = 1

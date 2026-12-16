@@ -221,7 +221,12 @@ domain = Domain.PiecewiseLinearComplexDomain(vertices=vertices3dt,
                                                  regionFlags=regionFlagsdt,#)
                                                  holes= holes3d)
 
-domain.writePoly('bio3d')
+from proteus import Comm as _Comm
+_comm = _Comm.get()
+if _comm.rank() == 0:       # one writer; every rank reads the file after the barrier
+    domain.writePoly('bio3d')
+_comm.barrier()
+domain.polyfile = 'bio3d'     # writePoly sets it on the writer only; the mesher reads it on every rank
 
 analyticalSolution = None
 
