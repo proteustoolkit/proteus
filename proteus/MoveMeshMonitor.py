@@ -182,18 +182,6 @@ class Coefficients(TransportCoefficients.PoissonEquationCoefficients):
                                                        elementNodesArray=self.mesh.elementNodesArray)
         for cn in self.mesh.cornerNodes:
             self.mesh.fixedNodesBoolArray[cn] = 1
-        # MeshSmoothing.cyFindBoundaryDirectionTriangle takes the direction of a boundary node from the last
-        # neighbour with a non-zero material type, whether or not the edge to it is on the boundary: where a
-        # diagonal joins two boundary nodes through the interior (next to the corner of a structured mesh) the
-        # node would be slid off its wall. Such nodes stay fixed, as they were when the corner search returned
-        # them by mistake.
-        if self.nd == 2:
-            for node in getBoundaryNodesWithChords(self.mesh.nodeStarArray,
-                                                   self.mesh.nodeStarOffsets,
-                                                   self.mesh.nodeMaterialTypes,
-                                                   self.mesh.nNodes_owned,
-                                                   self.mesh.elementNodesArray):
-                self.mesh.fixedNodesBoolArray[node] = 1
         if self.fixedNodeMaterialTypes is not None:
             for node in range(len(self.mesh.nodeMaterialTypes)):
                 if self.fixedNodeMaterialTypes[self.mesh.nodeMaterialTypes[node]] == 1:
@@ -545,29 +533,6 @@ def getCornerNodesTriangle(nodeArray, nodeStarArray, nodeStarOffsets, nodeMateri
                 corners.append(node)
                 break
     return np.array(corners, dtype=np.int32)
-
-
-def getBoundaryNodesWithChords(nodeStarArray, nodeStarOffsets, nodeMaterialTypes, nNodes, elementNodesArray):
-    """
-    Nodes of non-zero material type that have a neighbour of non-zero
-    material type through an edge that is not on the boundary (a triangle
-    edge shared by two elements, a chord).
-    """
-    edgeCount = {}
-    for tri in np.asarray(elementNodesArray):
-        for i in range(3):
-            edge = (min(tri[i], tri[(i+1) % 3]), max(tri[i], tri[(i+1) % 3]))
-            edgeCount[edge] = edgeCount.get(edge, 0)+1
-    nodes = []
-    for node in range(nNodes):
-        if nodeMaterialTypes[node] == 0:
-            continue
-        for nOffset in range(nodeStarOffsets[node], nodeStarOffsets[node+1]):
-            neighbour = nodeStarArray[nOffset]
-            if nodeMaterialTypes[neighbour] != 0 and edgeCount[(min(node, neighbour), max(node, neighbour))] != 1:
-                nodes.append(node)
-                break
-    return np.array(nodes, dtype=np.int32)
 
 
 def calculate_area(x, detJ, weights):

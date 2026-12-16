@@ -169,11 +169,9 @@ def test_initializeMesh_sets_up_the_normals_and_fixes_the_corner_nodes():
     # the corner search fixes exactly the four corners, each listed once (it used to return duplicates and straight
     # boundary nodes where rounding made two collinear edges differ from 1 and -1)
     assert sorted(mesh.cornerNodes.tolist()) == sorted(corners)
-    # fixed: the corners plus the boundary nodes the Laplace smoother cannot give a boundary direction (a diagonal
-    # joins them to another boundary node through the interior)
-    chords = mmm.getBoundaryNodesWithChords(mesh.nodeStarArray, mesh.nodeStarOffsets, mesh.nodeMaterialTypes,
-                                            mesh.nNodes_owned, mesh.elementNodesArray)
-    assert fixed == set(corners) | set(chords.tolist())
+    # nothing but the corners is fixed: the boundary direction of the other boundary nodes comes from the edges of
+    # the boundary (test_meshsmoothing_boundary_direction.py)
+    assert fixed == set(corners)
     # unit normals of the three sides of every triangle
     n = np.asarray(mesh.elementBoundaryNormalsArray)
     norms = np.linalg.norm(n[:, :, :2], axis=2)

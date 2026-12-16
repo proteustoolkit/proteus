@@ -16,7 +16,10 @@ cdef void cySmoothNodesLaplace(double[:,:] nodeArray_,
                                bool simultaneous=*,
                                bool smoothBoundaries=*,
                                int[:] fixedNodesBoolArray=*,
-                               double alpha=*)
+                               double alpha=*,
+                               proteus_index_t[:] nodeElementOffsets=*,
+                               proteus_index_t[:] nodeElementsArray=*,
+                               proteus_index_t[:,:] elementNodesArray=*)
 
 cdef void cySmoothNodesCentroid(double[:,:] nodeArray_,
                                 proteus_index_t[:] nodeElementOffsets,
@@ -130,12 +133,6 @@ cdef void cyUpdateElementBarycenters(double[:,:] elementBarycentersArray_,
                                      double[:,:] nodeArray,
                                      proteus_index_t nElements)
 
-cdef np.ndarray cyGetCornerNodesTriangle(double[:,:] nodeArray,
-                                         proteus_index_t[:] nodeStarArray,
-                                         proteus_index_t[:] nodeStarOffsets,
-                                         int[:] nodeMaterialTypes,
-                                         proteus_index_t nNodes)
-
 cdef proteus_index_t[:] cyCheckOwnedVariable(proteus_index_t variable_nb_local,
                                  int rank,
                                  proteus_index_t nVariables_owned,
@@ -179,7 +176,10 @@ cdef void cyFindBoundaryDirectionTriangle(double[:] dir_,
                                           double[:,:] nodeArray,
                                           proteus_index_t[:] nodeStarOffsets,
                                           proteus_index_t[:] nodeStarArray,
-                                          int[:] nodeMaterialTypes)
+                                          int[:] nodeMaterialTypes,
+                                          proteus_index_t[:] nodeElementOffsets,
+                                          proteus_index_t[:] nodeElementsArray,
+                                          proteus_index_t[:,:] elementNodesArray)
 
 cdef void cyFindBoundaryDirectionTetra(double[:] dir_,
                                        proteus_index_t node,

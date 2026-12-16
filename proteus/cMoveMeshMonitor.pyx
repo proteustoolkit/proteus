@@ -413,6 +413,9 @@ cdef class cCoefficients:
                                 nodeStarOffsets=nodeStarOffsets,
                                 nodeStarArray=nodeStarArray,
                                 nodeMaterialTypes=nodeMaterialTypes,
+                                nodeElementOffsets=nodeElementOffsets,
+                                nodeElementsArray=nodeElementsArray,
+                                elementNodesArray=elementNodesArray,
                             )
                     if not fixed:  # either flag==0 or not fixed
                         if coords[0] == nodeArray[node, 0] and coords[1] == nodeArray[node, 1] and coords[2] == nodeArray[node, 2]:  # nodes are at original position (no search)
@@ -851,7 +854,10 @@ cdef class cCoefficients:
                                       simultaneous=simultaneous,
                                       smoothBoundaries=True,
                                       fixedNodesBoolArray=fixedNodesBoolArray,
-                                      alpha=0.)
+                                      alpha=0.,
+                                      nodeElementOffsets=nodeElementOffsets,
+                                      nodeElementsArray=nodeElementsArray,
+                                      elementNodesArray=elementNodesArray)
                 comm.barrier()
                 ms.getNonOwnedNodeValues(xx,
                                         nNodes_owned,
