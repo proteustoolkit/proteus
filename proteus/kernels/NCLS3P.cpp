@@ -11,8 +11,7 @@ PYBIND11_MODULE(cNCLS3P, m)
 
     py::class_<cppNCLS3P_base>(m, "cppNCLS3P_base")
         .def("calculateResidual", &cppNCLS3P_base::calculateResidual)
-        .def("calculateJacobian", &cppNCLS3P_base::calculateJacobian)
-        .def("calculateWaterline", &cppNCLS3P_base::calculateWaterline);
+        .def("calculateJacobian", &cppNCLS3P_base::calculateJacobian);
 
     m.def("newNCLS3P", newNCLS3P);
 }

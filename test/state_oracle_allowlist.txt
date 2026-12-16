@@ -14,7 +14,6 @@
 # A row of a deck that matched nothing at the last dump is stale and fails the test (a `noise` or `decided` row may match nothing).
 #
 * | *nonlinear_function_*evaluations | noise | - | counters
-* | *waterline_calls | noise | - | counter
 damBreakLevelSet* | *levelModel.ball_* | noise | - | uninitialised memory (1e-314)
 damBreakLevelSet* | *.dof_last_last | decided | - | 2026-11-06: nothing reads dof_last_last; an archive hot start collapses it to dof_last
 damBreakLevelSet* | rans2p.coefficients.p_old_dof | dead | 3.5 (RANS2P p/u/v/w_old_dof) | passed to the kernel, never read (RANS2P2D.h:353-358)
