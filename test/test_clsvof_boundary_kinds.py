@@ -11,8 +11,12 @@ datum) or the deck's exact solution (the level set the disk carries; far from th
   strong move it measurably (left only vs left + bottom);
 * serial = 2 and 3 ranks (node partition; element partition with one layer of overlap), with an exact (LU) solve. (The bit-for-bit comparisons use the deck's own solver options: an LU through MUMPS differs from run to run in the last bit.)
 
-CLSVOF's weak faces with the exact level set as the datum diverge (|u| ~ 1e13 after 3 steps) in the undeclared run as well, on
-cekees/main: found, not fixed (a weak datum that is the level set itself); the weak runs here use the deck's u = 0.
+C0 round 27, the weak faces with the exact level set as the datum: not a kernel bug but a datum that is not what a weak face reads.
+CLSVOF.h reads a WEAK datum as the phase indicator that enters (SuBC = 2 g - 1, USE_SIGN_FUNCTION; the dispatch table calls it
+``indicator``), while a STRONG face writes its datum into the dofs of u, a level set value: one ``g`` cannot serve both. Every wall weak, the
+Zalesak rotation (sum of u after 2 and 3 steps): datum u = 0 (the deck): -0.2913, -0.2925; the indicator of the exact level set:
+-0.2925 (bit for bit the deck's: it is 0 on every wall); the exact level set itself: -5.98 and -3.1e13. The model now refuses a weak
+datum outside [0, 1] (``_checkWeakDatumIsAnIndicator``, collective) and says to declare the face strong for a level set value.
 """
 import pytest
 
@@ -60,3 +64,21 @@ def test_ranks_equal_serial(run, part, layers, ranks):
     assert abs(s["sum"] - r["sum"]) <= 1e-10 * abs(s["sum"])
     assert abs(s["sum2"] - r["sum2"]) <= 1e-10 * abs(s["sum2"])
     assert r["heldErr"] == 0.0
+
+
+ALLWEAK = "left=weak,bottom=weak,right=weak,top=weak"
+
+
+def test_weak_faces_read_the_indicator_of_the_phase_not_a_level_set_value(run):
+    deck = run(DECK_SETTER=1, NSTEPS=5, EXACTSOLVE=0)
+    indicator = run(DECLARE=0, KINDS=ALLWEAK, DATUM="vof", NSTEPS=5, EXACTSOLVE=0)
+    assert indicator["sum"] == deck["sum"] and indicator["sum2"] == deck["sum2"]
+    # strong faces carry the level set value itself
+    strong = run(KINDS="left=strong,bottom=strong,right=strong,top=strong", DATUM="exact", NSTEPS=5, EXACTSOLVE=0)
+    assert abs(strong["sum"] - deck["sum"]) < 0.04 * abs(deck["sum"])
+
+
+@pytest.mark.parametrize("declare", [0, 1])
+def test_a_level_set_value_as_the_weak_datum_is_refused(run, declare):
+    with pytest.raises(AssertionError, match="a weak Dirichlet datum must be the indicator of the phase that enters"):
+        run(DECLARE=declare, KINDS=ALLWEAK, DATUM="exact", NSTEPS=5, EXACTSOLVE=0)

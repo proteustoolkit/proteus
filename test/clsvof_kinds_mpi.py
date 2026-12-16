@@ -41,6 +41,8 @@ tag = {v: k for k, v in C.domain.boundaryTags.items()}
 _kind = {"strong": bk.strong, "weak": bk.weak}
 if os.environ.get("DATUM") == "zero":   # the deck's own datum (u = 0), which is not the level set at the walls
     g0 = lambda x, t: 0.0
+elif os.environ.get("DATUM") == "vof":      # the indicator of the exact level set: the datum a WEAK face reads (CLSVOF.h: SuBC = 2 bc - 1)
+    g0 = lambda x, t: 1.0 if float(clsvof_p.exact_solution(x, t)) > 0.0 else 0.0
 else:
     g0 = lambda x, t: float(clsvof_p.exact_solution(x, t))
 

@@ -1185,6 +1185,7 @@ namespace proteus
           {
             //declare local storage for element residual and initialize
             double element_u[nDOF_test_element],
+              element_u_prev[nDOF_test_element],
               element_du[nDOF_test_element],
               elementResidual_u[nDOF_test_element],
               elementJacobian_u_u[nDOF_test_element*nDOF_trial_element],scale=1.0;
@@ -1317,6 +1318,13 @@ namespace proteus
                         elementPivots,
                         elementColPivots,
                         &INFO);
+                //A singular element Jacobian (INFO > 0: a pivot was perturbed) means H(phi + u) does not depend on u
+                //here (the element is outside the smoothed Heaviside band): there is no local root, and
+                //du = -R/J with J ~ 0 diverged (|q_u| 1e12). Keep u as it is (0 for such an element).
+                if (INFO > 0)
+                  break;
+                for (int i=0;i<nDOF_test_element;i++)
+                  element_u_prev[i] = element_u[i];
                 //solve
                 dgesc2_(&La_N,
                         elementJacobian_u_u,
@@ -1329,10 +1337,11 @@ namespace proteus
                 int lsIts=0;
                 while (resNormNew > 0.99*resNorm && lsIts < 100)
                   {
-                    //apply correction
+                    //apply the damped correction to the iterate the step started from (it used to be added on top of
+                    //the previous trial, so the "halved" steps overshot)
                     for (int i=0;i<nDOF_test_element;i++)
                       {
-                        element_u[i] += lambda*element_du[i];
+                        element_u[i] = element_u_prev[i] + lambda*element_du[i];
                       }//i
                     lambda /= 2.0;
                     //compute new residual
@@ -1394,14 +1403,69 @@ namespace proteus
                     for (int i=0;i<nDOF_test_element;i++)
                       {
                         resNormNew += elementResidual_u[i];
-                        std::cout<<"element_u["<<i<<"] "<<element_u[i]<<std::endl;
-                        std::cout<<"elementResidual_u["<<i<<"] "<<elementResidual_u[i]<<std::endl;
                       }//i
                     resNormNew = fabs(resNormNew);
                   }
+                if (resNormNew > resNorm)
+                  {
+                    //no damped step decreased the residual: go back to the iterate the step started from (and
+                    //refresh q_u, q_r from it)
+                    for (int i=0;i<nDOF_test_element;i++)
+                      element_u[i] = element_u_prev[i];
+                    calculateElementResidual(mesh_trial_ref.data(),
+                                             mesh_grad_trial_ref.data(),
+                                             mesh_dof.data(),
+                                             mesh_l2g.data(),
+                                             dV_ref.data(),
+                                             u_trial_ref.data(),
+                                             u_grad_trial_ref.data(),
+                                             u_test_ref.data(),
+                                             u_grad_test_ref.data(),
+                                             mesh_trial_trace_ref.data(),
+                                             mesh_grad_trial_trace_ref.data(),
+                                             dS_ref.data(),
+                                             u_trial_trace_ref.data(),
+                                             u_grad_trial_trace_ref.data(),
+                                             u_test_trace_ref.data(),
+                                             u_grad_test_trace_ref.data(),
+                                             normal_ref.data(),
+                                             boundaryJac_ref.data(),
+                                             nElements_global,
+                                             useMetrics,
+                                             epsFactHeaviside,
+                                             epsFactDirac,
+                                             epsFactDiffusion,
+                                             u_l2g.data(),
+                                             r_l2g.data(),
+                                             elementDiameter.data(),
+                                             nodeDiametersArray.data(),
+                                             u_dof.data(),
+                                             q_phi.data(),
+                                             q_normal_phi.data(),
+                                             ebqe_phi.data(),
+                                             ebqe_normal_phi.data(),
+                                             q_H.data(),
+                                             q_u.data(),
+                                             q_n.data(),
+                                             ebqe_u.data(),
+                                             ebqe_n.data(),
+                                             q_r.data(),
+                                             q_porosity.data(),
+                                             offset_u,stride_u,
+                                             elementResidual_u,
+                                             nExteriorElementBoundaries_global,
+                                             exteriorElementBoundariesArray.data(),
+                                             elementBoundaryElementsArray.data(),
+                                             elementBoundaryLocalElementBoundariesArray.data(),
+                                             element_u,
+                                             eN,
+                                             element_active,
+                                             isActiveR.data(),
+                                             isActiveDOF.data(),
+                                             phi_solid.data());
+                    break;
+                  }
                 resNorm = resNormNew;
-                std::cout<<"INFO "<<INFO<<std::endl;
-                std::cout<<"resNorm["<<its<<"] "<<resNorm<<std::endl;
               }
           }//elements
       }
@@ -1580,9 +1644,14 @@ namespace proteus
                         elementConstantJacobian += elementJacobian_u_u[i*nDOF_trial_element+j];
                       }
                   }//i
-                std::cout<<"elementConstantJacobian "<<elementConstantJacobian<<std::endl;
+                //H(phi + u) does not depend on u outside the smoothed Heaviside band: no local root, and
+                //u -= R/(J + 1e-8) with J = 0 diverged (|q_u| 1e5). Keep u (0) in such an element.
+                if (fabs(elementConstantJacobian) < 1.0e-12)
+                  break;
+                const double elementConstant_u_prev = elementConstant_u,
+                  elementConstantResidual_prev = elementConstantResidual;
                 //apply correction
-                elementConstant_u -= elementConstantResidual/(elementConstantJacobian+1.0e-8);
+                elementConstant_u -= elementConstantResidual/elementConstantJacobian;
                 for (int i=0;i<nDOF_test_element;i++)
                   {
                     element_u[i] = elementConstant_u;
@@ -1646,8 +1715,69 @@ namespace proteus
                   {
                     elementConstantResidual += elementResidual_u[i];
                   }//i
+                if (fabs(elementConstantResidual) > resNorm)
+                  {
+                    //the step increased the residual: go back to the iterate it started from (and refresh q_u, q_r)
+                    elementConstant_u = elementConstant_u_prev;
+                    elementConstantResidual = elementConstantResidual_prev;
+                    for (int i=0;i<nDOF_test_element;i++)
+                      {
+                        element_u[i] = elementConstant_u;
+                      }//i
+                    calculateElementResidual(mesh_trial_ref.data(),
+                                             mesh_grad_trial_ref.data(),
+                                             mesh_dof.data(),
+                                             mesh_l2g.data(),
+                                             dV_ref.data(),
+                                             u_trial_ref.data(),
+                                             u_grad_trial_ref.data(),
+                                             u_test_ref.data(),
+                                             u_grad_test_ref.data(),
+                                             mesh_trial_trace_ref.data(),
+                                             mesh_grad_trial_trace_ref.data(),
+                                             dS_ref.data(),
+                                             u_trial_trace_ref.data(),
+                                             u_grad_trial_trace_ref.data(),
+                                             u_test_trace_ref.data(),
+                                             u_grad_test_trace_ref.data(),
+                                             normal_ref.data(),
+                                             boundaryJac_ref.data(),
+                                             nElements_global,
+                                             useMetrics,
+                                             epsFactHeaviside,
+                                             epsFactDirac,
+                                             epsFactDiffusion,
+                                             u_l2g.data(),
+                                             r_l2g.data(),
+                                             elementDiameter.data(),
+                                             nodeDiametersArray.data(),
+                                             u_dof.data(),
+                                             q_phi.data(),
+                                             q_normal_phi.data(),
+                                             ebqe_phi.data(),
+                                             ebqe_normal_phi.data(),
+                                             q_H.data(),
+                                             q_u.data(),
+                                             q_n.data(),
+                                             ebqe_u.data(),
+                                             ebqe_n.data(),
+                                             q_r.data(),
+                                             q_porosity.data(),
+                                             offset_u,stride_u,
+                                             elementResidual_u,
+                                             nExteriorElementBoundaries_global,
+                                             exteriorElementBoundariesArray.data(),
+                                             elementBoundaryElementsArray.data(),
+                                             elementBoundaryLocalElementBoundariesArray.data(),
+                                             element_u,
+                                             eN,
+                                             element_active,
+                                             isActiveR.data(),
+                                             isActiveDOF.data(),
+                                             phi_solid.data());
+                    break;
+                  }
                 resNorm = fabs(elementConstantResidual);
-                std::cout<<"resNorm["<<its<<"] "<<resNorm<<std::endl;
               }
           }//elements
       }

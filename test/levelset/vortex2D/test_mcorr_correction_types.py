@@ -13,9 +13,14 @@ not found"), and globalConstantRJ shifted four arguments by one (``stride_u`` = 
 porosity). Now:
 
 - 'global' conserves the mass as Newton ('cg') does: measured 9.4e-11 serial, 4.4e-11 on 2 ranks (Newton 8.0e-11);
-- 'dg' and 'dgp0' run but their element Newton diverges in elements the interface does not cross (there H(phi + u) does
-  not depend on u, so no local root exists and du = -R/J with J ~ 0): |q_u| reaches ~1e12 ('dg') and ~1e5 ('dgp0').
-  Pinned below so that a fix is noticed; the variants are on the dead-code list (HANDOFF_2026-11-23_c49-r3-done.md).
+- 'dg' and 'dgp0': the element Newton used to diverge in elements the interface does not cross (there H(phi + u) does not
+  depend on u, so no local root exists and du = -R/J with J ~ 0): |q_u| reached ~1e12 ('dg') and ~1e5 ('dgp0'). C0 round 27: an
+  element whose Jacobian is singular keeps u = 0, a step that does not decrease the residual is undone (the damped steps are taken
+  from the iterate the step started from: they used to be added on top of each other), and the debugging prints are gone. Measured
+  here (two steps, 800 elements): max |q_u| 2.5e-2 ('dg', 113 elements corrected) and 1.5e-2 ('dgp0', 30 elements); in the corrected
+  elements sum_q q_r dV is <= 2.5e-6 ('dg') and 2.2e-6 ('dgp0'). The correction lives in q_u only: the dofs of
+  the model are a CG P1 field and cannot hold an element-wise one, so they stay 0 and ``massConservationError`` (computed from them)
+  does not move; the elements outside the smoothed Heaviside band keep their imbalance (no root reachable).
 """
 from importlib import reload
 
@@ -76,7 +81,11 @@ def test_the_level_solver_the_deck_names_runs(opts, tmp_path, monkeypatch, corre
         assert np.all(u == u[0]), "the global correction is one constant for every dof"
         assert mc.coefficients.massConservationError < 1e-8, "the global constant does not conserve the mass"
     if correction_decks in ("dg", "dgp0"):
-        # the element solves keep the correction in q_u (the dofs stay 0) and diverge where the interface is absent;
-        # when this fails they no longer do: replace it with a test that each element conserves its mass
-        assert np.all(u == 0.0)
-        assert np.abs(mc.q[('u', 0)]).max() > 1e3
+        assert np.all(u == 0.0), "the element-wise correction is kept in q_u: a CG dof cannot hold it"
+        qu = mc.q[('u', 0)]
+        assert np.abs(qu).max() < 0.1, "the element Newton diverges again"
+        moved = np.abs(qu).max(axis=1) > 0
+        assert 0 < moved.sum() < len(moved), "the solve moved every element or none"
+        vof = [m for m in ns.modelList if type(m.levelModelList[-1]).__module__.endswith("VOF")][0].levelModelList[-1]
+        imbalance = (mc.q[('r', 0)] * vof.q['dV']).sum(axis=1)
+        assert np.abs(imbalance[moved]).max() < 1e-5, "an element that was corrected is not conserving its mass"

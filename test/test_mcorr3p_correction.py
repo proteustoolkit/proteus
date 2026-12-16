@@ -11,10 +11,12 @@ MCorr3P.py carries the same four classes and no deck selected any. mcorr3p_corre
 Fixed in the C0 kernel-bugs round: 'global' (GlobalConstantNewton) failed in MCorr3P.globalConstantRJ with
 ``R = np.array(dtype=float)`` (TypeError) and then with four arguments shifted by one (q_vos = offset, stride_u = the
 residual, ...); it now conserves the mass as Newton does (5e-17 against 3e-17).
-Pinned: 'dg' and 'dgp0' still apply no correction to the level set. The element Newton keeps its correction in q_u (the
-dofs stay 0, the model's mass error stays that of 'none', 0.0155) and diverges in elements the interface does not cross
-(|q_u| ~ 1e7 and more, against 5e-5 for Newton): H(phi + u) does not depend on u there, so no local root exists. The same
-root cause as MCorr's 'dg'/'dgp0' (test_mcorr_correction_types.py); the test fails when it is fixed.
+C0 round 27: 'dg' and 'dgp0' no longer diverge. An element whose Jacobian is singular (outside the smoothed Heaviside band: no local
+root) keeps u = 0, and a step that does not decrease the residual is undone; max |q_u| is 0.19 ('dg') and 0.09 ('dgp0') against 8e14 and
+4e7 before (Newton: 5e-5). Measured on this deck: the element imbalances sum_e |int r dV| go from 1.16e-2 to 7.0e-4 ('dg') and from
+3.83e-2 to 9.4e-3 ('dgp0'; its 38 corrected elements reach 6e-11, the others have no root in reach); serial = 2 ranks
+(test_mcorr_element_solves.py). The correction stays in q_u: the dofs are a CG P1 field, so they stay 0 and the model's mass error stays that of
+'none' (0.0155). That is what is pinned here; a DG-valued correction state would be a new feature.
 """
 import importlib.util
 import json
@@ -32,7 +34,7 @@ HELPER = os.path.join(HERE, "mcorr3p_correction_mpi.py")
 
 
 def _run(cwd, correction):
-    env = dict(os.environ, OMP_NUM_THREADS="1", CORRECTION=correction)
+    env = dict(os.environ, OMP_NUM_THREADS="1", CORRECTION=correction, MCORR_MODEL="MCorr3P")
     env.setdefault("FI_PROVIDER", "tcp")
     env["PYTHONPATH"] = os.pathsep.join([p for p in sys.path if p] + [HERE, env.get("PYTHONPATH", "")]).strip(os.pathsep)
     launch_output.run([sys.executable, HELPER], cwd=cwd, env=env, timeout=900)
@@ -68,9 +70,13 @@ def test_global_correction_conserves_the_mass(runs):
     assert runs["global"]["mass_error"] < 1e-12
 
 
-def test_dg_and_dgp0_apply_no_correction(runs):
-    # when this fails, ElementNewton / ElementConstantNewton correct the mass: replace it with a conservation test
+def test_dg_and_dgp0_correct_the_quadrature_values_only(runs):
     for correction in ("dg", "dgp0"):
-        assert runs[correction]["distinct"] == 1
-        assert runs[correction]["mass_error"] == pytest.approx(runs["none"]["mass_error"], rel=1e-6)
-        assert runs[correction]["qu_max"] > 1e3 > 100 * runs["newton"]["qu_max"], "the element Newton no longer diverges"
+        r = runs[correction]
+        assert r["distinct"] == 1, "a CG dof cannot hold the element-wise correction"
+        assert r["mass_error"] == pytest.approx(runs["none"]["mass_error"], rel=1e-6)
+        assert r["qu_max"] < 1.0, "the element Newton diverges again (8e14 and 4e7 before the round 27 fix)"
+        assert r["n_moved"] > 0
+        assert r["sum_abs_residual"] < 0.3 * r["sum_abs_before"], r   # 0.06 ('dg'), 0.245 ('dgp0')
+    # the constant per element converges wherever it moves: 6e-11
+    assert runs["dgp0"]["max_moved_residual"] < 1e-9
