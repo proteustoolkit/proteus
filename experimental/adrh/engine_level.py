@@ -23,7 +23,7 @@ output arrays.
          The porosity (`q_porosity` not 1 anywhere) is the `mcorr_theta` functor, in 2D and 3D (a per-point input, ymf's `via: driver`).
          useExact (MCorr.h: the Heaviside of the iterate phi + u is the cut-cell Heaviside of the element's nodal phi + u, exact on the cut
          elements, sharp 0/1 elsewhere): the `mcorr_exact` / `mcorr_theta_exact` functors read it, and the coefficient of the Jacobian's
-         reaction term, as per-point inputs Hx and Dx (module `mcorr_exact`: proteus's own equivalent_polynomials on phi + u, as RDLS's
+         reaction term, as per-point inputs H_phi_phic and D_phi_phic (ymf: exact_cut_cells of phi + phic; phi is read too) (module `mcorr_exact`: proteus's own equivalent_polynomials on phi + u, as RDLS's
          `rdls_sign` for its sign). The Jacobian is proteus's ANALYTIC route, dr = porosity D / max(|grad(phi + u)|, 1e-12) with D the
          surface Dirac of the same fit (`exactJacobian` 'analytic', and 'auto' when the quadrature is exact to degree 4, as the deck's
          useExact rule, order 6, is). The nodal finite-difference route (`exact_jacobian_fd` = 1, the quadrature of degree < 4 under 'auto'
@@ -265,7 +265,7 @@ def _make_mcorr(adrh):
         assert float(d['epsFactDiffusion']) == diffusion_fact, 'epsFactDiffusion: the deck sets %r, the spec states %r' % (d['epsFactDiffusion'], diffusion_fact)
         assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()
         nS = d['mesh_l2g'].shape[1] - 1
-        assert [adrh.functor_info(f, nS)['nFields'] for f in functors + exact_functors] == [3, 4, 4, 5]
+        assert [adrh.functor_info(f, nS)['nFields'] for f in functors + exact_functors] == [3, 4, 5, 6]
 
     def functor_of(d, useExact=0):
         return (exact_functors if int(useExact) != 0 else functors)[0 if np.all(d['q_porosity'] == 1.0) else 1]
@@ -281,9 +281,9 @@ def _make_mcorr(adrh):
 
     def fields(d, nS, xn, ue, useExact=0):
         h = _node_diameters(d)
-        if int(useExact) != 0:                  # the spec's reads in order: chi_h, [theta,] Hx, Dx, then the mesh symbol h
+        if int(useExact) != 0:                  # the spec's reads in order: phi (read, not used by the functor), chi_h, [theta,] H_phi_phic, D_phi_phic, h
             Hx, Dx = exact_fields(d, nS, xn, ue)
-            cols = [d['q_H']] + ([d['q_porosity']] if functor_of(d, useExact) == exact_functors[1] else []) + [Hx, Dx, h]
+            cols = [d['q_phi'], d['q_H']] + ([d['q_porosity']] if functor_of(d, useExact) == exact_functors[1] else []) + [Hx, Dx, h]
         elif functor_of(d) == functors[0]:
             cols = [d['q_phi'], d['q_H'], h]
         else:
