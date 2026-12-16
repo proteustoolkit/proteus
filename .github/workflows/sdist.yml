@@ -453,7 +453,7 @@ jobs:
           # every module against its floor (.github/coverage/floors.json).
           COV_ARGS=()
           if [ "${{ matrix.leg.coverage }}" = yes ]; then
-            # pyproject.toml's coverage configuration plus the Cython plugin, which counts the lines of the three
+            # pyproject.toml's coverage configuration plus the Cython plugin, which counts the lines of the two
             # line-traced modules (installed above); written here so no other run of coverage needs Cython.
             # The plugin is .github/coverage/cython_traced.py (Cython.Coverage plus the hook that stops the combine
             # failing with "Conflicting file tracer name"), so every process the tests start must find it.
@@ -597,7 +597,7 @@ jobs:
           if [ -f cov/linetrace/linetrace-sources.tgz ]; then
             tar xzf cov/linetrace/linetrace-sources.tgz
           else
-            echo "::warning::no Cython sources from the coverage leg; the three line-traced modules are not reported"
+            echo "::warning::no Cython sources from the coverage leg; the two line-traced modules are not reported"
           fi
           awk '{print} /^source = \["proteus"\]$/ {print "plugins = [\"cython_traced\"]"}' pyproject.toml > coverage-cython.toml
           export PYTHONPATH="$PWD/.github/coverage${PYTHONPATH:+:$PYTHONPATH}"
