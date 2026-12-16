@@ -1330,6 +1330,26 @@ def _point_key(x):
     return tuple(np.round(np.pad(x[:3], (0, 3 - min(3, x.shape[0]))), 12))
 
 
+# wall functions that exchange their samples (more than one rank), for exchangeWallValues
+_exchanging_wall_functions = []
+
+
+def exchangeWallValues(lm):
+    """
+    Collective. Called at the start of the residual of a model that reads wall-function values without owning the wall
+    function (the dissipation model: its Dirichlet value is get_dissipation_dirichlet). The velocity and kappa are
+    sampled on the owning rank again, so that the value is of the current RANS and kappa iterates, as it is in a serial
+    run, and not of the last residual of those models. The wall function of the flow model is the one whose velocity
+    dofs the model reads (coefficients.velocity_dof_u). Serial: nothing registered, nothing done.
+    """
+    dof = getattr(getattr(lm, 'coefficients', None), 'velocity_dof_u', None)
+    if dof is None:
+        return
+    for wf in _exchanging_wall_functions:
+        if wf.model is not None and wf.model.levelModelList[0].u[1].dof is dof:
+            wf.exchange(lm)
+
+
 class WallFunctions(AuxiliaryVariables.AV_base):
     """
     Auxiliary variable used to calculate attributes of an associated shape
@@ -1420,6 +1440,8 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         if any(w is self for w in done):
             return
         done.append(self)
+        if not any(w is self for w in _exchanging_wall_functions):
+            _exchanging_wall_functions.append(self)
         orig = lm.getResidual
 
         def getResidual(u, r, _orig=orig, _wf=self, _lm=lm):

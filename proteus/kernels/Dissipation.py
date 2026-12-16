@@ -1032,6 +1032,10 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         """
 
         r.fill(0.0)
+        # wall-function values (get_dissipation_dirichlet) of the current RANS and kappa iterates: the owner exchange on more
+        # than one rank (collective), nothing in a serial run
+        from proteus.BoundaryConditions import exchangeWallValues
+        exchangeWallValues(self)
         # Load the unknowns into the finite element dof
         self.timeIntegration.calculateCoefs()
         # print "***************max/min(m_last)*********************",max(self.timeIntegration.m_last[0].flat[:]),min(self.timeIntegration.m_last[0].flat[:])
