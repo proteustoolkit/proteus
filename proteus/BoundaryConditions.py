@@ -1332,6 +1332,12 @@ def __x_to_cpp(x):
     return xx
 
 
+def _point_key(x):
+    """Hashable key of a boundary point, the same on the rank that registers it and the ranks that sample for it."""
+    x = np.asarray(x, dtype=float).ravel()
+    return tuple(np.round(np.pad(x[:3], (0, 3 - min(3, x.shape[0]))), 12))
+
+
 class WallFunctions(AuxiliaryVariables.AV_base):
     """
     Auxiliary variable used to calculate attributes of an associated shape
@@ -1389,6 +1395,11 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         self.model = None
         self.xi, self.element, self.rank = None, None, None
         self.kWall = kWall
+        # parallel owner exchange (see exchange): sample values by boundary point, and the plan that produces them
+        self._parallel = False
+        self._pts, self._pending = {}, []
+        self._ownplan, self._vel = {}, {}
+        kWall.wf = self
 
     def attachModel(self, model, ar):
         """
@@ -1399,7 +1410,103 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         self.nd = model.levelModelList[0].nSpace_global
         self.Closure_0_model = model.levelModelList[0].coefficients.Closure_0_model
         self.Closure_1_model = model.levelModelList[0].coefficients.Closure_1_model
+        self.wrapResidualForExchange(model)
         return self
+
+    def wrapResidualForExchange(self, model):
+        """
+        On more than one rank, the y+ point of a wall point can lie in an element that another rank owns, and the
+        lookup is rank-local. A residual evaluation is collective, a boundary-value call is not (the ranks hold
+        different wall points), so the samples are exchanged once at the start of each residual of the model,
+        and the boundary-value calls read them. Serial runs are untouched.
+        """
+        comm = Comm.get().comm.tompi4py()
+        if comm.size < 2 or model is None:
+            return
+        lm = model.levelModelList[0]
+        done = lm.__dict__.setdefault('_wall_exchange_done', [])
+        if any(w is self for w in done):
+            return
+        done.append(self)
+        orig = lm.getResidual
+
+        def getResidual(u, r, _orig=orig, _wf=self, _lm=lm):
+            # the model's own residual first stores the iterate; the wall values are of this iterate, so store it now too
+            _lm.timeIntegration.calculateU(u)
+            _lm.setUnknowns(_lm.timeIntegration.u)
+            _wf.exchange(_lm)
+            return _orig(u, r)
+        lm.getResidual = getResidual
+        self._parallel = True
+        self.kWall._parallel = True
+
+    def registerPoint(self, x, n):
+        key = _point_key(x)
+        if key not in self._pts:
+            n3 = np.pad(np.asarray(n, dtype=float), (0, 3 - len(n)), mode='constant')
+            self._pts[key] = (np.pad(np.asarray(x, dtype=float).ravel()[:3], (0, max(0, 3 - np.size(x)))), n3)
+            self._pending.append(key)
+
+    def exchange(self, lm):
+        """Collective: sample the velocity (and kappa) at the y+ point of every registered wall point on the rank
+        that owns it, and hand the values to the rank that asked."""
+        comm = Comm.get().comm.tompi4py()
+        if self.model is None or lm.timeIntegration.t <= 0.:
+            return
+        if comm.allreduce(len(self._pending), op=MPI.SUM) > 0:
+            self._buildExchangePlan(comm)
+        lmv = self.model.levelModelList[0]
+        u = lmv.u
+        kmodel = self.kWall.model
+        uk = kmodel.levelModelList[0].u if kmodel is not None else None
+        out = [[] for _ in range(comm.size)]
+        for (rr, key), (el, xi, xiV) in self._ownplan.items():
+            vel = (u[1].getValue(el, xiV), u[2].getValue(el, xiV), u[3].getValue(el, xiV) if self.nd > 2 else 0.)
+            kap = uk[0].getValue(el, xi) if uk is not None else None
+            out[rr].append((key, vel, kap))
+        self._vel, self.kWall._kap = {}, {}
+        for lst in comm.alltoall(out):
+            for key, vel, kap in lst:
+                self._vel[key] = vel
+                self.kWall._kap[key] = kap
+
+    def _buildExchangePlan(self, comm, nLevels=24):
+        lmv = self.model.levelModelList[0]
+        femSpace = lmv.u[1].femSpace
+        mesh = lmv.mesh
+        kdtree = spatial.cKDTree(mesh.nodeArray)
+        nOwned = mesh.nElements_owned
+        unresolved = list(self._pending)
+        self._pending = []
+        for level in range(nLevels):
+            relax = 0.5**level
+            mine = [(comm.rank, key, self.setYplusNormalDirection(self._pts[key][0], 0., self._pts[key][1], relax),
+                     self.setYplusNormalDirection(self._pts[key][0], 0., self._pts[key][1]))
+                    for key in unresolved]
+            claims = []
+            for lst in comm.allgather(mine):
+                for rr, key, coords, coords0 in lst:
+                    node, dist = self.getLocalNearestNode(coords, kdtree)
+                    el = self.getLocalElement(femSpace, coords, node)
+                    if el is not None:
+                        claims.append((rr, key, 0 if el < nOwned else 1, comm.rank, el,
+                                       femSpace.elementMaps.getInverseValue(el, coords),
+                                       femSpace.elementMaps.getInverseValue(el, coords0)))
+            best = {}
+            for c in comm.allgather(claims):
+                for rr, key, prio, owner, el, xi, xiV in c:
+                    k = (rr, key)
+                    if k not in best or (prio, owner) < best[k][:2]:
+                        best[k] = (prio, owner, el, xi, xiV)
+            resolved = set()
+            for (rr, key), (prio, owner, el, xi, xiV) in best.items():
+                if rr == comm.rank:
+                    resolved.add(key)
+                if owner == comm.rank:
+                    self._ownplan[(rr, key)] = (el, xi, xiV)
+            unresolved = [k for k in unresolved if k not in resolved]
+            if comm.allreduce(len(unresolved), op=MPI.SUM) == 0:
+                break
 
     def attachAuxiliaryVariables(self, avDict):
         pass
@@ -1505,7 +1612,7 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         nearest_node, nearest_node_distance = self.getLocalNearestNode(coords, nodes_kdtree)
         # look for element containing coords on each processor (if it exists)
         local_element = self.getLocalElement(self.femSpace_velocity, coords, nearest_node)
-        if local_element:
+        if local_element is not None:
             xi = self.femSpace_velocity.elementMaps.getInverseValue(local_element, coords)
             rank = comm.rank
         else:
@@ -1555,6 +1662,10 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         """
         Extraction of the velocity at y+ distance from the boundary.
         """
+        if self._parallel:
+            vel = self._vel.get(_point_key(x))
+            if vel is not None:
+                return vel
         coords = self.setYplusNormalDirection(x, t, n)
         xi, element, rank = self.findElementContainingCoords(coords)
         if rank is not None:
@@ -1584,6 +1695,7 @@ class WallFunctions(AuxiliaryVariables.AV_base):
             True only during the first time step.
         """
         n=np.pad(n,(0,3-n.shape[0]),mode='constant',constant_values=0.0)
+        self.registerPoint(x, n)
         if uInit is True or self.model is None:
             u0, u1, u2 = self.U0
         else:
@@ -1591,8 +1703,17 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         self.meanV = np.array([u0, u1, u2])
         # projection of u vector over an ortoganal plane to n
         self.tanU = self.meanV - self.meanV * (n**2)
-        # tangential unit vector
-        self.tV = self.tanU/np.sqrt(np.sum(self.tanU**2))
+        # tangential unit vector. A velocity with no tangential part at the y+ point (a flow that starts from rest) has no
+        # direction and 0/0 is NaN in every wall value and in the residual: the direction is then that of the stream
+        # velocity U0, and the zero vector (zero wall velocity) if that has none either.
+        norm = np.sqrt(np.sum(self.tanU**2))
+        if norm > 1.0e-14:
+            self.tV = self.tanU/norm
+        else:
+            U0 = np.asarray(self.U0, dtype=float)
+            tanU0 = U0 - U0 * (n**2)
+            norm0 = np.sqrt(np.sum(tanU0**2))
+            self.tV = tanU0/norm0 if norm0 > 1.0e-14 else np.zeros(3)
 
     def getVariables(self, x, t):
         """
@@ -1721,6 +1842,9 @@ class kWall(AuxiliaryVariables.AV_base):
         self.nu = nu
         self.model = None
         self.Cmu = Cmu
+        self.wf = None
+        self._parallel = False
+        self._kap = {}
 
     def attachModel(self, model, ar):
         """
@@ -1729,6 +1853,8 @@ class kWall(AuxiliaryVariables.AV_base):
         self.model = model
         self.ar = ar
         self.nd = model.levelModelList[0].nSpace_global
+        if self.wf is not None:
+            self.wf.wrapResidualForExchange(model)
         return self
 
     def attachAuxiliaryVariables(self, avDict):
@@ -1774,5 +1900,10 @@ class kWall(AuxiliaryVariables.AV_base):
             kInit = False
         else:
             kInit = True
+        if self._parallel and not kInit:
+            kap = self._kap.get(_point_key(x))
+            if kap is not None:
+                self.kappa = kap
+                return abs(self.kappa)
         self.kappaNearWall(xi, element, rank, kInit)
         return abs(self.kappa)

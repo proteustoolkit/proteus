@@ -1066,9 +1066,11 @@ def test_a_periodic_problem_solves_on_several_ranks_as_on_one(tmp_path, ranks):
     assert _recorded_ranks(tmp_path / "n" / "pp.archive.ymf") == {ranks}
 
 
+# (the operator is nonsymmetric: its Krylov branch is GMRES, since CG diverges on it, which ADRProblem now refuses)
 ADVECTED_PERIODIC_POISSON = PERIODIC_POISSON.replace(
     '"-Δu = 5π² sin(2πx) sin(πy)  in Ω"',
-    '"∇·((1, 0) u) - Δu = 5π² sin(2πx) sin(πy) + 2π cos(2πx) sin(πy)  in Ω"')
+    '"∇·((1, 0) u) - Δu = 5π² sin(2πx) sin(πy) + 2π cos(2πx) sin(πy)  in Ω"').replace(
+    "ksp_type: cg, pc_type: jacobi", "ksp_type: gmres, pc_type: jacobi")
 
 
 @pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")

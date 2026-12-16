@@ -4,6 +4,7 @@ An optimized volume-of-fluid  transport module
 """
 import numpy as np
 from proteus import cmeshTools
+from proteus import BoundaryKinds
 from math import fabs
 import proteus
 from proteus import cfemIntegrals, Quadrature, Norms, Comm
@@ -306,7 +307,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  setParamsFunc=None,
                  movingDomain=False,
                  set_vos=None,
-                 forceStrongConditions=False,
+                 forceStrongConditions=False,  # no effect; a truthy value is refused (BoundaryKinds.refuseForceStrongFlag)
                  STABILIZATION_TYPE=0,
                  # 0: supg
                  # 1: Taylor Galerkin with EV
@@ -360,7 +361,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         self.sc_beta = sc_beta
         self.setParamsFunc = setParamsFunc
         self.movingDomain = movingDomain
-        self.forceStrongConditions = forceStrongConditions
+        BoundaryKinds.refuseForceStrongFlag("VOF3P", forceStrongConditions)
         self.STABILIZATION_TYPE = STABILIZATION_TYPE
         self.ENTROPY_TYPE = ENTROPY_TYPE
         self.cE = cE
@@ -897,9 +898,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             self.nElementBoundaryQuadraturePoints_elementBoundary,
             compKernelFlag)
 
+        # no force-strong path (per-face boundary kinds are not implemented here: the model refuses a declared setter):
+        # every Dirichlet face is weak
         self.forceStrongConditions = False
-        if self.forceStrongConditions:
-            self.dirichletConditionsForceDOF = DOFBoundaryConditions(self.u[0].femSpace, dofBoundaryConditionsSetterDict[0], weakDirichletConditions=False)
 
         if self.movingDomain:
             self.MOVING_DOMAIN = 1.0
@@ -1164,10 +1165,6 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             self.ebqe[('advectiveFlux_bc', 0)][t[0], t[1]] = g(self.ebqe[('x')][t[0], t[1]], self.timeIntegration.t)
             self.ebqe[('advectiveFlux_bc_flag', 0)][t[0], t[1]] = 1
 
-        if self.forceStrongConditions:
-            for dofN, g in list(self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.items()):
-                self.u[0].dof[dofN] = g(self.dirichletConditionsForceDOF.DOFBoundaryPointDict[dofN], self.timeIntegration.t)
-
         if (self.stage==2 and self.auxTaylorGalerkinFlag==1):
             self.uTilde_dof[:] = self.u[0].dof
             self.auxTaylorGalerkinFlag=0
@@ -1285,10 +1282,6 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         if self.coefficients.STABILIZATION_TYPE == 1:
             EntropyViscosity.reduce_numDiff(self.comm, *self._entropyViscosityArrays, self.shockCapturing.numDiff[0])
 
-        if self.forceStrongConditions:
-            for dofN, g in list(self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.items()):
-                r[dofN] = 0
-
         if (self.auxiliaryCallCalculateResidual == False):
             edge_based_cflMax = globalMax(self.edge_based_cfl.max()) * self.timeIntegration.dt
             cell_based_cflMax = globalMax(self.q[('cfl', 0)].max()) * self.timeIntegration.dt
@@ -1360,22 +1353,6 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["STABILIZATION_TYPE"] = self.coefficients.STABILIZATION_TYPE
         self.calculateJacobian(argsDict)
 
-        # Load the Dirichlet conditions directly into residual
-        if self.forceStrongConditions:
-            scaling = 1.0  # probably want to add some scaling to match non-dirichlet diagonals in linear system
-            for dofN in list(self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.keys()):
-                global_dofN = dofN
-                for i in range(self.rowptr[global_dofN],
-                               self.rowptr[global_dofN + 1]):
-                    if (self.colind[i] == global_dofN):
-                            # print "RBLES forcing residual cj = %s dofN= %s
-                            # global_dofN= %s was self.nzval[i]= %s now =%s " %
-                            # (cj,dofN,global_dofN,self.nzval[i],scaling)
-                        self.nzval[i] = scaling
-                    else:
-                        self.nzval[i] = 0.0
-                        # print "RBLES zeroing residual cj = %s dofN= %s
-                        # global_dofN= %s " % (cj,dofN,global_dofN)
         logEvent("Jacobian ", level=10, data=jacobian)
         # mwf decide if this is reasonable for solver statistics
         self.nonlinear_function_jacobian_evaluations += 1

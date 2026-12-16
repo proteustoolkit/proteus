@@ -350,3 +350,44 @@ def test_tank_with_obstacles_on_all_four_walls_joins_them_in_order():
     for corner in ([10., 0.], [10., 3.], [0., 3.], [0., 0.]):
         assert corner in t.vertices.tolist()
     assert set(t.segmentFlags) <= set(t.boundaryTags.values())
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# C49 R6: obstacles listed against the counterclockwise order are an error, not an endless loop
+# ---------------------------------------------------------------------------------------------------------------------
+
+class _Hung(Exception):
+    pass
+
+
+def _build_with_guard(obstacles, seconds=10, **kw):
+    """Build the tank; the alarm turns an endless loop of the old code into a failure instead of a hung run."""
+    import signal
+
+    def handler(signum, frame):
+        raise _Hung("TankWithObstacles2D did not return in %d s" % seconds)
+
+    old = signal.signal(signal.SIGALRM, handler)
+    signal.alarm(seconds)
+    try:
+        return _obstacle_tank(obstacles, **kw)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+@pytest.mark.parametrize('obstacles', [
+    [[[0., 0.], [0., 1.]]],                                  # up the x- wall (R5's example)
+    [[[7., 0.], [6., 1.], [4., 1.], [3., 0.]]],              # the sill from right to left
+    [[[10., 1.], [6., 0.]]],                                 # the ramp from the wall down to the floor
+    [SILL[0], [[0., 3.], [0., 1.]], [[10., 1.], [10., 2.]]],  # the obstacles themselves out of order
+])
+def test_obstacle_listed_clockwise_raises_a_value_error_instead_of_looping(obstacles):
+    with pytest.raises(ValueError, match="counterclockwise"):
+        _build_with_guard(obstacles)
+
+
+def test_obstacles_listed_counterclockwise_are_still_accepted():
+    for obstacles in (SILL, RAMP, [[[0., 2.], [0., 1.]]]):
+        t = _build_with_guard(obstacles)
+        assert len(t.vertices) >= 2

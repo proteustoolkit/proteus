@@ -12,7 +12,8 @@ from proteus.NonlinearSolvers import NonlinearEquation
 from proteus.FemTools import (DOFBoundaryConditions,
                               FluxBoundaryConditions,
                               FiniteElementFunction,
-                              C0_AffineLinearOnSimplexWithNodalBasis)
+                              C0_AffineLinearOnSimplexWithNodalBasis,
+                              C0_AffineQuadraticOnSimplexWithNodalBasis)
 from proteus.Comm import globalMax, globalSum
 from proteus.Profiling import  memory
 from proteus.Profiling import  logEvent as log
@@ -655,6 +656,32 @@ class Coefficients(TC_base):
                 evaluateAtPoints(self.fOfX[ci], c['x'], c[('r',ci)], -1.0)
                 evaluateAtPoints(self.aOfX[ci], c['x'], c[('a',ci,ci)])
 
+#: the trial spaces the cut-cell kernels are written for: nodal Lagrange P1 and P2 on simplices
+CUT_CELL_SPACES = (C0_AffineLinearOnSimplexWithNodalBasis, C0_AffineQuadraticOnSimplexWithNodalBasis)
+
+
+def _requireNodalLagrangeSimplex(c, femSpace):
+    """Refuse a cut-cell feature on a trial space that is not nodal Lagrange P1 or P2 on simplices.
+
+    ADR.h takes the polynomial order from the element's dof count (``pOrder``: nSpace + 1 dofs is P1,
+    (nSpace + 1)(nSpace + 2)/2 is P2), and the cut-cell terms (the level sets as nodal values at the dofs, the
+    two-sided IFEM basis, the equivalent-polynomial fits, the Nitsche, ghost-penalty and SCIFEM faces) rest on the
+    dofs being the vertices (P1) and vertices then edge midpoints (P2). A space with the same dof count that is not
+    that, such as the nonconforming P1 (dofs at the face midpoints) or a Bernstein P2, would run those terms on the
+    wrong nodal values and return a wrong answer without an error. The plain advection-diffusion-reaction terms
+    do not read the dof count and run on any space the kernel is instantiated for, so this checks only when
+    ``embeddedBoundary`` or ``immersedBoundary`` is on.
+    """
+    if not (getattr(c, 'embeddedBoundary', False) or getattr(c, 'immersedBoundary', False)):
+        return
+    if not isinstance(femSpace, CUT_CELL_SPACES):
+        raise NotImplementedError(
+            "ADR: embeddedBoundary / immersedBoundary need nodal Lagrange P1 or P2 on simplices "
+            "(C0_AffineLinearOnSimplexWithNodalBasis or C0_AffineQuadraticOnSimplexWithNodalBasis), not %s: the kernel reads "
+            "the polynomial order from the dof count and the level sets at the dofs"
+            % type(femSpace).__name__)
+
+
 def _requireSupportedDimension(c, nSpace, pOrder=1):
     """Refuse a cut-cell feature in any dimension but 2.
 
@@ -778,6 +805,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         # other element is local too, which needs two layers of overlap; with one, the face looks
         # exterior on the rank that owns the row and its contribution is lost.
         _c = coefficients
+        _requireNodalLagrangeSimplex(_c, self.u[0].femSpace)
         _requireSupportedDimension(_c, self.u[0].femSpace.nSpace_global, self.u[0].femSpace.order)
         _faceTerms = ((_c.embeddedBoundary and _c.embeddedBoundary_ghost_penalty != 0.0) or
                       (_c.immersedBoundary and (_c.immersedSCIFEM_switch != 0.0 or _c.immersedSCIFEM_penalty != 0.0)))

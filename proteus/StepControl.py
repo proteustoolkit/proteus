@@ -941,6 +941,16 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
 
       dt *= dtNLfailureReduceFactor
 
+    A step that the caller shortened is not a step the controller chose. The system step controller lands a step on
+    each output time (``stepExact_system``), and takes the smallest step of its models, by setting ``dt_model``: a
+    step that had 1.4e-8 left to the output time is taken at 1.4e-8. With a Newton count inside the no-growth band
+    ``[floor, ceil]`` the controller would keep that size for the rest of the run (bio3d: 6 iterations in [6, 12]
+    from t = 0.157258, 99 steps to T = 0.25 once the floor was raised to 7, none without). So the size the
+    controller chose for the step (``dt_chosen``) is kept, and a step shortened below ``dtNLtrimRatio`` (default
+    1e-3) times it, with no failed attempt and at most ``ceil`` iterations, goes on from ``dt_chosen`` and not from
+    the sliver (``dtNLrestoreAfterTrim``, default True). A step shortened by less, one that failed, and one that
+    took more than ``ceil`` iterations are decided as before.
+
     Also includes simple linear predictor for initial guess::
 
       y^{n+1,p} = y^{n} + (y^{n}-y^{n-1})/(\Delta t^{n})(t - t^{n-1})
@@ -961,11 +971,17 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
         self.dtNLfailureReduceFactor = 0.5
         self.useInitialGuessPredictor = False
         self.predictorHistoryIsValid  = False
+        self.dtNLrestoreAfterTrim = True
+        self.dtNLtrimRatio = 1.0e-3
+        self.dt_chosen = None        # the step size this controller chose for the step now taken (the caller may shorten it)
+        self._stepRetried = False    # an attempt of the step now taken failed
         for flag in ['nonlinearIterationsFloor',
                      'nonlinearIterationsCeil',
                      'dtNLgrowFactor',
                      'dtNLreduceFactor',
                      'dtNLfailureReduceFactor',
+                     'dtNLrestoreAfterTrim',
+                     'dtNLtrimRatio',
                      'useInitialGuessPredictor',
                      'stepExact']:
             if flag in dir(nOptions):
@@ -1010,6 +1026,7 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
         nonlinear solver failure just use cut by dtNLfailureReduceFactor
         """
         self.solverFailures += 1
+        self._stepRetried = True
         retry = False
         if self.solverFailures < self.maxSolverFailures:
             self.resetSolution()
@@ -1033,15 +1050,29 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
         use finest level to pick for now
         """
         ratio = 1.0
-        if self.model.solver.solverList[-1].its < self.nonlinearIterationsFloor:
+        its = self.model.solver.solverList[-1].its
+        if its < self.nonlinearIterationsFloor:
             ratio = self.dtNLgrowFactor
-        elif self.model.solver.solverList[-1].its > self.nonlinearIterationsCeil:
+        elif its > self.nonlinearIterationsCeil:
             ratio = self.dtNLreduceFactor
         #
+        if (self.dtNLrestoreAfterTrim and self.dt_chosen is not None and not self._stepRetried and
+                its <= self.nonlinearIterationsCeil and self.dt_model < self.dtNLtrimRatio * self.dt_chosen):
+            # the caller shortened the step by orders of magnitude (the output time was this close): go on from the
+            # size chosen, not from the sliver
+            logEvent("Step taken at dt=%12.5e, shortened from the chosen %12.5e: continuing from the chosen size"
+                     % (self.dt_model, self.dt_chosen), level=3)
+            self.dt_model = self.dt_chosen
+        self._stepRetried = False
         self.dt_model *= ratio
+        self.dt_chosen = self.dt_model
         self.set_dt_allLevels()
         #self.substeps = [self.t_model]
         self.setSubsteps([self.t_model])
+    def initialize_dt_model(self,t0,tOut):
+        SC_base.initialize_dt_model(self,t0,tOut)
+        self.dt_chosen = self.dt_model
+        self._stepRetried = False
     def updateTimeHistory(self,resetFromDOF=False):
         self.writeSolverStatisticsForStep()
         self.solverFailures=0

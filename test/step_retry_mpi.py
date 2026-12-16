@@ -19,7 +19,7 @@ system step controller (Sequential_MinAdaptiveModelStep_SS has no deck of its ow
 RAISERANK=r raises a ValueError on rank r only, at its first archive write (NS_base.archiveInitialSolution), as one
 rank's Archiver did in a 4096-rank run whose other ranks then waited in a collective until the wall time ran out.
 FT and OPTS set the final time and the deck's other options, DTOUT the archive interval (default FT);
-LATOLLOG=file writes every model's l_atol_res and nl_atol_res; SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck), STOPIDX=k at the k-th entry of its output times; MAXDT=dt caps the model step of HeuristicNL_dt_controller at dt; STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
+LATOLLOG=file writes every model's l_atol_res and nl_atol_res; SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; CRASHAFTERFRAME=k kills the run after its frame k; ARCHIVEFLAG=user|sequence|model sets so.archiveFlag (a frame per output interval, per system step, per model step); STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck), STOPIDX=k at the k-th entry of its output times; MAXDT=dt caps the model step of HeuristicNL_dt_controller at dt; STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
 parun's file arguments ("x_so.py", "x_p.py x_n.py" or "--SWEs x.py") and OPTS the whole -C string.
 """
 import glob, os, runpy, shutil, sys
@@ -101,6 +101,11 @@ def init(self, so, pList, nList, *args, **kwargs):
         # STEPEXACT=1: the system steps land on the output times (so.systemStepExact), for a deck that turns it off; the state
         # oracle's dump is taken where the controller first lands a step from an output time
         so.systemStepExact = bool(int(os.environ["STEPEXACT"]))
+    if os.environ.get("ARCHIVEFLAG"):
+        # ARCHIVEFLAG=user|sequence|model: so.archiveFlag (a frame per output interval, per system step, per model step)
+        from proteus.Archiver import ArchiveFlags
+        so.archiveFlag = {"user": ArchiveFlags.EVERY_USER_STEP, "sequence": ArchiveFlags.EVERY_SEQUENCE_STEP,
+                          "model": ArchiveFlags.EVERY_MODEL_STEP}[os.environ["ARCHIVEFLAG"]]
     if os.environ.get("SYSTEMCONTROLLER"):
         # SYSTEMCONTROLLER=<class in proteus.SplitOperator>: run the deck under that system step controller
         so.systemStepControllerType = getattr(SplitOperator, os.environ["SYSTEMCONTROLLER"])
@@ -412,6 +417,17 @@ if os.environ.get("SLOWARCHIVE"):
         time.sleep(float(os.environ["SLOWARCHIVE"]))
         return _archiveSolution(self, *args, **kwargs)
     NS.NS_base._archiveSolution = slow_archive_solution
+if os.environ.get("CRASHAFTERFRAME"):
+    # CRASHAFTERFRAME=k: the run dies (a RuntimeError, on every rank, the archive closed as a failed run's is) right after
+    # the last model's frame k is written, as a run lost to a solver failure or a node does: what a hot start finds is the
+    # archive as that frame left it
+    _archive = NS.NS_base.archiveSolution
+    def crashing_archive(self, *args, **kwargs):
+        result = _archive(self, *args, **kwargs)
+        if self.tCount >= int(os.environ["CRASHAFTERFRAME"]) and args[0] is self.modelList[-1]:
+            raise RuntimeError("CRASHAFTERFRAME: the run dies after frame %d" % self.tCount)
+        return result
+    NS.NS_base.archiveSolution = crashing_archive
 if os.environ.get("WALLLIMIT"):
     sys.argv += ['--wall-limit', os.environ["WALLLIMIT"]]
 if os.environ.get("STATEEVERY"):

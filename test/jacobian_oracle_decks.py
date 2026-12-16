@@ -9,6 +9,11 @@ DECKS = {
     "damBreak-turbulence": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 turbulence=1", FT=0.02),
     "damBreak-clsvof": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=1", FT=0.02),
     "fillingTank": dict(DECK="fillingTank.py", ATOL=1e-9, FT=0.02),
+    # C0 round 29: the full column-by-column check of RANS3PF on fillingTank (7.9k dofs, over the dense limit JAC_MAXDOF = 3000 of the default
+    # directional check): ~28 min on one core on ceds-model, so it is listed here and run on request (jacobian_oracle_table.py fillingTank-dense),
+    # not by the pytest decks. Measured: RANS3PF whole matrix 3.0e-11, worst block 6.6e-8 (the directional check: 1.4e-7), CLSVOF 9.0e-10,
+    # PresInc 5.5e-11, Pres 2.9e-10, Transport 4.0e-11.
+    "fillingTank-dense": dict(DECK="fillingTank.py", ATOL=1e-9, FT=0.02, JAC_MAXDOF=100000),
     "rising_bubble": dict(_RB),
     "beam_channel": dict(DIR="rans2p_ib", SO="beam_channel_p.py beam_channel_n.py", OPTS="beamRigid=False", FT=0.02),
     "bed_sediment": dict(DIR="RANS3PSed/bed_sediment", SO="tank_so.py", STEPEXACT=1, OPTS="duration=0.03 dtout=0.01 refinement=10"),
@@ -31,6 +36,14 @@ DECKS = {
                                   JAC_BALL_RADIUS=0.12),
     "cylinder_cutcell_late_noguard": dict(DIR="cylinder2D/ibm_rans2p", SO="cylinder_so.py", OPTS="T=0.02 onlySaveFinalSolution=True", JAC_USEEXACT_LATE="noguard",
                                           JAC_SIBLING="cylinder2D/ibm_method", JAC_BALL_RADIUS=0.12),
+    # VOF's cut cells (useExact_s): the damBreakLevelSet deck (RANS2P, VOF, NCLS, RDLS, MCorr) with a ball of RANS2P cut by the interface
+    # (its corner at (1.2, 0.6)): from construction on, and set after the models were built (refused; noguard is what the refusal prevents)
+    "vof_cutcell": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=0", FT=0.02, JAC_USEEXACT=1, JAC_VOF_CUT=1,
+                        JAC_BALL_CENTER="1.1,0.55,0.0", JAC_BALL_RADIUS=0.25),
+    "vof_cutcell_late": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=0", FT=0.02, JAC_USEEXACT=1, JAC_VOF_CUT="late",
+                             JAC_BALL_CENTER="1.1,0.55,0.0", JAC_BALL_RADIUS=0.25),
+    "vof_cutcell_late_noguard": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=0", FT=0.02, JAC_USEEXACT=1, JAC_VOF_CUT="noguard",
+                                     JAC_BALL_CENTER="1.1,0.55,0.0", JAC_BALL_RADIUS=0.25),
     "movemesh_monitor": dict(DIR="MoveMeshMonitor", SO="movemesh_monitor_steps_so.py -O petsc.options.asm", OPTS="", STEPEXACT=1, STOPAT=0.004),
     "levee": dict(DIR="salinity/levee_small", SO="ls_CCS_so.py", STOPAT=20.0),
     "levee-ev": dict(DIR="salinity/levee_small", SO="ls_CCS_ev_so.py", LEVEE_STAB=5, STOPAT=20.0),

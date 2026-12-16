@@ -324,7 +324,31 @@ namespace proteus
     CompKernelType_v ck_v;
     GeneralizedFunctions<nSpace,3,nQuadraturePoints_element,nQuadraturePoints_elementBoundary> gf;
     GeneralizedFunctions<nSpace,3,nQuadraturePoints_element,nQuadraturePoints_elementBoundary> gf_p;
-    GeneralizedFunctions<nSpace,3,nQuadraturePoints_element,nQuadraturePoints_elementBoundary> gf_s;
+    // the particle's surface weight D: the moment fit of order nP = 3, or of order 4 when the element quadrature has degree >= 7.
+    // The fit of order nP reproduces int_Gamma N_a N_b for integrands up to degree nP; the P2 x P2 velocity block is degree 4, so
+    // order 3 leaves an O(10%) error at any quadrature degree (test_gf_surface_degree.py). Order 4 is exact for it from quadrature
+    // degree 7 (P1xP2 from 7, P1xP1 from 6) but WORSE than order 3 at degree 6 (P1xP2 1.6e-2 instead of exact): so the order is
+    // chosen by the degree (particle_surface_order, set by RANS2P.py). The two fits have the interface of one GeneralizedFunctions.
+    struct SurfaceWeight
+    {
+      GeneralizedFunctions<nSpace,3,nQuadraturePoints_element,nQuadraturePoints_elementBoundary> o3;
+      equivalent_polynomials::GeneralizedFunctions_mix<nSpace,3,4,nQuadraturePoints_element,nQuadraturePoints_elementBoundary,false> o4;
+      int order = 3;
+      bool useExact = true;
+      inline void sync() { o3.useExact = useExact; o4.useExact = useExact; }
+      inline int calculate(const double* phi_dof, const double* phi_nodes, const double* xi_r, bool isBoundary)
+      {
+        sync();
+        return order == 4 ? o4.calculate(phi_dof, phi_nodes, xi_r, isBoundary) : o3.calculate(phi_dof, phi_nodes, xi_r, isBoundary);
+      }
+      inline double* get_normal() { sync(); return order == 4 ? o4.get_normal() : o3.get_normal(); }
+      inline void set_quad(unsigned int q) { sync(); if (order == 4) o4.set_quad(q); else o3.set_quad(q); }
+      inline void set_boundary_quad(unsigned int q) { sync(); if (order == 4) o4.set_boundary_quad(q); else o3.set_boundary_quad(q); }
+      inline double H(double eps, double phi) { sync(); return order == 4 ? o4.H(eps, phi) : o3.H(eps, phi); }
+      inline double ImH(double eps, double phi) { sync(); return order == 4 ? o4.ImH(eps, phi) : o3.ImH(eps, phi); }
+      inline double D(double eps, double phi) { sync(); return order == 4 ? o4.D(eps, phi) : o3.D(eps, phi); }
+    };
+    SurfaceWeight gf_s;
     RANS2P2D():
       nDOF_test_X_trial_element(nDOF_test_element*nDOF_trial_element),
       nDOF_test_X_v_trial_element(nDOF_test_element*nDOF_v_trial_element),
@@ -1954,6 +1978,7 @@ namespace proteus
       gf.useExact = false;//useExact;
       gf_p.useExact = false;//useExact;
       gf_s.useExact = useExact;
+      gf_s.order = args.scalar<int>("particle_surface_order");
       ifem_boundaries.clear();
       ifem_boundary_elements.clear();
       cutfem_boundaries.clear();
@@ -4566,6 +4591,7 @@ namespace proteus
       gf.useExact = false;//useExact;
       gf_p.useExact = false;//useExact;
       gf_s.useExact = useExact;
+      gf_s.order = args.scalar<int>("particle_surface_order");
       //
       //loop over elements to compute volume integrals and load them into the element Jacobians and global Jacobian
       //

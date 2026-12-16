@@ -755,7 +755,7 @@ class NS_base(object):  # (HasTraits):
                 tCount = hot_start_step(archiveTimes, self.opts.hotStartTime)
                 time = archiveTimes[tCount]
                 self._checkHotStartMesh(index, m, tCount)
-                self.ar[index].continue_from(tCount)
+                self.ar[index].continue_from(tCount, mode=self.hotStartMode, state_mode=self.stateMode)
                 if tCount > 0:
                     dt = time - archiveTimes[tCount - 1]
                 else:

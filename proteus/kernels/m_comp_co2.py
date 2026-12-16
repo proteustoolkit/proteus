@@ -716,6 +716,13 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             
                 #print self.getSeepageFace(mesh.elementBoundaryMaterialTypes[ebN])
                 self.isSeepageFace[ebNE] = self.getSeepageFace(mesh.elementBoundaryMaterialTypes[ebN])
+            if self.isSeepageFace.any():
+                #m_comp_co2.h keeps the pre-r26 exteriorNumericalFlux2 (flux > 0 decided at every Newton iterate, no lagged
+                #active set, no holdSeepage). No deck reaches it; refuse rather than run a seepage face that is not
+                #the Richards one (proteus/kernels/Richards.py, seepage_active_set).
+                raise NotImplementedError("m_comp_co2 does not support seepage faces (getSeepageFace marks %d exterior faces); "
+                                          "use the Richards model, which decides the open set once per step"
+                                          % int(self.isSeepageFace.sum()))
         #print (self.isSeepageFace)
     def initializeElementQuadrature(self,t,cq):
         self.materialTypes_q = self.elementMaterialTypes

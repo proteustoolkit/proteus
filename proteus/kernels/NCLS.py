@@ -878,7 +878,9 @@ class LevelModel(OneLevelTransport):
                                self.nElementBoundaryQuadraturePoints_elementBoundary,
                                compKernelFlag)
 
-        self.forceStrongConditions = False  # the coefficients' flag has been ignored since the force-strong path was switched off
+        # forceStrongConditions is the switch of the row replacement (Transport's getResidual/getJacobian blocks): False for the
+        # undeclared run (every Dirichlet face weak), True only when a declared setter has strong faces. There is no coefficients flag.
+        self.forceStrongConditions = False
         # per-face boundary kinds (BoundaryKinds): a declared setter replaces the rows of the dofs of its 'strong' faces; the
         # kernel reads isDOFBoundary_u as the weak faces and the strong ones (BoundaryKinds.kernelIsDOFBoundary)
         self.declaredBoundaryKinds = BoundaryKinds.declaresKinds(dofBoundaryConditionsSetterDict.get(0))

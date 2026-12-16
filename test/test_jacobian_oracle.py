@@ -106,6 +106,23 @@ def test_use_exact_set_after_the_model_was_built_is_refused(scratch):
     assert "error" in late[0] and "useExact is True and was False when the model was built" in late[0]["error"], late
 
 
+def test_vof_cut_cells_have_the_jacobian_of_their_residual_and_a_late_flag_is_refused(scratch):
+    """C0 round 27: the VOF cut-cell oracle deck (round 25 had the unit test only). damBreakLevelSet (RANS2P, VOF, NCLS, RDLS, MCorr)
+    with a ball of RANS2P (centre (1.1, 0.55), radius 0.25: it cuts the interface at the corner (1.2, 0.6) of the water column),
+    RANS2P ``useExact`` and VOF ``useExact_s`` from construction on: VOF's Jacobian is the derivative of its residual (1.3e-10, measured on
+    ceds-model), RANS2P's 3.4e-8 (the finite-difference floor of its pressure block). ``useExact_s`` set after the models
+    were built is refused at the first Jacobian; with the refusal off (``vof_cutcell_late_noguard``) the Jacobian is 1.6e-1 off its
+    residual (ADR's late flag costs 8e-12 / 8e-11 on its decks: for VOF the guard prevents a measured error, 6 orders of magnitude)."""
+    recs = check("vof_cutcell", scratch)
+    vof = [r for r in recs if r["model"] == "VOF"]
+    assert vof and vof[0]["maxErr"] < 1.0e-8, vof
+    assert_models(recs)
+    late = run_deck("vof_cutcell_late", os.path.join(scratch, "vof_late"))
+    assert "error" in late[0] and "useExact_s is True and was False when the model was built" in late[0]["error"], late
+    noguard = [r for r in run_deck("vof_cutcell_late_noguard", os.path.join(scratch, "vof_noguard")) if r["model"] == "VOF"]
+    assert noguard and noguard[0]["maxErr"] > 1.0e-2, noguard
+
+
 def test_tresca_block_error_is_the_vertex_of_its_yield_function(scratch):
     """C0 round 25: the Tresca block that is 4.3e-1 off a finite difference (round 24) is not a missing term in the tangent.
 
