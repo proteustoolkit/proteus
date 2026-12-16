@@ -650,9 +650,22 @@ def main(argv=None, prog="ymf_run", mesh_only=False):
     # MPI starts only now: --help and argument errors are answered without it
     from proteus import runtime
     comm = runtime.start()
+    if not mesh_only and _is_hcurl(args.input):
+        from . import hcurlrun
+        return hcurlrun.main(args, comm)
     if comm.isMaster():
         return _run(args, prog, mesh_only, comm)
     return _quietly(lambda: _run(args, prog, mesh_only, comm))
+
+
+def _is_hcurl(path):
+    """Whether the spec has an H(curl) (N1curl) discretization: :mod:`proteus.cli.hcurlrun` solves it."""
+    try:
+        from ymf.schema import load_ymf
+        from proteus import HcurlProblem
+        return HcurlProblem.has_hcurl(load_ymf(path))
+    except Exception:           # an archive, or a spec the general path reports on
+        return False
 
 
 def _quietly(run):

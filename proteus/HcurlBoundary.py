@@ -37,10 +37,12 @@ class HcurlTangentialTrace(object):
     """The tangential-trace condition on the exterior faces of ``space`` (an ``Hcurl_AffineOnSimplex``).
 
     ``flags``: boundary flags (``mesh.elementBoundaryMaterialTypes``) of the faces it applies to, or None for every
-    physical exterior face.
+    physical exterior face. ``owned_elements``: only the first this many elements of the subdomain contribute faces to
+    the weak (Nitsche) terms, so that a face is assembled once across ranks (the strong condition's :attr:`dofs` are
+    those of every element of the subdomain, owned or not).
     """
 
-    def __init__(self, space, flags=None):
+    def __init__(self, space, flags=None, owned_elements=None):
         self.space = space
         self.nd = nd = space.nSpace_global
         mesh = space.mesh
@@ -59,6 +61,7 @@ class HcurlTangentialTrace(object):
         elif flags is not None:
             raise ValueError("HcurlTangentialTrace: the mesh has no boundary flags")
         self.faces = ext
+        self.owned_elements = owned_elements
         self.elements = np.asarray(mesh.elementBoundaryElementsArray, dtype=int)[ext, 0]
         self.localFaces = np.asarray(mesh.elementBoundaryLocalElementBoundariesArray, dtype=int)[ext, 0]
         # the edge (local index k) of the element belongs to face i when it avoids the vertex i
@@ -172,7 +175,10 @@ class HcurlTangentialTrace(object):
         gdof = np.zeros(dm.nDOF)
         gdof[self.dofs] = self.values(g)
         for i in range(nd + 1):
-            sel = np.where(self.localFaces == i)[0]
+            ok = self.localFaces == i
+            if self.owned_elements is not None:
+                ok = ok & (self.elements < self.owned_elements)
+            sel = np.where(ok)[0]
             if len(sel) == 0:
                 continue
             eNs = self.elements[sel]
@@ -253,3 +259,49 @@ class HcurlTangentialTrace(object):
         else:
             B = sparse.csr_matrix((dm.nDOF, dm.nDOF))
         return B, b
+
+
+#: what a ymf condition on an H(curl) unknown may say; anything else is refused with the word named
+_CONDITION_WORDS = {"region", "variable", "type", "component", "imposed", "penalty", "form", "value", "formula",
+                    "units", "source", "source_url", "expanded_from"}
+
+
+class HcurlConditionError(ValueError):
+    """A ymf condition that does not mean a tangential trace on an H(curl) unknown."""
+
+
+def from_condition(space, condition, flags=None, owned_elements=None):
+    """Map a ymf boundary condition on an H(curl) unknown (an ``N1curl`` space) to :class:`HcurlTangentialTrace`.
+
+    The condition is ``{type: dirichlet, component: tangential, imposed: strong|weak, formula|value: g}`` (with a
+    weak one's ``penalty``, over h, and ``form: symmetric``): ``g`` is the vector whose tangential trace ``g x n`` is
+    imposed (``component: tangential`` says that only that part of it is meant). Returns ``(trace, options)``:
+    ``options`` is ``{"imposed": "strong"}`` or ``{"imposed": "weak", "penalty": gamma}`` (``form`` can be only
+    ``symmetric``: the one the class implements; the others are refused). The rank interface is never a boundary.
+
+    ``trace`` is a word of ymf's coupled sub-problems (the value taken from another sub-problem), not this; a
+    condition that has it is refused, as are ``only``, ``part`` and ``component`` other than ``tangential``: an H(curl)
+    unknown has no trace but the tangential one.
+    """
+    unknown = [k for k in condition if k not in _CONDITION_WORDS]
+    if unknown:
+        raise HcurlConditionError("a condition on an H(curl) unknown has no %s (only %s)"
+                                  % (", ".join(sorted(unknown)), ", ".join(sorted(_CONDITION_WORDS))))
+    if condition.get("type") != "dirichlet":
+        raise HcurlConditionError("only a dirichlet condition (the tangential trace) is implemented on an H(curl) unknown, "
+                                  "not %r" % (condition.get("type"),))
+    if condition.get("component") != "tangential":
+        raise HcurlConditionError("a dirichlet condition on an H(curl) unknown fixes its tangential trace: write "
+                                  "component: tangential (got %r)" % (condition.get("component"),))
+    imposed = condition.get("imposed", "strong")
+    if imposed not in ("strong", "weak"):
+        raise HcurlConditionError("imposed %r: a tangential trace is imposed strong or weak" % (imposed,))
+    if condition.get("form", "symmetric") != "symmetric":
+        raise HcurlConditionError("form %r: only the symmetric Nitsche form is implemented for a tangential trace"
+                                  % (condition["form"],))
+    if imposed == "strong" and ("penalty" in condition or "form" in condition):
+        raise HcurlConditionError("penalty and form belong to a weak condition (imposed: weak)")
+    options = {"imposed": imposed}
+    if imposed == "weak":
+        options["penalty"] = float(condition.get("penalty", 1000.0))
+    return HcurlTangentialTrace(space, flags=flags, owned_elements=owned_elements), options
