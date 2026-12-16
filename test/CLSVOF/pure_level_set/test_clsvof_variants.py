@@ -26,6 +26,7 @@ from . import clsvof, clsvof_n, clsvof_p, parameters
 VARIANTS = {
     "default": dict(),
     "metrics1": dict(computeMetrics=1),
+    "spinup": dict(doSpinUpStep=True),
     "metrics2": dict(computeMetrics=2),
     "metrics3": dict(computeMetrics=3),
     "useMetrics": dict(useMetrics=1),
@@ -151,9 +152,6 @@ def test_the_spin_up_system_is_the_l2_projection_of_the_initial_condition(opts, 
     np.testing.assert_allclose(M @ u, r, atol=1e-12)
 
 
-@pytest.mark.xfail(strict=True, reason="CLSVOFNewton.solve never calls spinUpStep (the only caller, solveOldMethod, "
-                                       "was deleted by C49 closeout; nothing called it): doSpinUpStep=True changes "
-                                       "nothing in a run (found by C49 R4; kernel territory: C0)")
 def test_doSpinUpStep_takes_the_spin_up_step_in_a_run(opts, tmp_path):
     from proteus.kernels import CLSVOF
     calls = []
@@ -163,7 +161,14 @@ def test_doSpinUpStep_takes_the_spin_up_step_in_a_run(opts, tmp_path):
         _run(opts, str(tmp_path), "spinup_run", doSpinUpStep=True)
     finally:
         CLSVOF.LevelModel.assembleSpinUpSystem = original
-    assert sum(calls) == 1
+    assert sum(calls) == 1                                 # once, however many steps the run takes
+
+
+def test_doSpinUpStep_starts_the_run_from_the_projected_initial_condition(run):
+    default, spun = run("default")[0], run("spinup")[0]
+    assert np.abs(spun - default).max() > 1e-3              # the L2 projection is not the nodal interpolant: another field
+    assert np.linalg.norm(spun - default) < 0.05 * np.linalg.norm(default)      # and stays close to the default
+    assert np.all(np.isfinite(spun))
 
 
 def test_use_metrics_and_lambda_factor_change_the_solution_and_keep_it_bounded(run):
