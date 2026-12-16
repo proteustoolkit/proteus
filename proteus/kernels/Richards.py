@@ -40,6 +40,18 @@ def _diagnostics(names):
     return names
 
 
+def _enum_name(value, table, what):
+    """The key of ``table`` named by ``value``, which is a key or the integer code of one (numpy integers included;
+    a bool is not a code)."""
+    if isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
+        names = [key for key, code in table.items() if code == value]
+        if names:
+            return names[0]
+    elif isinstance(value, str) and value in table:
+        return value
+    raise ValueError("%s must be one of %s (or its integer code), not %r" % (what, list(table), value))
+
+
 class ThetaScheme(TimeIntegration.BackwardEuler):
     """Two-level theta method for the Richards LevelModel.
 
@@ -437,12 +449,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                      "BC_MUALEM": 2,   # Brooks-Corey  retention + Mualem  kr
                      "Gardner": 3,     # Gardner exponential retention + kr=Se
                      "HornungMessing": 4}
-        try:
-            if isinstance(PSK_type, int):
-                PSK_type = [key for key, value in psk_types.items() if value == PSK_type][0]
-            self.PSK_type = psk_types[PSK_type]
-        except:
-            raise ValueError("PSK_type must be one of "+str(list(psk_types.keys()))+" not "+str(PSK_type))
+        PSK_type = _enum_name(PSK_type, psk_types, "PSK_type")
+        self.PSK_type = psk_types[PSK_type]
         self.elementMaterialTypes = None
         self.exteriorElementBoundaryTypes  = None
         self.materialTypes_q    = None
@@ -482,13 +490,8 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                                "EV_Stab":1, 
                                "EntropyViscosity":2, 
                                "Implicit_FCT":3}
-        try:
-            if isinstance(STABILIZATION_TYPE, int):
-                STABILIZATION_TYPE = [key for key, value in stabilization_types.items() if value == STABILIZATION_TYPE][0]
-            
-            self.STABILIZATION_TYPE = stabilization_types[STABILIZATION_TYPE]
-        except:
-            raise ValueError("STABILIZATION_TYPE must be one of "+str(stabilization_types.keys())+" not "+STABILIZATION_TYPE)
+        STABILIZATION_TYPE = _enum_name(STABILIZATION_TYPE, stabilization_types, "STABILIZATION_TYPE")
+        self.STABILIZATION_TYPE = stabilization_types[STABILIZATION_TYPE]
         if self.seepage_active_set == 'auto':
             self.seepage_active_set = 'lagged' if self.STABILIZATION_TYPE > 0 else 'newton'
         
