@@ -91,6 +91,6 @@ def test_degree_7_is_not_instantiated_by_the_kernels():
             "CLSVOF_base(2, nq, 3, 3, 3, nb, 0)\n")
     def built(degree):
         return subprocess.run([sys.executable, "-c", code, str(degree)], capture_output=True, text=True,
-                              env=dict(os.environ, OMP_NUM_THREADS="1")).returncode == 0
+                              timeout=600, env=dict(os.environ, OMP_NUM_THREADS="1")).returncode == 0
     assert built(table.QUADRATURE_ORDER_EXACT[1]) and built(6)
     assert not built(7), "degree 7 is instantiated now: set QUADRATURE_ORDER_EXACT[2] to 7 (D1) and drop this test"
