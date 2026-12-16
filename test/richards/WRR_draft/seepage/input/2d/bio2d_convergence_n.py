@@ -124,3 +124,11 @@ parallelPartitioningType = MeshParallelPartitioningTypes.node
 #C0P1 methods don't need to do communication in global element assembly
 #nodal partitioning does not need communication for C0P1 (has overlap 1) regardless
 nLayersOfOverlapForParallel = 1
+
+# Direct solve. The shipped ILU/ASM solve (linTolFac 1e-3) is partition dependent: in serial it returned NaN on the retry of the step
+# to t = 3.11e-6 and the run ended at u = inf, while 2 and 3 ranks finished. With LU, serial = 2 = 3 ranks.
+from petsc4py import PETSc as _PETSc
+_opts = _PETSc.Options()
+_opts.setValue("ksp_type", "preonly")
+_opts.setValue("pc_type", "lu")
+_opts.setValue("pc_factor_mat_solver_type", "superlu_dist" if Comm.get().size() > 1 else "superlu")
