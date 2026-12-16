@@ -10268,7 +10268,9 @@ class HcurlOnSimplex(LocalFunctionSpace):
     """
     The lowest-order Nedelec space of the first kind (``family='n0'``) on the unit nd-simplex (nd = 2, 3):
     ``a + b x x`` (``a + b (-y,x)`` in 2D), one vector-valued basis function per edge whose tangential
-    component is constant on that edge and zero on the others. See :mod:`proteus.HcurlSpaces`.
+    component is constant on that edge and zero on the others. See :mod:`proteus.HcurlSpaces`. Above order 0 (round 11):
+    the first kind of degree 1 (``'n1'``) and the second kind of degree 1 and 2 (``'n2_1'``, ``'n2_2'``), whose curls are
+    not constant (``.grads`` is then evaluated at the points).
 
     ``basis[i](xi)`` returns a vector (nd,); ``tabulate(points)`` returns all of them with the (constant) curls
     in ``.grads`` (nQ,dim,1) in 2D (the scalar curl) and (nQ,dim,3) in 3D. The scalar gradient and trace lists of
@@ -10277,7 +10279,7 @@ class HcurlOnSimplex(LocalFunctionSpace):
     def __init__(self,nd=3,family='n0'):
         from . import HcurlSpaces
         self.referenceElement = ReferenceSimplex(nd)
-        self.space = HcurlSpaces.HcurlSpace(nd,family)
+        self.space = HcurlSpaces.hcurl_space(nd,family)
         LocalFunctionSpace.__init__(self,self.space.dim,self.referenceElement)
         self.family = family
         self.order = self.space.order
@@ -10393,6 +10395,28 @@ class EdgeDOFMap(DOFMap):
             self.max_dof_neighbors = 3*globalMesh.max_nNodeNeighbors_node
         assert self.nDOF == 0 or self.l2g.max() < self.nDOF
 
+    #the interface shared with :class:`NedelecDOFMap` (round 11): l = local circulations, g = global dofs of an element
+    def localFromGlobal(self,g):
+        """The local dofs (nE,dim) of every element from its global dofs ``g`` = dof[l2g]: the signs of the edges."""
+        return self.sign*g
+    def globalFromLocal(self,l):
+        return self.sign*l
+    def basisToGlobal(self,V,axis=2):
+        """Basis-like array V with the local-basis index on ``axis`` (element on axis 0) re-expressed in the global frame."""
+        shape = [1]*V.ndim
+        shape[0],shape[axis] = V.shape[0],V.shape[axis]
+        return V*self.sign.reshape(shape)
+    constantCurls = True
+    @staticmethod
+    def _maxNeighbors(l2g,nDOF):
+        """The most dofs sharing an element with one dof (itself included): the nonzeros per row of the dof-dof coupling."""
+        import scipy.sparse as sparse
+        nE,dim = l2g.shape
+        if nE == 0:
+            return 0
+        A = sparse.csr_matrix((numpy.ones(nE*dim),(numpy.repeat(numpy.arange(nE),dim),l2g.ravel())),shape=(nE,nDOF))
+        C = (A.T @ A).tocsr()
+        return int(numpy.diff(C.indptr).max())
     def _cubeMaxNeighbors(self,globalMesh):
         """The most dofs sharing an element with one dof (itself included), the number of nonzeros per row of the
         edge-edge coupling on quadrilaterals / hexahedra, where no node-neighbour count bounds it."""
@@ -10403,6 +10427,194 @@ class EdgeDOFMap(DOFMap):
         A = sparse.csr_matrix((numpy.ones(nE*dim),(numpy.repeat(numpy.arange(nE),dim),self.l2g.ravel())),shape=(nE,self.nDOF))
         C = (A.T @ A).tocsr()
         return int(numpy.diff(C.indptr).max())
+
+class NedelecDOFMap(DOFMap):
+    """
+    DOF map of the Nedelec spaces above order 0 (:class:`HcurlOnSimplex` with ``'n1'``, ``'n2_1'``, ``'n2_2'``): dofs on
+    the edges (``n_edge`` per edge), on the faces (3D, ``n_face`` per face) or in the cell (2D, ``n_face`` per element).
+
+    **Global frame.** The dofs of an edge or face are moments in the frame of its vertices sorted by *global* vertex
+    number (:mod:`proteus.HcurlSpaces`): two elements, and two ranks, that share the entity compute the same functionals.
+    An element's local dofs (the frame of its own vertex order, which the reference basis is dual to) are related to
+    them by an integer matrix per edge and face: ``localFromGlobal`` applies it (``l = R g``), ``globalFromLocal`` its
+    inverse (``g = M l``), ``basisToGlobal`` carries the local basis to the global frame. On an edge the matrix is a
+    signed permutation (the Bernstein labels are reversed and the sign flips with the direction: the edge-point
+    permutation of :class:`SimplexEntityDOFMap`); on a face the two tangential dofs of n1 need a 2 x 2 block (S3 has no
+    monomial 2-dimensional representation), the three dofs of n2_2 are permuted (they are labelled by a vertex).
+    Dofs in the cell (2D) are tied to the element's own vertex order, as the interior dofs of RT1.
+
+    ``l2g[eN,i]`` is the global dof of the i-th local dof's *slot* in the entity's global frame (so ``dof[l2g]`` are the
+    global-frame coefficients g). **Numbering:** subdomain and global layouts are ``[owned edges | owned faces | owned
+    cells | ghost edges | ghost faces | ghost cells]`` (a rank's contiguous global block is its owned part), closed form,
+    no communication. ``dofPoints`` (entity centroid), ``dofSlot`` (position in the global frame) and ``dofEntityDim``
+    identify a dof; ``conformityDefect`` is the largest disagreement of two elements on an entity centroid.
+    ``orient=False`` (identity frames) exists only as the negative control.
+    """
+    constantCurls = False
+
+    def __init__(self,mesh,localFunctionSpace,nd,orient=True):
+        self.nd = nd
+        self.localFunctionSpace = localFunctionSpace
+        self.orient = orient
+        DOFMap.__init__(self,0)
+        globalMesh = mesh.globalMesh if getattr(mesh,'globalMesh',None) is not None else mesh
+        self.updateAfterParallelPartitioning(globalMesh)
+
+    @staticmethod
+    def _permCode(u):
+        m = u.shape[-1]
+        return (u*(m**numpy.arange(m-1,-1,-1))).sum(axis=-1)
+
+    def updateAfterParallelPartitioning(self,globalMesh):
+        from . import Comm
+        I = cmeshTools.INDEX_DTYPE
+        mesh = globalMesh.subdomainMesh
+        space = self.localFunctionSpace.space
+        nd = self.nd
+        rank = Comm.get().rank()
+        elementNodes = numpy.asarray(mesh.elementNodesArray)
+        nE = elementNodes.shape[0]
+        X = numpy.asarray(mesh.nodeArray)
+        nodeNumbering = numpy.asarray(globalMesh.nodeNumbering_subdomain2global,dtype='i8')
+        #entity types: (name, dofs per entity, subdomain count, owned offsets, subdomain2global numbering)
+        nEb = mesh.nElementBoundaries_global
+        ebNodes = numpy.asarray(mesh.elementBoundaryNodesArray).reshape(nEb,-1)
+        ebOff = numpy.asarray(globalMesh.elementBoundaryOffsets_subdomain_owned,dtype='i8')
+        ebNum = numpy.asarray(globalMesh.elementBoundaryNumbering_subdomain2global,dtype='i8')
+        cellOff = numpy.asarray(globalMesh.elementOffsets_subdomain_owned,dtype='i8')
+        cellNum = numpy.asarray(globalMesh.elementNumbering_subdomain2global,dtype='i8')
+        if nd == 2:
+            types = [dict(name='edge',dp=space.n_edge,n=nEb,off=ebOff,num=ebNum,nodes=ebNodes[:,:2]),
+                     dict(name='cell',dp=space.n_face,n=nE,off=cellOff,num=cellNum,nodes=None)]
+        else:
+            nEd = mesh.nEdges_global
+            types = [dict(name='edge',dp=space.n_edge,n=nEd,off=numpy.asarray(globalMesh.edgeOffsets_subdomain_owned,dtype='i8'),
+                          num=numpy.asarray(globalMesh.edgeNumbering_subdomain2global,dtype='i8'),
+                          nodes=numpy.asarray(mesh.edgeNodesArray).reshape(nEd,-1)[:,:2]),
+                     dict(name='face',dp=space.n_face,n=nEb,off=ebOff,num=ebNum,nodes=ebNodes[:,:3]),
+                     dict(name='cell',dp=0,n=nE,off=cellOff,num=cellNum,nodes=None)]
+        types = [t for t in types if t['dp'] > 0]
+        for t in types:
+            t['nOwned'] = int(t['off'][rank+1]-t['off'][rank])
+            assert t['n'] >= t['nOwned'] and len(t['num']) >= t['n']
+            assert (t['num'][:t['nOwned']] == t['off'][rank] + numpy.arange(t['nOwned'])).all(), \
+                "NedelecDOFMap: owned %s entities are not numbered contiguously" % (t['name'],)
+        #layout of the subdomain dofs [owned t0 | owned t1 | ... | ghost t0 | ghost t1 ...] and of a rank's global block
+        ownedBase,base = 0,0
+        for t in types:
+            t['ownedBase'] = ownedBase
+            ownedBase += t['dp']*t['nOwned']
+        self.nDOF_subdomain_owned = ownedBase
+        ghostBase = ownedBase
+        for t in types:
+            t['ghostBase'] = ghostBase
+            ghostBase += t['dp']*(t['n']-t['nOwned'])
+        self.nDOF = ghostBase
+        self.range_nDOF = range(self.nDOF)
+        self.nDOF_subdomain = self.nDOF
+        dofOffsets = sum(t['dp']*t['off'] for t in types)
+        self.dof_offsets_subdomain_owned = dofOffsets.astype(I)
+        self.nDOF_all_processes = int(dofOffsets[-1])
+        self.subdomain2global = numpy.zeros((self.nDOF,),I)
+        within = 0
+        owner_cache = {}
+        for t in types:
+            ents = numpy.arange(t['n'])
+            sub = numpy.where(ents < t['nOwned'],t['ownedBase']+t['dp']*ents,t['ghostBase']+t['dp']*(ents-t['nOwned']))
+            t['subdof'] = sub
+            owner = numpy.searchsorted(t['off'],t['num'][:t['n']],side='right') - 1
+            #the first global dof of a rank's block of this type: the block offset plus the dofs of the types before it
+            before = sum(u['dp']*(u['off'][owner+1]-u['off'][owner]) for u in types[:types.index(t)])
+            first = dofOffsets[owner] + before + t['dp']*(t['num'][:t['n']]-t['off'][owner])
+            for m in range(t['dp']):
+                self.subdomain2global[sub+m] = first + m
+        byName = {t['name']:t for t in types}
+        self.l2g = numpy.zeros((nE,space.dim),I)
+        self.elementDofPoints = numpy.zeros((nE,space.dim,3),'d')
+        self.elementDofSlot = numpy.zeros((nE,space.dim),'i8')
+        self.elementEdges = numpy.zeros((nE,len(space.edges)),I)
+        self.edgeFrameIndex = numpy.zeros((nE,len(space.edges)),'i8')
+        self.faceFrameIndex = numpy.zeros((nE,len(space.faces)),'i8') if nd == 3 else numpy.zeros((nE,0),'i8')
+        rows = numpy.arange(nE)
+        edgePerms = list(space.edge_frame)
+        edgeCodes = {self._permCode(numpy.array(p)):i for i,p in enumerate(edgePerms)}
+        ident2 = edgeCodes[self._permCode(numpy.array((0,1)))]
+        for e,(a,b) in enumerate(space.edges):
+            t = byName['edge']
+            ent = SimplexEntityDOFMap._matchRows(t['nodes'],elementNodes[:,[a,b]],mesh.nNodes_global)
+            self.elementEdges[:,e] = ent
+            u = numpy.argsort(nodeNumbering[elementNodes[:,[a,b]]],axis=1,kind='stable')
+            self.edgeFrameIndex[:,e] = numpy.array([edgeCodes[c] for c in self._permCode(u)],dtype='i8') if (self.orient and nE > 0) else ident2
+            centroid = 0.5*(X[elementNodes[:,a]] + X[elementNodes[:,b]])
+            for s,i in enumerate(space.edge_dofs[e]):
+                self.l2g[:,i] = t['subdof'][ent] + s
+                self.elementDofPoints[:,i,:] = centroid
+                self.elementDofSlot[:,i] = s
+        facePerms = list(space.face_frame)
+        faceCodes = {self._permCode(numpy.array(p)):i for i,p in enumerate(facePerms)}
+        ident3 = faceCodes[self._permCode(numpy.array((0,1,2)))] if facePerms else 0
+        for f,verts in enumerate(space.faces):
+            if space.n_face == 0:
+                continue
+            local = elementNodes[:,list(verts)]
+            centroid = X[local].mean(axis=1)
+            if nd == 3:
+                t = byName['face']
+                ent = SimplexEntityDOFMap._matchRows(t['nodes'],local,mesh.nNodes_global)
+                u = numpy.argsort(nodeNumbering[local],axis=1,kind='stable')
+                self.faceFrameIndex[:,f] = numpy.array([faceCodes[c] for c in self._permCode(u)],dtype='i8') if (self.orient and nE > 0) else ident3
+            else:
+                t = byName['cell']
+                ent = rows
+            for s,i in enumerate(space.face_dofs[f]):
+                self.l2g[:,i] = t['subdof'][ent] + s
+                self.elementDofPoints[:,i,:] = centroid
+                self.elementDofSlot[:,i] = s
+        #frame matrices: g = M l, l = R g (R = M^-1)
+        self.edgeM = numpy.array([space.edge_frame[p] for p in edgePerms])
+        self.edgeR = numpy.linalg.inv(self.edgeM)
+        if facePerms:
+            self.faceM = numpy.array([space.face_frame[p] for p in facePerms])
+            self.faceR = numpy.linalg.inv(self.faceM)
+        self.dofPoints = numpy.zeros((self.nDOF,3),'d')
+        self.dofPoints[self.l2g] = self.elementDofPoints
+        self.lagrangeNodesArray = self.dofPoints
+        self.dofSlot = numpy.zeros((self.nDOF,),'i8')
+        self.dofSlot[self.l2g] = self.elementDofSlot
+        self.dofEntityDim = numpy.zeros((self.nDOF,),'i8')
+        self.dofEntityDim[self.l2g] = space.dof_dim[None,:]
+        self.conformityDefect = float(numpy.abs(self.dofPoints[self.l2g]-self.elementDofPoints).max()) if nE > 0 else 0.0
+        scale = float(numpy.abs(X).max()) + 1.0 if nE > 0 else 1.0
+        if self.conformityDefect > 1.0e-9*scale:
+            raise RuntimeError("NedelecDOFMap: elements disagree on the centroid of a shared entity by %g" % (self.conformityDefect,))
+        self.max_dof_neighbors = EdgeDOFMap._maxNeighbors(self.l2g,self.nDOF)
+        assert self.nDOF == 0 or self.l2g.max() < self.nDOF
+
+    # ---- the frame matrices applied to (nE,dim,...) arrays -------------------------------------------------------
+    def _blocks(self):
+        space = self.localFunctionSpace.space
+        out = [(space.edge_dofs[e],self.edgeFrameIndex[:,e],self.edgeR,self.edgeM) for e in range(len(space.edges))]
+        if self.nd == 3 and space.n_face:
+            out += [(space.face_dofs[f],self.faceFrameIndex[:,f],self.faceR,self.faceM) for f in range(len(space.faces))]
+        return out
+    def _apply(self,A,axis,which,transpose=False):
+        A = numpy.moveaxis(numpy.asarray(A),axis,1)
+        out = A.copy()
+        for slots,idx,R,M in self._blocks():
+            T = (R if which == 'R' else M)[idx]
+            if transpose:
+                T = numpy.swapaxes(T,1,2)
+            out[:,slots] = numpy.einsum('eij,ej...->ei...',T,A[:,slots])
+        return numpy.moveaxis(out,1,axis)
+    def localFromGlobal(self,g):
+        """The local dofs l = R g (nE,dim) of every element from its global-frame coefficients g = dof[l2g]."""
+        return self._apply(g,1,'R')
+    def globalFromLocal(self,l):
+        """The global-frame values g = M l of the dofs whose local values on every element are l (nE,dim)."""
+        return self._apply(l,1,'M')
+    def basisToGlobal(self,V,axis=2):
+        """The basis-like array V (element on axis 0, the local basis on ``axis``) in the global frame: sum_n R_nm V_n."""
+        return self._apply(V,axis,'R',transpose=True)
 
 class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
     """
@@ -10420,7 +10632,24 @@ class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
     ``getVectorBasisValues`` and ``getBasisCurls`` return the physical basis (covariant Piola map ``J^{-T}``;
     curl ``J curlhat / det J`` with the signed determinant, times the sign of the edge) on every element.
     The gradient of a P1 function is in the space: :meth:`gradientDOFs`.
+
+    **Above order 0** (round 11): ``family`` ``'n1'`` (Nedelec first kind, degree 1: 8 / 20 functions on a triangle /
+    tetrahedron) and ``'n2_1'``, ``'n2_2'`` (second kind, full P1 and P2: 6 / 12 and 12 / 30 functions). The dofs are moments
+    on the edges (and the faces, in 3D; the cell, in 2D) in the entity's global frame (:class:`NedelecDOFMap`), the basis is
+    the dual basis of a generating set; the curls are not constant, so ``getBasisCurls(xi)`` and ``curl(dof,xi)`` take
+    reference points. ``interpolate(f)`` calls ``f`` once with all the quadrature points of the dofs ``(nE,nP,3)`` (edges, then
+    faces, then the cell) and takes ``(nE,nP,>=nd)`` back: use ``x[...,c]``-style callables. The edge moments are against
+    the Bernstein polynomials of the edge and the cell moments are means, so ``curl I f`` is the interpolant of ``curl f``
+    in the matching space (``n1``: RT1 / ``rt1m`` in 3D, P1 in 2D; ``n2_2``: BDM1 / P1; ``n2_1``: RT0 / P0).
     """
+    _configuredTypes = {}
+    def __new__(cls,mesh=None,nd=3,family='n0'):
+        #one class per family above order 0, as the H(div) spaces: Transport keeps one archive grid per class
+        if cls is Hcurl_AffineOnSimplex and family != 'n0':
+            if family not in cls._configuredTypes:
+                cls._configuredTypes[family] = type("Hcurl_AffineOnSimplex_%s" % (family,),(cls,),{})
+            cls = cls._configuredTypes[family]
+        return super(Hcurl_AffineOnSimplex,cls).__new__(cls)
     def __init__(self,mesh,nd=3,family='n0'):
         self.family = family
         localFunctionSpace = HcurlOnSimplex(nd,family)
@@ -10431,7 +10660,7 @@ class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
                                               AffineMaps(mesh,
                                                          localFunctionSpace.referenceElement,
                                                          LinearOnSimplexWithNodalBasis(nd)),
-                                              EdgeDOFMap(mesh,localFunctionSpace,nd))
+                                              (EdgeDOFMap if family == 'n0' else NedelecDOFMap)(mesh,localFunctionSpace,nd))
     def elementJacobians(self):
         """J (nE,nd,nd), J[eN,I,i] = d x_I / d xi_i, from the element vertices."""
         nd = self.nSpace_global
@@ -10442,29 +10671,113 @@ class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
         """Physical basis values (nE,nQ,dim,nd) at reference points xiArray (nQ,>=nd)."""
         lfs = self.referenceFiniteElement.localFunctionSpace
         values = lfs.space.piola(self.elementJacobians(),lfs.tabulate(xiArray).values)
-        return values*self.dofMap.sign[:,None,:,None]
-    def getBasisCurls(self):
-        """Curl of every basis function: (nE,dim) in 2D, (nE,dim,3) in 3D (constant on an element)."""
+        return self.dofMap.basisToGlobal(values,2)
+    def getBasisCurls(self,xiArray=None):
+        """Curl of every basis function: (nE,dim) in 2D, (nE,dim,3) in 3D when it is constant on an element (n0), or
+        (nE,nQ,dim) / (nE,nQ,dim,3) at reference points xiArray (nQ,>=nd)."""
         lfs = self.referenceFiniteElement.localFunctionSpace
-        c = lfs.space.physical_curl(self.elementJacobians())
-        if self.nSpace_global == 2:
-            c = c[...,0]
-            return self.dofMap.sign*c
-        return self.dofMap.sign[:,:,None]*c
+        if lfs.space.constant_curl:
+            if xiArray is not None:
+                raise ValueError("the curl of n0 is constant: getBasisCurls() takes no points")
+            c = lfs.space.physical_curl(self.elementJacobians())
+            if self.nSpace_global == 2:
+                c = c[...,0]
+                return self.dofMap.sign*c
+            return self.dofMap.sign[:,:,None]*c
+        if xiArray is None:
+            raise ValueError("the curl of %s is not constant on an element: pass reference points" % (lfs.family,))
+        c = lfs.space.physical_curl(self.elementJacobians(),lfs.tabulate(xiArray).grads)
+        c = self.dofMap.basisToGlobal(c,2)
+        return c[...,0] if self.nSpace_global == 2 else c
     def evaluate(self,dof,xiArray):
         """The vector field (nE,nQ,nd) with dofs ``dof`` at reference points xiArray (nQ,>=nd) of every element."""
         return numpy.einsum('eqid,ei->eqd',self.getVectorBasisValues(xiArray),numpy.asarray(dof)[self.dofMap.l2g])
-    def curl(self,dof):
-        """The curl of the field with dofs ``dof``, constant on each element: (nE,) in 2D, (nE,3) in 3D."""
+    def curl(self,dof,xiArray=None):
+        """The curl of the field with dofs ``dof``: (nE,) in 2D, (nE,3) in 3D when constant on each element (n0), or
+        (nE,nQ) / (nE,nQ,3) at reference points xiArray."""
         coef = numpy.asarray(dof)[self.dofMap.l2g]
-        c = self.getBasisCurls()
-        return numpy.einsum('ei,ei->e',c,coef) if self.nSpace_global == 2 else numpy.einsum('eik,ei->ek',c,coef)
+        c = self.getBasisCurls(xiArray)
+        if xiArray is None:
+            return numpy.einsum('ei,ei->e',c,coef) if self.nSpace_global == 2 else numpy.einsum('eik,ei->ek',c,coef)
+        return numpy.einsum('eqi,ei->eq',c,coef) if self.nSpace_global == 2 else numpy.einsum('eqik,ei->eqk',c,coef)
+    def referencePoints(self,x):
+        """The reference coordinates (nE,...,nd) of the physical points x (nE,...,>=nd), one set per element."""
+        nd = self.nSpace_global
+        X = numpy.asarray(self.mesh.nodeArray)
+        en = numpy.asarray(self.mesh.elementNodesArray)
+        J = self.elementJacobians()
+        x = numpy.asarray(x,dtype='d')[...,:nd]
+        shape = x.shape
+        flat = x.reshape(shape[0],-1,nd) - X[en[:,0]][:,None,:nd]
+        return numpy.einsum('eiI,eqI->eqi',numpy.linalg.inv(J),flat).reshape(shape)
+    def evaluateAtPoints(self,dof,x,curl=False):
+        """The field (or, with ``curl=True``, its curl) with dofs ``dof`` at the physical points x (nE,...,3) of every
+        element (``x[e]`` lies in element e; ghost elements included): (nE,...,nd), the curl (nE,...) in 2D, (nE,...,3) in 3D.
+        Works for every family; the points are pulled back with the element's affine map."""
+        nd = self.nSpace_global
+        lfs = self.referenceFiniteElement.localFunctionSpace
+        xi = self.referencePoints(x)
+        shape = xi.shape[:-1]
+        nE = shape[0]
+        flat = xi.reshape(nE,-1,nd)
+        tab = lfs.space.tabulate(flat.reshape(-1,nd))
+        J = self.elementJacobians()
+        dm = self.dofMap
+        coef = dm.localFromGlobal(numpy.asarray(dof)[dm.l2g])
+        if not curl:
+            ref = tab.values.reshape(nE,-1,lfs.space.dim,nd)
+            phys = numpy.einsum('eiI,eqni->eqnI',numpy.linalg.inv(J),ref)
+            out = numpy.einsum('eqnI,en->eqI',phys,coef)
+            return out.reshape(shape+(nd,))
+        cref = tab.grads.reshape(nE,-1,lfs.space.dim,lfs.space.curl_dim)
+        det = numpy.linalg.det(J)
+        if nd == 2:
+            out = numpy.einsum('eqn,en->eq',cref[...,0],coef)/det[:,None]
+            return out.reshape(shape)
+        out = numpy.einsum('eIi,eqni,en->eqI',J,cref,coef)/det[:,None,None]
+        return out.reshape(shape+(3,))
     def elementCirculations(self,dof):
         """The circulation (nE,dim) of the field along every local edge (first to second local vertex)."""
         return self.dofMap.sign*numpy.asarray(dof)[self.dofMap.l2g]
+    def _interpolateNedelec(self,f,elements=None,returnDefect=False):
+        from . import HcurlSpaces
+        dm = self.dofMap
+        space = self.referenceFiniteElement.localFunctionSpace.space
+        nd = self.nSpace_global
+        X = numpy.asarray(self.mesh.nodeArray)[:,:nd]
+        en = numpy.asarray(self.mesh.elementNodesArray)
+        rules = space.entity_rules()
+        pts,tests,wts,dofs = [],[],[],[]
+        for e,(a,b) in enumerate(space.edges):
+            mu,w = rules['edge']
+            P = X[en[:,[a,b]]]                                          #(nE,2,nd): the element's local frame
+            pts.append(numpy.einsum('qm,emc->eqc',mu,P))
+            tests.append(HcurlSpaces.entity_tests('edge',space.edge_degree,P,mu))
+            wts.append(w); dofs.append(space.edge_dofs[e])
+        if space.n_face:
+            for fc,verts in enumerate(space.faces):
+                mu,w = rules['face']
+                P = X[en[:,list(verts)]]
+                pts.append(numpy.einsum('qm,emc->eqc',mu,P))
+                tests.append(HcurlSpaces.entity_tests(space._face_kind,0,P,mu))
+                wts.append(w); dofs.append(space.face_dofs[fc])
+        xall = numpy.concatenate(pts,axis=1)
+        xall3 = numpy.zeros(xall.shape[:2]+(3,),'d')
+        xall3[...,:nd] = xall
+        fv = numpy.asarray(f(xall3),dtype='d')[...,:nd]                     #(nE,nP,nd)
+        local = numpy.zeros(dm.l2g.shape,'d')
+        start = 0
+        for p,t,w,idx in zip(pts,tests,wts,dofs):
+            nq = p.shape[1]
+            local[:,idx] = numpy.einsum('q,eqd,eqsd->es',w,fv[:,start:start+nq],t)
+            start += nq
+        dof,defect,known = self._gatherDOFs(dm.globalFromLocal(local),elements)
+        return (dof,defect,known) if returnDefect else dof
     def gradientDOFs(self,u):
         """The dofs of grad u for a P1 function with vertex values ``u`` (indexed by the mesh's node numbers): the
         circulation along an edge is the difference of the end values, larger global vertex minus smaller."""
+        if self.referenceFiniteElement.localFunctionSpace.space.higher_order:
+            raise NotImplementedError("above order 0 use interpolate(grad u): exact for u in P_{k+1}")
         dm = self.dofMap
         space = self.referenceFiniteElement.localFunctionSpace.space
         en = numpy.asarray(self.mesh.elementNodesArray)
@@ -10491,7 +10804,12 @@ class Hcurl_AffineOnSimplex(ParametricFiniteElementSpace):
         (nE,dim,nq,>=nd). The interpolant is exact on the space and, with a single-valued tangential component of f,
         every element gives the same value for a shared edge. ``curl(I f)`` is the L2 projection of curl f onto
         the piecewise constants (the interpolant commutes with the curl).
+
+        Above order 0 (``n1``, ``n2_1``, ``n2_2``): the moments of the dofs by quadrature rules of the entities; ``f`` is called
+        once with all the points (nE,nP,3) and returns (nE,nP,>=nd), see the class doc.
         """
+        if self.referenceFiniteElement.localFunctionSpace.space.higher_order:
+            return self._interpolateNedelec(f,elements,returnDefect)
         from . import HcurlSpaces
         dm = self.dofMap
         space = self.referenceFiniteElement.localFunctionSpace.space
