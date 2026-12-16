@@ -65,3 +65,12 @@ def test_dissipation_residual_samples_the_current_iterates(tmp_path):
         assert r["err"]["eps"] < 1.0e-9, r
     assert max(r["err"]["eps"] for r in _run(2, tmp_path, NODISEXCHANGE="1")) > 1.0e-4
 
+
+@pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_wall_point_outside_every_mesh_is_refused(tmp_path, ranks):
+    """A wall point whose y+ point is in no element of any rank at any relaxation is refused on every rank, naming it."""
+    results = _run(ranks, tmp_path, UNRESOLVED="1")
+    assert len(results) == ranks
+    for r in results:
+        assert r["refused"] is not None and "no element" in r["refused"] and "7.0" in r["refused"], r

@@ -1521,6 +1521,15 @@ class WallFunctions(AuxiliaryVariables.AV_base):
             unresolved = [k for k in unresolved if k not in resolved]
             if comm.allreduce(len(unresolved), op=MPI.SUM) == 0:
                 break
+        # A wall point whose y+ point, moved all the way back to the wall point itself, is in no element of any rank
+        # lies outside the mesh the model solves on. There is no value to sample, and the rank-local lookup it used to
+        # fall back to only loops (the relaxation ends at the wall point). Every rank refuses, with the points named.
+        lost = [(comm.rank, tuple(float(v) for v in self._pts[k][0]), tuple(float(v) for v in self._pts[k][1])) for k in unresolved]
+        lost = [p for lst in comm.allgather(lost) for p in lst]
+        if lost:
+            shown = '; '.join('rank %d x=%s n=%s' % p for p in lost[:5])
+            raise RuntimeError("WallFunctions: %d wall point(s) have no element of the %s model at any of %d relaxations "
+                               "of the y+ distance (Y=%g), first: %s" % (len(lost), type(lmv).__name__, nLevels, self.Y, shown))
 
     def attachAuxiliaryVariables(self, avDict):
         pass
@@ -1686,10 +1695,17 @@ class WallFunctions(AuxiliaryVariables.AV_base):
             u, v, w = self.getFluidVelocityLocalCoords(xi, element, rank)
         else:
             relax = 0.5
-            while rank is None:
+            for _ in range(24):
                 coords_relax = self.setYplusNormalDirection(x, t, n ,relax)
                 xi, element, rank = self.findElementContainingCoords(coords_relax)
+                if rank is not None:
+                    break
                 relax *= 0.5
+            if rank is None:
+                # the relaxation ends at the wall point itself: it is outside the mesh, and the loop that stood here never ended
+                raise RuntimeError("WallFunctions: no element of the %s model contains the wall point x=%s (n=%s) or any of 24 "
+                                   "relaxations of its y+ point (Y=%g)" % (type(self.model.levelModelList[0]).__name__,
+                                                                            [float(v) for v in x[:3]], [float(v) for v in n[:3]], self.Y))
             # just use the element containing the boundary quadrature point to interpolate to the y+ point
             u, v, w = self.getFluidVelocityLocalCoords(self.femSpace_velocity.elementMaps.getInverseValue(element, coords),
                                                        element,

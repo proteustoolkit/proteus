@@ -89,6 +89,20 @@ X = np.asarray(sub.nodeArray)
 pts = [np.array([1.0, float(y), 0.0]) for y in sorted(set(X[np.abs(X[:, 0] - 1.0) < 1e-12][:, 1])) if 1e-9 < y < 1.0 - 1e-9]
 for x in pts:
     wall.get_u_dirichlet(x, 0.0, n)          # t = 0: the points are registered
+if os.environ.get("UNRESOLVED"):
+    # a wall point outside the mesh of every rank (a wall point and normal that do not belong to the domain): the exchange refuses
+    # on every rank, naming it, instead of falling back to a lookup that cannot find it
+    wall.get_u_dirichlet(np.array([7.0, 7.0, 0.0]), 0.0, np.array([1.0, 0.0]))
+    msg = None
+    try:
+        if comm.size() == 1:
+            wall.get_u_dirichlet(np.array([7.0, 7.0, 0.0]), 1.0, np.array([1.0, 0.0]))   # serial: the lookup itself refuses
+        else:
+            flow.levelModelList[0].getResidual(SV, None)
+    except RuntimeError as e:
+        msg = str(e)
+    json.dump({"rank": rank, "size": comm.size(), "refused": msg}, open(os.path.join(out, "result_r%d.json" % rank), "w"))
+    raise SystemExit(0)
 flow.levelModelList[0].getResidual(SV, None)   # collective: the exchange, when on
 kap.levelModelList[0].getResidual(SK, None)
 
