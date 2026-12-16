@@ -778,7 +778,7 @@ class AR_base(object):
                "0..%d" % (written_by[-1],),
                self.size, len(written_by) or self.size))
 
-    def continue_from(self, tCount):
+    def continue_from(self, tCount, mode=None, state_mode=None):
         """Make the archive continue after step ``tCount``, dropping later ones.
 
         A hot start resumes from the latest step at or before the requested
@@ -789,7 +789,8 @@ class AR_base(object):
         archive, and a later hot start could resume from it. Their grid
         metadata is deleted (the field arrays are replaced as the new run
         reaches them, or left unreferenced). Collective: every rank calls
-        it with the same step.
+        it with the same step. ``mode`` (continue or restart) and ``state_mode`` (full or dofs) of the hot start are
+        recorded with it, when given.
         """
         self.n_datasets = tCount + 1
         self.archived_domain = None
@@ -804,7 +805,7 @@ class AR_base(object):
                     dropped.add(self._metadata_time(self.hdfFile[key]))
                     del self.hdfFile[key]
                     index += 1
-            self._record_hot_start(tCount, sorted(dropped))
+            self._record_hot_start(tCount, sorted(dropped), mode, state_mode)
             self._seedLiveDocument()
         self.comm.barrier()
 
@@ -836,7 +837,7 @@ class AR_base(object):
             record["dropped_times"] = ([float(t) for t in self.hdfFile[key][()]] if key in self.hdfFile else [])
         return records
 
-    def _record_hot_start(self, tCount, dropped):
+    def _record_hot_start(self, tCount, dropped, mode=None, state_mode=None):
         """Remember that a hot start from step ``tCount`` dropped the instants at the times ``dropped``.
 
         Nothing dropped, nothing recorded (a hot start at the final time leaves the file as it is). The
@@ -852,8 +853,9 @@ class AR_base(object):
                      (self._metadata_dataset_name(name, tCount) for name in self._collection_names())
                      if key in self.hdfFile), min(dropped))
         n = len(records)
-        records = [{k: r[k] for k in ("time", "step", "dropped")} for r in records]
-        records.append({"time": time, "step": int(tCount), "dropped": len(dropped)})
+        records = [{k: r[k] for k in ("time", "step", "dropped", "mode", "state_mode") if k in r} for r in records]
+        records.append(dict({"time": time, "step": int(tCount), "dropped": len(dropped)},
+                            **{k: v for k, v in (("mode", mode), ("state_mode", state_mode)) if v is not None}))
         self.hdfFile.create_dataset("ymf_archive_hot_start_%d_dropped" % (n,), data=numpy.asarray(dropped, dtype="f8"))
         self.hdfFile.attrs[self.HOT_STARTS_ATTR] = json.dumps(records)
 
@@ -866,8 +868,8 @@ class AR_base(object):
             again = [t for t in record["dropped_times"] if t in have]
             for t in again:
                 replaced[t] = replaced.get(t, 0) + 1
-            records.append({"time": record["time"], "step": record["step"], "dropped": record["dropped"],
-                            "replaced": len(again)})
+            records.append(dict({k: record[k] for k in ("time", "step", "dropped", "mode", "state_mode") if k in record},
+                                replaced=len(again)))
         return records, [{"time": t, "count": n} for t, n in sorted(replaced.items())]
 
     def _seedLiveDocument(self):

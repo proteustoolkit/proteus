@@ -122,6 +122,7 @@ def test_a_run_hot_started_before_its_archived_end_replaces_those_instants(tmp_p
     (record,) = provenance["hot_starts"]
     old_times = [i["time"] for i in old["times"]]
     assert provenance["ranks"] == ranks
+    assert (record["mode"], record["state_mode"]) == (mode, state)
     assert abs(record["time"] - 0.05) < 1.0e-9 and record["step"] == 25 and record["dropped"] == 25
     replaced = domain.get("replaced_instants", [])
     assert record["replaced"] == len(replaced) > 0
