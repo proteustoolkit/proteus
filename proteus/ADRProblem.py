@@ -1515,7 +1515,48 @@ def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
                    ", ".join("axis %s: %d" % ("xyz"[a], k) for a, k in unmatched.items())))
     ns.calculateSolution(name)
     model = ns.modelList[0].levelModelList[-1]
+    if getattr(ns, "_systemStepFailed", False):
+        why = krylov_failure(ns.modelList[0])
+        if why:
+            raise SolveFailed(why)
     return ns, model, l2_errors(model, problem, so.tnList[-1])
+
+
+class SolveFailed(RuntimeError):
+    """The nonlinear solve of a step failed because its linear solve diverged: what is left is not a solution."""
+
+
+def krylov_failure(model):
+    """Why the step failed, when the last PETSc Krylov solve of the failed step diverged; else None.
+
+    ``model`` is the multilevel model of the run. A GMRES+ILU(0) solve (``linear_solver: petsc`` without options) of a
+    weakly imposed Dirichlet condition with the default penalty on P2 stagnates (C0 round 30: the unit-square Poisson
+    problem from 32 cells, ``DIVERGED_MAX_IT`` at 1000 iterations), and the error it leaves looks like a result
+    (1.55e-5 at 64 cells where a direct solve gives 5.9e-7). A step that failed with a Krylov solve that converged is
+    not refused: Newton can stop on a residual floor above its absolute tolerance (a null space, a round-off floor)
+    with an answer that is as good as it gets.
+    """
+    try:
+        solver = model.solver.solverList[-1]
+        ksp = solver.linearSolver.ksp
+        reason = int(ksp.getConvergedReason())
+    except Exception:
+        return None
+    if reason >= 0:
+        return None
+    from petsc4py import PETSc
+    names = {int(v): k for k, v in vars(PETSc.KSP.ConvergedReason).items() if k.isupper() and isinstance(v, int)}
+    try:
+        direct = ksp.getType() == "preonly" or ksp.getPC().getType() in ("lu", "cholesky")
+    except Exception:
+        direct = False
+    advice = ("the operator is singular or the problem is not solvable as stated (check the boundary conditions and the "
+              "weak form)" if direct else
+              "give petsc_options a stronger preconditioner (a Krylov method that fits the operator: GMRES for a "
+              "nonsymmetric one) or use linear_solver mumps")
+    return ("the nonlinear solve failed (Newton ended at |r| = %.3e, atol %.3e, after %d iterations; the last Krylov solve "
+            "stopped on %s after %d iterations); the result is not a solution of the problem: %s"
+            % (solver.norm_r, solver.atol_r, solver.its, names.get(reason, reason), ksp.getIterationNumber(), advice))
 
 
 def write_poly(p):
