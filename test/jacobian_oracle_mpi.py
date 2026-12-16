@@ -72,10 +72,46 @@ def init(self, so, pList, nList, *args, **kwargs):
                         lm.coefficients.ball_radius[:] = float(os.environ["JAC_BALL_RADIUS"])
                     if os.environ["JAC_USEEXACT_LATE"] == "noguard":
                         lm._checkUseExactUnchanged = lambda: None
+    if os.environ.get("JAC_VOF_CUT") in ("late", "noguard"):
+        # VOF's useExact_s set AFTER the models were built (the pattern has no slots for the ghost couplings of its cut cells): 'noguard'
+        # switches VOF's refusal (LevelModel._checkUseExactUnchanged) off to measure what the guard prevents
+        from proteus.kernels import VOF as _VOF
+        for m in self.modelList:
+            for lm in m.levelModelList:
+                if isinstance(lm, _VOF.LevelModel):
+                    lm.coefficients.useExact_s = True
+                    if os.environ["JAC_VOF_CUT"] == "noguard":
+                        lm._checkUseExactUnchanged = lambda: None
     return out
 
 
 NS.NS_base.__init__ = init
+
+if os.environ.get("JAC_VOF_CUT"):
+    # VOF's cut cells (test_cut_cell_flag_guards.py has only the unit test): the sharp solid of RANS2P's ball (JAC_BALL_CENTER x,y,z and
+    # JAC_BALL_RADIUS, RANS2P useExact from construction) and VOF.Coefficients useExact_s=True from construction ('1') or set after the
+    # models were built ('late': refused, 'noguard': what the refusal prevents)
+    from proteus.kernels import VOF as _VOF
+    _vof_coefficients_init = _VOF.Coefficients.__init__
+
+    def _vof_exact_init(self, *args, **kwargs):
+        kwargs["useExact_s"] = os.environ["JAC_VOF_CUT"] == "1"
+        _vof_coefficients_init(self, *args, **kwargs)
+    _VOF.Coefficients.__init__ = _vof_exact_init
+
+if os.environ.get("JAC_BALL_CENTER"):
+    # a ball as the immersed solid of a deck that has none: the RANS2P coefficients are built with it
+    import numpy as _np
+    from proteus.kernels import RANS2P as _RANS2P
+    _rans2p_init = _RANS2P.Coefficients.__init__
+
+    def _ball_init(self, *args, **kwargs):
+        centre = [float(v) for v in os.environ["JAC_BALL_CENTER"].split(",")]
+        kwargs.update(nParticles=1, use_ball_as_particle=1, ball_center=_np.array([centre]),
+                      ball_radius=_np.array([[float(os.environ["JAC_BALL_RADIUS"])]]),
+                      ball_velocity=_np.zeros((1, 3)), ball_angular_velocity=_np.zeros((1, 3)))
+        _rans2p_init(self, *args, **kwargs)
+    _RANS2P.Coefficients.__init__ = _ball_init
 
 if os.environ.get("JAC_CUT_LATE"):
     # the cut-cell flags of ADR (embeddedBoundary / immersedBoundary) read as False while the models are built and as set afterwards: the

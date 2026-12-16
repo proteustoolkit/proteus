@@ -31,6 +31,14 @@ DECKS = {
                                   JAC_BALL_RADIUS=0.12),
     "cylinder_cutcell_late_noguard": dict(DIR="cylinder2D/ibm_rans2p", SO="cylinder_so.py", OPTS="T=0.02 onlySaveFinalSolution=True", JAC_USEEXACT_LATE="noguard",
                                           JAC_SIBLING="cylinder2D/ibm_method", JAC_BALL_RADIUS=0.12),
+    # VOF's cut cells (useExact_s): the damBreakLevelSet deck (RANS2P, VOF, NCLS, RDLS, MCorr) with a ball of RANS2P cut by the interface
+    # (its corner at (1.2, 0.6)): from construction on, and set after the models were built (refused; noguard is what the refusal prevents)
+    "vof_cutcell": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=0", FT=0.02, JAC_USEEXACT=1, JAC_VOF_CUT=1,
+                        JAC_BALL_CENTER="1.1,0.55,0.0", JAC_BALL_RADIUS=0.25),
+    "vof_cutcell_late": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=0", FT=0.02, JAC_USEEXACT=1, JAC_VOF_CUT="late",
+                             JAC_BALL_CENTER="1.1,0.55,0.0", JAC_BALL_RADIUS=0.25),
+    "vof_cutcell_late_noguard": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=0", FT=0.02, JAC_USEEXACT=1, JAC_VOF_CUT="noguard",
+                                     JAC_BALL_CENTER="1.1,0.55,0.0", JAC_BALL_RADIUS=0.25),
     "movemesh_monitor": dict(DIR="MoveMeshMonitor", SO="movemesh_monitor_steps_so.py -O petsc.options.asm", OPTS="", STEPEXACT=1, STOPAT=0.004),
     "levee": dict(DIR="salinity/levee_small", SO="ls_CCS_so.py", STOPAT=20.0),
     "levee-ev": dict(DIR="salinity/levee_small", SO="ls_CCS_ev_so.py", LEVEE_STAB=5, STOPAT=20.0),
