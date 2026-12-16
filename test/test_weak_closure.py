@@ -301,7 +301,10 @@ def test_an_input_weak_form_that_states_another_stabilization_stops_the_run(tmp_
 
 def test_a_prose_stabilization_method_that_disagrees_stops_the_run(tmp_path):
     # the discretization names this weak form, which says none: Proteus solves none, and the record agrees
+    # (the weak form says none, so the spaces are Taylor-Hood: unstabilized equal-order P1 is singular and its Krylov
+    # solve diverges, which ADRProblem now refuses as a result)
     spec = POISEUILLE.replace('stabilization_method: "SUPG/PSPG"', 'stabilization_method: "none"') % ""
+    spec = spec.replace("velocity: {family: CG, order: 1}", "velocity: {family: CG, order: 2}")
     path = _write(tmp_path, spec, "case.ymf")
     run = pro("run", str(path), "--outdir", "out", cwd=tmp_path)
     assert run.returncode == 0, run.stdout[-1500:] + run.stderr[-1500:]

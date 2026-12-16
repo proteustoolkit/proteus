@@ -11085,12 +11085,12 @@ void updateInteriorElementBoundaryDiffusionAdjoint(proteus_index_t nInteriorElem
                                    k])
                                *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                   left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                                  k*nSpace+I]
+                                  k*nSpace+J]
                                *a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
                                   left_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
                                   k*nSpace2+
-                                  J*nSpace+
-                                  I]
+                                  I*nSpace+
+                                  J]
                                *grad_w[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nDOF_test_element*nSpace+
                                        left_ebN_element*nQuadraturePoints_elementBoundary*nDOF_test_element*nSpace+
                                        k*nDOF_test_element*nSpace+
@@ -11110,12 +11110,12 @@ void updateInteriorElementBoundaryDiffusionAdjoint(proteus_index_t nInteriorElem
                                    k])
                                *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                   left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
-                                  k*nSpace+I]
+                                  k*nSpace+J]
                                *a[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
                                   right_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
                                   k*nSpace2+
-                                  J*nSpace+
-                                  I]
+                                  I*nSpace+
+                                  J]
                                *grad_w[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nDOF_test_element*nSpace+
                                        right_ebN_element*nQuadraturePoints_elementBoundary*nDOF_test_element*nSpace+
                                        k*nDOF_test_element*nSpace+
@@ -11168,11 +11168,11 @@ void updateExteriorElementBoundaryDiffusionAdjoint(proteus_index_t nExteriorElem
                                         k])
                                    *n[ebNE*nQuadraturePoints_elementBoundary*nSpace+
                                       k*nSpace+
-                                      I]
+                                      J]
                                    *a[ebNE*nQuadraturePoints_elementBoundary*nSpace2+
                                       k*nSpace2+
-                                      J*nSpace+
-                                      I]
+                                      I*nSpace+
+                                      J]
                                    *grad_w[ebNE*nQuadraturePoints_elementBoundary*nDOF_test_element*nSpace+
                                            k*nDOF_test_element*nSpace+
                                            i*nSpace+
@@ -11247,7 +11247,7 @@ void updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense(prote
                                       *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                          left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
                                          k*nSpace+
-                                         II]
+                                         JJ]
                                       *a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
                                          left_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+k*nSpace2+
                                          II*nSpace+
@@ -11277,7 +11277,7 @@ void updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense(prote
                                                   *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                                      left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
                                                      k*nSpace+
-                                                     II]
+                                                     JJ]
                                                   *a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
                                                      left_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
                                                      k*nSpace2+
@@ -11319,7 +11319,7 @@ void updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense(prote
                                                   *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                                      left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
                                                      k*nSpace+
-                                                     II]
+                                                     JJ]
                                                   *a[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
                                                      right_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
                                                      k*nSpace2+
@@ -11349,7 +11349,7 @@ void updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense(prote
                                                   *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                                      left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
                                                      k*nSpace+
-                                                     II]
+                                                     JJ]
                                                   *a[right_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace2+
                                                      right_ebN_element*nQuadraturePoints_elementBoundary*nSpace2+
                                                      k*nSpace2+
@@ -11427,8 +11427,9 @@ void updateGlobalJacobianFromExteriorElementBoundaryDiffusionAdjoint_dense(prote
                                         j]
                                       *n[ebNE*nQuadraturePoints_elementBoundary*nSpace+
                                          k*nSpace+
-                                         II]
+                                         JJ]
                                       *a[ebNE*nQuadraturePoints_elementBoundary*nSpace2+
+                                         k*nSpace2+
                                          II*nSpace+
                                          JJ]
                                       *grad_w[ebNE*nQuadraturePoints_elementBoundary*nDOF_trial_element*nSpace+
@@ -11653,7 +11654,7 @@ void updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense_sd(pr
                                         *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                            left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
                                            k*nSpace+
-                                           colind[II]]
+                                           colind[m]]
                                         *a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nnz+
                                            left_ebN_element*nQuadraturePoints_elementBoundary*nnz+
                                            k*nnz+
