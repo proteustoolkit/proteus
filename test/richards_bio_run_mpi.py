@@ -3,12 +3,15 @@
 run by test_richards_bio_decks_parallel.py. The decks' own solve is ILU/ASM at linTolFac 1e-3, which is partition dependent."""
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "richards", os.environ.get("DECK", "bio2d_FCT").replace(":", "/")))
+DECK_DIR = os.path.join(HERE, "richards", os.environ.get("DECK", "bio2d_FCT").replace(":", "/"))
+sys.path.insert(0, DECK_DIR)
+import importlib
 import numpy as np
 from proteus import Comm, NumericalSolution, default_s, defaults, runtime
 from petsc4py import PETSc
-import bio2d_convergence_p as p
-import bio2d_convergence_n as n
+_stem = [f[:-5] for f in os.listdir(DECK_DIR) if f.endswith("_p.py")][0]  # bio2d_convergence, Bioswales3d, ...
+p = importlib.import_module(_stem + "_p")
+n = importlib.import_module(_stem + "_n")
 from mpi4py import MPI
 comm = Comm.get()
 p.name = "bio"
