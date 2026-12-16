@@ -105,6 +105,8 @@ if os.environ.get("JAC_USEEXACT"):
 
     def _exact_init(self, *args, **kwargs):
         kwargs["useExact"] = True
+        if os.environ.get("JAC_SURFACE_ORDER"):   # the order of the particle surface weight (C0 round 29)
+            kwargs["particle_surface_order"] = int(os.environ["JAC_SURFACE_ORDER"])
         _coefficients_init(self, *args, **kwargs)
         if os.environ.get("JAC_BALL_RADIUS"):
             self.ball_radius[:] = float(os.environ["JAC_BALL_RADIUS"])

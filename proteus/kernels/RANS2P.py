@@ -275,7 +275,10 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  force_y=None,
                  force_z=None,
                  normalize_pressure=False,
-                 useInternalParticleSolver=False):
+                 useInternalParticleSolver=False,
+                 particle_surface_order=None):
+        # order of the solid particle's surface weight under useExact: 3, 4, or None (4 when the element quadrature has degree >= 7)
+        self.particle_surface_order = particle_surface_order
         self.projection_direction=np.array([1.0,0.0,0.0])
         self.phi_s_isSet=False
         self.normalize_pressure=normalize_pressure
@@ -1311,6 +1314,12 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                 elementQuadratureDict[('r', ci)] = Quadrature.SimplexLobattoQuadrature(self.nSpace_global, 1)
             for I in self.coefficients.elementIntegralKeys:
                 elementQuadratureDict[('stab',) + I[1:]] = Quadrature.SimplexLobattoQuadrature(self.nSpace_global, 1)
+        # the order of the particle's surface weight (gf_s in RANS2P.h): 4 reproduces the degree-4 P2 x P2 velocity block of the
+        # surface integral, but only an element rule of degree >= 7 integrates it (at degree 6 order 3 is the better fit)
+        self.particle_surface_order = getattr(coefficients, "particle_surface_order", None)
+        if self.particle_surface_order is None:
+            degree = max([getattr(q, 'order', 0) for q in elementQuadratureDict.values()] + [0])
+            self.particle_surface_order = 4 if degree >= 7 else 3
         elementBoundaryQuadratureDict = {}
         if isinstance(elementBoundaryQuadrature, dict):  # set terms manually
             for I in self.coefficients.elementBoundaryIntegralKeys:
@@ -1858,21 +1867,22 @@ class LevelModel(proteus.Transport.OneLevelTransport):
     def _warnParticleSurfaceDegree(self):
         """Once per model: say that the particle's surface weights are one polynomial degree short for a quadratic velocity.
 
-        With ``useExact`` the solid particle's surface weight D is the moment fit of order nP = 3 (``gf_s`` in RANS2P.h):
-        it reproduces int_Gamma N_a N_b for integrands up to degree 3. P1 x P1 (degree 2) and the pressure x velocity
-        blocks of P1/P2 (degree 3) are exact once the element rule is exact to degree 5 and 6; the velocity x velocity
-        block of a P2 velocity (degree 4) is not exact at any quadrature degree: the surface integral carries an error of
-        8e-2 .. 2e-1 of its largest entry (measured on the cut cells of ``test_gf_surface_degree.py``).
+        With ``useExact`` the solid particle's surface weight D (``gf_s`` in RANS2P.h) is the moment fit of order nP = 3, or 4 when
+        the element quadrature has degree >= 7 (``particle_surface_order``). Order 3 reproduces int_Gamma N_a N_b for integrands up to
+        degree 3: P1 x P1 (degree 2) and the pressure x velocity blocks of P1/P2 (degree 3) are exact once the element rule is exact
+        to degree 5 and 6, but the velocity x velocity block of a P2 velocity (degree 4) is not exact at any quadrature degree: an
+        error of 8e-2 .. 2e-1 of the block's largest entry (``test_gf_surface_degree.py``). Order 4 with a degree-7 rule is exact.
         """
         if getattr(self, '_warnedParticleSurfaceDegree', False):
             return
         self._warnedParticleSurfaceDegree = True
         c = self.coefficients
-        if getattr(c, 'useExact', False) and getattr(c, 'nParticles', 0) > 0 and self.nDOF_trial_element[1] > self.nSpace_global + 1:
+        if (getattr(c, 'useExact', False) and getattr(c, 'nParticles', 0) > 0 and self.nDOF_trial_element[1] > self.nSpace_global + 1
+                and getattr(self, 'particle_surface_order', 3) < 4):
             logEvent("WARNING RANS2P: useExact with solid particles and a quadratic velocity space: the particle's surface "
                      "weights (equivalent polynomials of order 3) are not exact for the degree-4 velocity x velocity "
-                     "surface integrals (error 8e-2..2e-1 of the block's largest entry, any quadrature degree); "
-                     "see test/test_gf_surface_degree.py", level=0)
+                     "surface integrals (error 8e-2..2e-1 of the block's largest entry, any quadrature degree); an element "
+                     "quadrature of degree 7 selects the order-4 fit, which is exact; see test/test_gf_surface_degree.py", level=0)
 
     def kernelIsDOFBoundary(self, ci):
         """isDOFBoundary of component ci for the kernels: the weak faces AND the strong ones. A strong face has
@@ -2209,6 +2219,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["phi_solid_nodes"] = self.coefficients.phi_s
         argsDict["distance_to_solids"] = self.coefficients.phisField
         argsDict["useExact"] = int(self.coefficients.useExact)
+        argsDict["particle_surface_order"] = int(self.particle_surface_order)
         argsDict["isActiveR"] = self.isActiveR
         argsDict["isActiveDOF_p"] = self.isActiveDOF_p
         argsDict["isActiveDOF_vel"] = self.isActiveDOF_vel
@@ -2577,6 +2588,7 @@ velocity_I.append({:21.16e})
         argsDict["particle_penalty_constant"] = self.coefficients.particle_penalty_constant
         argsDict["ghost_penalty_constant"] = self.coefficients.ghost_penalty_constant
         argsDict["useExact"] = int(self.coefficients.useExact)
+        argsDict["particle_surface_order"] = int(self.particle_surface_order)
         argsDict["isActiveR"] = self.isActiveR
         argsDict["isActiveDOF_p"] = self.isActiveDOF_p
         argsDict["isActiveDOF_vel"] = self.isActiveDOF_vel

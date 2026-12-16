@@ -1,4 +1,13 @@
-"""The surface weight D of order nP = 3 (``gf_s`` of RANS2P/RANS2P2D) against the integrands of P1 and P2 velocity spaces.
+"""The surface weight D of order nP = 3 and 4 (``gf_s`` of RANS2P/RANS2P2D) against the integrands of P1 and P2 velocity spaces.
+
+C0 round 29: the fix is the order-4 fit (``particle_surface_order``), which the kernel takes when the element quadrature has degree >= 7:
+
+  integrand            nP = 3 exact from degree      nP = 4 exact (1e-11) from degree
+  P1 x P1                   5                            6
+  P1 x P2                   6                            7   (1.6e-2 .. 3.0e-2 off at 6: worse than nP = 3)
+  P2 x P2             never (8e-2 .. 2e-1)               7   (5.8e-12 at worst)
+
+so order 4 is only used with a degree-7 rule (a deck with useExact has 6 by default: the order stays 3 and the warning stays).
 
 Audit item (a) of C0 round 11, measured in round 14 on the triangle of ``test_equivalent_polynomials_moments.py`` (three cuts):
 int_Gamma N_a N_b dGamma by ``sum_q w_q D_q N_a N_b`` against an independent 8-point Gauss rule on the cut segment.
@@ -64,8 +73,8 @@ def _quadrature(phi, order, fa, fb, nP=3):
     return M
 
 
-def _error(phi, order, fa, fb):
-    return m._rel(_quadrature(phi, order, fa, fb), _exact(phi, fa, fb))
+def _error(phi, order, fa, fb, nP=3):
+    return m._rel(_quadrature(phi, order, fa, fb, nP=nP), _exact(phi, fa, fb))
 
 
 @pytest.mark.parametrize("cut", sorted(m.CUTS))
@@ -97,5 +106,33 @@ def test_rans2p_warns_once_for_exact_particles_with_a_quadratic_velocity(monkeyp
     monkeypatch.setattr(RANS2P, 'logEvent', lambda msg, *a, **k: messages.append(msg))
     model = _model(useExact, nParticles, ndof)
     RANS2P.LevelModel._warnParticleSurfaceDegree(model)
+    RANS2P.LevelModel._warnParticleSurfaceDegree(model)
+    assert len(messages) == (1 if warned else 0)
+
+
+@pytest.mark.parametrize("cut", sorted(m.CUTS))
+@pytest.mark.parametrize("fa,fb,first", [(_p1, _p1, 6), (_p1, _p2, 7), (_p2, _p2, 7)])
+def test_order_4_makes_every_block_exact_from_the_degree_that_integrates_it(cut, fa, fb, first):
+    phi = m.CUTS[cut]
+    for order in range(first, 10):
+        assert _error(phi, order, fa, fb, nP=4) < 1.0e-11, (cut, order)
+    assert _error(phi, first - 1, fa, fb, nP=4) > 1.0e-3          # and not one degree below
+
+
+@pytest.mark.parametrize("cut", sorted(m.CUTS))
+def test_order_4_is_worse_than_order_3_for_the_pressure_velocity_block_at_degree_6(cut):
+    """why the kernel keeps order 3 under the useExact default rule of degree 6."""
+    phi = m.CUTS[cut]
+    assert _error(phi, 6, _p1, _p2, nP=3) < 1.0e-11
+    assert _error(phi, 6, _p1, _p2, nP=4) > 1.0e-3
+
+
+@pytest.mark.parametrize("order,warned", [(3, True), (4, False)])
+def test_the_warning_stops_when_the_order_4_fit_is_in_use(monkeypatch, order, warned):
+    from proteus.kernels import RANS2P
+    messages = []
+    monkeypatch.setattr(RANS2P, 'logEvent', lambda msg, *a, **k: messages.append(msg))
+    model = _model(True, 1, 6)
+    model.particle_surface_order = order
     RANS2P.LevelModel._warnParticleSurfaceDegree(model)
     assert len(messages) == (1 if warned else 0)
