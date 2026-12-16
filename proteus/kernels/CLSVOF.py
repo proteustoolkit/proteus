@@ -1,3 +1,4 @@
+import math
 import proteus
 import proteus.MeshTools
 from proteus.kernels.cCLSVOF import *
@@ -15,6 +16,10 @@ import proteus.NumericalFlux
 import proteus.TimeIntegration
 import proteus.Transport
 import proteus.TransportCoefficients
+
+def _csv_row(*values):
+    """one line of a metrics file: plain numbers (not repr(), which numpy 2 turns into 'np.float64(...)'), full precision"""
+    return ",".join("%.16g" % float(v) for v in values) + "\n"
 
 class NumericalFlux(proteus.NumericalFlux.Advection_DiagonalUpwind_Diffusion_IIPG_exterior):
     def __init__(self,vt,getPointwiseBoundaryConditions,
@@ -242,23 +247,21 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         if self.computeMetrics == 1 or self.computeMetrics == 2: #compute metrics at ETS
             self.model.getMetricsAtETS()
             if self.model.comm.isMaster():
+                m = self.model
                 if self.computeMetrics == 1:
-                    self.model.metricsAtETS.write(repr(self.model.timeIntegration.t)[:4]+",\t"+
-                                                  repr(self.model.global_sV_err)+
-                                                  "\n")
-                    self.model.metricsAtETS.flush()
+                    m.metricsAtETS.write(_csv_row(m.timeIntegration.t, m.global_sV_err))
+                    m.metricsAtETS.flush()
                 else:
-                    self.model.metricsAtETS.write(repr(self.model.timeIntegration.t)[:4]+","+
-                                                  repr(self.model.timeIntegration.dt)+","+
-                                                  repr(self.model.newton_iterations_stage1)+","+
-                                                  repr(self.model.newton_iterations_stage2)+","+
-                                                  repr(math.sqrt(self.model.global_R))+","+
-                                                  repr(math.sqrt(self.model.global_sR))+","+
-                                                  repr(self.model.global_V_err)+","+
-                                                  repr(self.model.global_sV_err)+","+
-                                                  repr(self.model.global_D_err)+
-                                                  "\n")
-                    self.model.metricsAtETS.flush()
+                    m.metricsAtETS.write(_csv_row(m.timeIntegration.t,
+                                                  m.timeIntegration.dt,
+                                                  m.newton_iterations_stage1,
+                                                  m.newton_iterations_stage2,
+                                                  math.sqrt(m.global_R),
+                                                  math.sqrt(m.global_sR),
+                                                  m.global_V_err,
+                                                  m.global_sV_err,
+                                                  m.global_D_err))
+                    m.metricsAtETS.flush()
         #
         self.model.q['dV_last'][:] = self.model.q['dV']
         copyInstructions = {}
@@ -962,14 +965,14 @@ class LevelModel(proteus.Transport.OneLevelTransport):
             u_exact[:] = self.exactSolution[0](X,t)
             self.getMetricsAtEOS(u_exact)
             if self.comm.isMaster():
-                self.metricsAtEOS.write(repr(self.global_I_err)+","+
-                                        repr(self.global_sI_err)+","+
-                                        repr(self.global_V_err)+","+
-                                        repr(self.global_sV_err)+","+
-                                        repr(self.global_D_err)+","+
-                                        repr(np.sqrt(self.global_L2_err))+","+
-                                        repr(np.sqrt(self.global_L2Banded_err))+","+
-                                        repr(np.sqrt(self.global_sH_L2_err))+"\n")
+                self.metricsAtEOS.write(_csv_row(self.global_I_err,
+                                                 self.global_sI_err,
+                                                 self.global_V_err,
+                                                 self.global_sV_err,
+                                                 self.global_D_err,
+                                                 np.sqrt(self.global_L2_err),
+                                                 np.sqrt(self.global_L2Banded_err),
+                                                 np.sqrt(self.global_sH_L2_err)))
                 self.metricsAtEOS.flush()
 
     ####################################3
