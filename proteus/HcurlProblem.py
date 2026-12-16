@@ -271,7 +271,8 @@ def rates(records):
 
 
 def run_spec(doc, cells=None):
-    """{discretization name: {"outputs": [records], "rates": [...]}} for every N1curl discretization."""
+    """{discretization name: {"outputs": [records], "rates": [...], "weak_form": ...}} for every N1curl discretization
+   ."""
     problem = Problem(doc)
     result = {}
     for name, meshes in discretizations(doc):
@@ -279,5 +280,46 @@ def run_spec(doc, cells=None):
         if not sizes:
             raise HcurlSpecError("%s: no mesh.cells" % name)
         records = [solve(problem, c) for c in sizes]
-        result[name] = {"outputs": records, "rates": rates(records)}
+        result[name] = {"outputs": records, "rates": rates(records),
+                        "weak_form": weak_form(problem, doc, name)}
     return result
+
+
+def weak_form(problem, doc, name):
+    """The weak form solved for discretization ``name``, in the shape of ``proteus.cli.weak.weak_form`` (the
+    ``discrete_to_weak`` record of ``pro run``'s other outputs): H(curl) trial and test space, the bilinear and linear
+    lines, the boundary terms of each condition (strong elimination, or the symmetric Nitsche terms of
+    :meth:`proteus.HcurlBoundary.HcurlTangentialTrace.nitsche`), and ``input_weak_form`` when the spec names the
+    ``from_weak_form`` it used."""
+    from ymf import closure
+    u = problem.unknown
+    bilinear = ["a(%s,v) = ∫Ω curl %s · curl v + %s · v dx" % (u, u, u)]
+    linear = ["l(v) = ∫Ω %s · v dx" % problem.source]
+    texts = []
+    for condition, _ in problem.conditions:
+        options = HcurlBoundary.check_condition(condition)
+        if options["imposed"] == "strong":
+            texts.append("%s × n = g × n on ∂Ω imposed strongly: the dofs of the boundary edges are the circulations of g "
+                         "(rows and columns eliminated)." % u)
+        else:
+            bilinear.append("- ∫∂Ω curl %s · (v × n) ds - ∫∂Ω curl v · (%s × n) ds + (%g/h) ∑edges ∮(%s) ∮(v) (edge circulations)"
+                            % (u, u, options["penalty"], u))
+            linear.append("- ∫∂Ω curl v · (g × n) ds + (%g/h) ∑edges ∮(g) ∮(v)" % options["penalty"])
+            texts.append("%s × n = g × n on ∂Ω imposed weakly (symmetric Nitsche, penalty %g/h, data g in the trace space)."
+                         % (u, options["penalty"]))
+    entry = next((d for d in doc["solution_paths"]["discretizations"] if d["name"] == name), {})
+    record = {"weak_form": {
+        "label": "hcurl_curl_curl",
+        "provenance": "proteus_derived",
+        "derivation": ("curl curl %s + %s = f multiplied by a test function v of the lowest-order Nedelec space N1curl order 0 "
+                       "and integrated over Ω, curl curl by parts (written by proteus.HcurlProblem from what it solves)."
+                       % (u, u)),
+        "solution_spaces": {"trial": "H(curl) (N1curl, order 0)", "test": "H(curl) (N1curl, order 0)"},
+        "bilinear": "\n".join(bilinear),
+        "linear": "\n".join(linear),
+        "boundary_conditions": " ".join(texts),
+        "stabilization_method": "none"}}
+    given = closure.used_weak_form(doc, entry)
+    if given is not None:
+        record["input_weak_form"] = str(given["label"])
+    return record

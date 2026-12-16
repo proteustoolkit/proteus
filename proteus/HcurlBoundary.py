@@ -271,13 +271,20 @@ class HcurlConditionError(ValueError):
 
 
 def from_condition(space, condition, flags=None, owned_elements=None):
-    """Map a ymf boundary condition on an H(curl) unknown (an ``N1curl`` space) to :class:`HcurlTangentialTrace`.
+    """:func:`check_condition`, and the :class:`HcurlTangentialTrace` it describes on ``space``: ``(trace, options)``."""
+    options = check_condition(condition)
+    return HcurlTangentialTrace(space, flags=flags, owned_elements=owned_elements), options
+
+
+def check_condition(condition):
+    """Read a ymf boundary condition on an H(curl) unknown (an ``N1curl`` space) as :class:`HcurlTangentialTrace`.
 
     The condition is ``{type: dirichlet, component: tangential, imposed: strong|weak, formula|value: g}`` (with a
     weak one's ``penalty``, over h, and ``form: symmetric``): ``g`` is the vector whose tangential trace ``g x n`` is
     imposed (``component: tangential`` says that only that part of it is meant). Returns ``(trace, options)``:
     ``options`` is ``{"imposed": "strong"}`` or ``{"imposed": "weak", "penalty": gamma}`` (``form`` can be only
-    ``symmetric``: the one the class implements; the others are refused). The rank interface is never a boundary.
+    ``symmetric``: the one the class implements; the others are refused); returns ``options``. The rank interface is
+    never a boundary.
 
     ``trace`` is a word of ymf's coupled sub-problems (the value taken from another sub-problem), not this; a
     condition that has it is refused, as are ``only``, ``part`` and ``component`` other than ``tangential``: an H(curl)
@@ -304,4 +311,4 @@ def from_condition(space, condition, flags=None, owned_elements=None):
     options = {"imposed": imposed}
     if imposed == "weak":
         options["penalty"] = float(condition.get("penalty", 1000.0))
-    return HcurlTangentialTrace(space, flags=flags, owned_elements=owned_elements), options
+    return options

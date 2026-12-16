@@ -88,3 +88,86 @@ class _Space(object):
 def test_a_condition_that_is_not_a_tangential_trace_is_refused(condition, message):
     with pytest.raises(HcurlBoundary.HcurlConditionError, match=message):
         HcurlBoundary.from_condition(_Space(), condition)
+
+
+# --- the weak-form record, --check, and the dispatch --------------------------------------------------------------
+
+def _run_cli(argv, cwd):
+    out = subprocess.run([sys.executable, "-m", "proteus.cli", "run"] + argv, cwd=str(cwd), env=_env(),
+                         capture_output=True, text=True, timeout=900)
+    return out
+
+
+def test_the_weak_form_is_recorded_printed_and_checked(tmp_path):
+    spec = os.path.join(SPECS, "curl_curl_2d_weak.ymf")
+    out = _run_cli([spec, "--outdir", str(tmp_path), "--cells", "4", "8"], tmp_path)
+    assert out.returncode == 0, out.stdout[-1500:] + out.stderr[-1500:]
+    assert "weak form solved (discrete_to_weak)" in out.stdout
+    record = json.load(open(tmp_path / "curl_curl_2d_weak.hcurl.json"))["N1curl_0"]["weak_form"]
+    w = record["weak_form"]
+    assert record["by"].startswith("proteus.HcurlProblem")
+    assert w["provenance"] == "proteus_derived" and w["stabilization_method"] == "none"
+    assert "curl u · curl v" in w["bilinear"] and "Nitsche" in w["boundary_conditions"] and "1000" in w["bilinear"]
+    assert w["solution_spaces"]["trial"].startswith("H(curl)")
+    # --check reproduces it, refuses a record that differs, and a missing record, each by name
+    ok = _run_cli([spec, "--outdir", str(tmp_path), "--cells", "4", "8", "--check"], tmp_path)
+    assert ok.returncode == 0 and "reproduces" in ok.stdout, ok.stdout[-800:] + ok.stderr[-800:]
+    path = tmp_path / "curl_curl_2d_weak.hcurl.json"
+    data = json.load(open(path))
+    data["N1curl_0"]["weak_form"]["weak_form"]["bilinear"] = "something else"
+    json.dump(data, open(path, "w"))
+    bad = _run_cli([spec, "--outdir", str(tmp_path), "--cells", "4", "8", "--check"], tmp_path)
+    assert bad.returncode != 0 and "weak form solved differs" in bad.stdout
+    (tmp_path / "e").mkdir()
+    none = _run_cli([spec, "--outdir", str(tmp_path / "e"), "--cells", "4", "--check"], tmp_path)
+    assert none.returncode != 0 and "no earlier curl_curl_2d_weak.hcurl.json" in none.stderr
+
+
+def test_the_input_weak_form_label_is_recorded(tmp_path):
+    text = open(os.path.join(SPECS, "curl_curl_2d_strong.ymf")).read()
+    text = text.replace("\nsolution_paths:", '''
+  weak_forms:
+    - label: "curl_curl"
+      provenance: human_specified
+      derivation: "Multiply by v in H0(curl) and integrate by parts."
+      solution_spaces: {trial: "H(curl)", test: "H(curl)"}
+      bilinear: "a(u,v) = int curl u . curl v + u . v"
+      linear: "l(v) = int f . v"
+
+solution_paths:''', 1).replace("      finite_element:", '      from_weak_form: "curl_curl"\n      finite_element:', 1)
+    spec = tmp_path / "labelled.ymf"
+    spec.write_text(text)
+    out = _run_cli([str(spec), "--outdir", str(tmp_path), "--cells", "4"], tmp_path)
+    assert out.returncode == 0, out.stdout[-1500:] + out.stderr[-1500:]
+    record = json.load(open(tmp_path / "labelled.hcurl.json"))["N1curl_0"]["weak_form"]
+    assert record["input_weak_form"] == "curl_curl" and "input weak form: curl_curl" in out.stdout
+
+
+def test_the_dispatch_catches_only_an_input_ymf_cannot_load(tmp_path, monkeypatch):
+    from proteus.cli import ymfrun
+    from proteus import HcurlProblem
+    spec = os.path.join(SPECS, "curl_curl_2d_strong.ymf")
+    assert ymfrun._hcurl_spec(spec)["model"]["name"].startswith("curl-curl")
+    bad = tmp_path / "not_a_spec.ymf"
+    bad.write_text("this: is not\nsomething: ymf loads\n")
+    assert ymfrun._hcurl_spec(str(bad)) is None                   # the general path says why
+    # a spec that loads: an error reading it propagates, it is not the general path's business
+    def broken(doc):
+        raise RuntimeError("provoked in has_hcurl")
+    monkeypatch.setattr(HcurlProblem, "has_hcurl", broken)
+    with pytest.raises(RuntimeError, match="provoked in has_hcurl"):
+        ymfrun._hcurl_spec(spec)
+
+
+def test_a_failing_hcurl_import_propagates(monkeypatch):
+    import builtins
+    from proteus.cli import ymfrun
+    real = builtins.__import__
+
+    def fake(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "proteus" and fromlist and "HcurlProblem" in fromlist:
+            raise ImportError("provoked: HcurlProblem")
+        return real(name, globals, locals, fromlist, level)
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(ImportError, match="provoked: HcurlProblem"):
+        ymfrun._hcurl_spec(os.path.join(SPECS, "curl_curl_2d_strong.ymf"))
