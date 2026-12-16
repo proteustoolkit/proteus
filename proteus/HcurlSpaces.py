@@ -3,7 +3,8 @@ H(curl)-conforming local space on the reference simplex: the lowest-order Nedele
 (``n0``, the Whitney 1-forms), with its degrees of freedom, tabulation and the covariant Piola map.
 
 Numpy only, no meshes; ``FemTools`` wraps it (``HcurlOnSimplex``, ``EdgeDOFMap``, ``Hcurl_AffineOnSimplex``).
-It is the curl counterpart of :mod:`proteus.HdivSpaces`.
+It is the curl counterpart of :mod:`proteus.HdivSpaces`. Round 11 adds, at the end of this module, the Nedelec spaces above
+order 0 (``NedelecSpace``: ``n1``, ``n2_1``, ``n2_2``; dual basis of a generating set, moment dofs, ``NedelecDOFMap``).
 
 Reference cell: the unit simplex of ``FemTools.ReferenceSimplex`` (vertices p_0 = 0, p_i = e_i), barycentric
 coordinates ``lambda_0 = 1 - sum(x)``, ``lambda_i = x_{i-1}``; edges in the order of ``SimplexSpaces.EDGES``.
@@ -66,6 +67,9 @@ class HcurlSpace(object):
     (the vertex pairs), ``dof_points`` (dim, d) (edge midpoints), ``curl_dim`` (1 in 2D: a scalar, 3 in 3D),
     ``curl`` (dim, curl_dim) of the reference basis.
     """
+
+    constant_curl = True
+    higher_order = False
 
     def __init__(self, d, family="n0"):
         if family != "n0":
@@ -154,6 +158,7 @@ class HcurlCubeSpace(object):
     kind = "nedelec"
     order = 0
     degree = 0
+    higher_order = False
 
     def __init__(self, d, family="n0"):
         from .CubeSpaces import CORNERS, EDGES
@@ -232,3 +237,287 @@ class HcurlCubeSpace(object):
         """Gauss-Legendre points s in (0,1) and weights summing to 1 along an edge."""
         x, w = np.polynomial.legendre.leggauss(n)
         return (x + 1.0) / 2.0, w / 2.0
+
+
+# --------------------------------------------------------------------------------------------------------------
+# Nedelec spaces above order 0 on the reference simplex (C8 round 11): the first kind N1 ('n1') and the second
+# kind of degree 1 and 2 ('n2_1', 'n2_2'), built, like the H(div) spaces of rounds 7-8, as the dual basis of a
+# generating set.
+#
+# Spaces (d = 2, 3; degree k)
+#   first kind  N_k = P_k^d + { x^perp q }  (2D, q in P~_k) / { x cross q } (3D, q in P~_k^3):  n1 = k = 1, 8 / 20 functions;
+#               curl N_k is in RT_k (3D) / P_k (2D): the exact sequence P_{k+1} -> N_k -> RT_k.
+#   second kind P_k^d:  n2_1 (6 / 12 functions), n2_2 (12 / 30); curl is in P_{k-1}^d (3D), P_{k-1} (2D).
+#
+# Degrees of freedom: moments over the entities (every dof is a *covariant-invariant* functional: with the
+# covariant Piola map v = J^{-T} vhat, the pairing of v with a test field that is mapped by J is unchanged, and the
+# mean over an entity is too, so the dof of the physical element equals the dof of the reference element)
+#   edge  (k_e + 1 per edge):  l_{e,a}(v) = int_0^1 v(P0 + s t) . t  B_a(s) ds,  t = P1 - P0,  B_a the Bernstein
+#                               polynomials of degree k_e (partition of unity: the dofs of an edge sum to the
+#                               circulation); a dof is labelled by its Bernstein multi-index, so reversing the edge
+#                               permutes the labels and flips the sign;
+#   face  (3D; the cell itself in 2D, where it is the "interior"): n1: the means of v . (P1 - P0), v . (P2 - P0) (2);
+#                               n2_2: the means of v . (x - P_a) for the three vertices a of the face (RT0 of the face);
+#   interior (3D): none for the three families.
+# Edge and face dofs live in the entity's *global frame* (its vertices sorted by global vertex number); the local
+# dofs of an element are related to them by a small integer matrix: a signed permutation on an edge and, for the two
+# tangential dofs of n1, a 2 x 2 unimodular block on a face (S3 has no 2-dimensional monomial representation, so the
+# n1 face dofs cannot be permuted into the global frame). ``edge_frame`` and ``face_frame`` hold these matrices.
+# Interior dofs (the 2D cell) are tied to the element's own vertex order.
+# --------------------------------------------------------------------------------------------------------------
+import itertools
+from math import comb, factorial
+
+from .HdivSpaces import _eval_monomials, _monomials
+
+NEDELEC_FAMILIES = {
+    "n1": dict(kind="first", k=1, edge_degree=1, face="tan2"),
+    "n2_1": dict(kind="second", k=1, edge_degree=1, face=None),
+    "n2_2": dict(kind="second", k=2, edge_degree=2, face="rt0lab"),
+}
+FACE_DOFS = {None: 0, "tan2": 2, "rt0lab": 3}
+
+
+def _bernstein(mu, k):
+    """(nq, k+1): B_j(mu) = C(k, j) mu_0^(k-j) mu_1^j for barycentric coordinates mu (nq, 2), j = 0..k (the
+    exponent of the *first* vertex counts down: the multi-index (k - j, j))."""
+    return np.stack([comb(k, j) * mu[:, 0] ** (k - j) * mu[:, 1] ** j for j in range(k + 1)], axis=1)
+
+
+def entity_tests(kind, degree, P, mu):
+    """Test fields of the dofs of an entity whose vertices, in the order that fixes the dof frame, are
+    ``P`` (.., m, c): returns (.., nq, ndof, c) at the points ``mu @ P`` (``mu`` (nq, m) barycentric coordinates
+    with respect to that order). ``kind``: ``'edge'`` (Bernstein of ``degree`` times the edge vector, m = 2),
+    ``'tan2'`` (the vectors P1 - P0, P2 - P0, m = 3), ``'rt0lab'`` (x - P_a, a = 0, 1, 2, m = 3)."""
+    P = np.asarray(P, dtype=float)
+    mu = np.asarray(mu, dtype=float)
+    nq = mu.shape[0]
+    if kind == "edge":
+        t = P[..., 1, :] - P[..., 0, :]
+        return _bernstein(mu, degree)[:, :, None] * t[..., None, None, :]
+    if kind == "tan2":
+        t = np.stack([P[..., 1, :] - P[..., 0, :], P[..., 2, :] - P[..., 0, :]], axis=-2)        # (.., 2, c)
+        return np.broadcast_to(t[..., None, :, :], t.shape[:-2] + (nq,) + t.shape[-2:]).copy()
+    if kind == "rt0lab":
+        x = np.einsum("qm,...mc->...qc", mu, P)
+        return x[..., :, None, :] - P[..., None, :, :]
+    raise ValueError(kind)
+
+
+def _frame_matrix(kind, degree, m, perm, nq=14, seed=11):
+    """M with g = M l, where l are the dofs of an entity in the frame of its vertices in the given order (0..m-1)
+    and g those in the frame ``perm`` (``perm[i]`` is the position, in the first order, of the i-th vertex of the
+    second): the relation between test fields, solved by least squares on generic vertices (the residual must vanish)."""
+    rs = np.random.RandomState(seed)
+    P = rs.standard_normal((m, 3))
+    mu = rs.dirichlet(np.ones(m), size=nq)
+    perm = list(perm)
+    L = entity_tests(kind, degree, P, mu)                         # (nq, n, 3)
+    G = entity_tests(kind, degree, P[perm], mu[:, perm])
+    n = L.shape[1]
+    Lm = np.moveaxis(L, 1, -1).reshape(-1, n)
+    Gm = np.moveaxis(G, 1, -1).reshape(-1, n)
+    X, res, rank, _ = np.linalg.lstsq(Lm, Gm, rcond=None)
+    M = X.T
+    assert rank == n and np.abs(Lm @ X - Gm).max() < 1.0e-10, "the test fields of the frames are not related by a matrix"
+    R = np.rint(M)
+    assert np.abs(M - R).max() < 1.0e-9, "frame matrix is not integer: %s" % (M,)
+    return R
+
+
+def _nedelec_generating_set(d, kind, k):
+    """Monomial coefficients (ngen, d, nmono) of a generating set of N_k (first) or P_k^d (second), and the monomial list."""
+    kmax = k + 1 if kind == "first" else k
+    mono = _monomials(d, kmax)
+    index = {a: i for i, a in enumerate(mono)}
+    gens = []
+    for i in range(d):
+        for a in _monomials(d, k):
+            g = np.zeros((d, len(mono)))
+            g[i, index[a]] = 1.0
+            gens.append(g)
+    if kind == "first":
+        homog = [a for a in _monomials(d, k) if sum(a) == k]
+        for a in homog:
+            if d == 2:                                   # (-y, x) x^a
+                g = np.zeros((2, len(mono)))
+                b = list(a)
+                b[1] += 1
+                g[0, index[tuple(b)]] = -1.0
+                b = list(a)
+                b[0] += 1
+                g[1, index[tuple(b)]] = 1.0
+                gens.append(g)
+            else:                                        # x cross (x^a e_i)
+                for i in range(3):
+                    g = np.zeros((3, len(mono)))
+                    for mm in range(3):
+                        e = np.zeros(3)
+                        e[mm] = 1.0
+                        ei = np.zeros(3)
+                        ei[i] = 1.0
+                        c = np.cross(e, ei)
+                        b = list(a)
+                        b[mm] += 1
+                        for l in range(3):
+                            g[l, index[tuple(b)]] += c[l]
+                    gens.append(g)
+    return np.array(gens), mono
+
+
+def _derivative_matrices(mono):
+    """D[c] (nmono, nmono) with (d/dx_c p) coefficients = D[c] @ (coefficients of p)."""
+    index = {a: i for i, a in enumerate(mono)}
+    D = np.zeros((len(mono[0]), len(mono), len(mono)))
+    for ai, a in enumerate(mono):
+        for c in range(len(a)):
+            if a[c] > 0:
+                b = list(a)
+                b[c] -= 1
+                D[c, index[tuple(b)], ai] = a[c]
+    return D
+
+
+class NedelecSpace(object):
+    """``n1`` (Nedelec first kind of degree 1) or ``n2_1`` / ``n2_2`` (second kind of degree 1 / 2) on the reference d-simplex.
+
+    Attributes: ``d``, ``family``, ``kind`` ('first' / 'second'), ``degree`` (k), ``order`` (the degree of the tangential trace on an
+    edge: 1, 1, 2 for n1, n2_1, n2_2; the curl has degree 1, 0, 1), ``dim``, ``edges``, ``dof_dim`` (entity dimension of every dof: 1 edge, 2
+    face (the cell in 2D), 3 cell), ``dof_entity`` (local edge / face index; 0 for the cell), ``dof_slot`` (position in the
+    entity's block, in the *local* frame), ``edge_dofs[e]`` / ``face_dofs[f]`` / ``cell_dofs`` (3D faces; in 2D the
+    cell's dofs are ``face_dofs[0]`` and ``interior_dofs``), ``n_edge`` / ``n_face`` / ``n_cell`` dofs per entity,
+    ``dof_points`` (the entity's centroid), ``curl_dim``, ``constant_curl`` (False), the frame tables ``edge_frame``,
+    ``face_frame`` (dict perm tuple -> integer matrix M, g = M l) and the condition number of the dof matrix.
+    """
+
+    kind_name = "nedelec"
+    higher_order = True
+
+    def __init__(self, d, family):
+        if family not in NEDELEC_FAMILIES:
+            raise ValueError("family must be one of %s" % (sorted(NEDELEC_FAMILIES),))
+        if d not in (2, 3):
+            raise ValueError("d must be 2 or 3")
+        cfg = NEDELEC_FAMILIES[family]
+        self.d, self.family = d, family
+        self.kind, self.degree = cfg["kind"], cfg["k"]
+        self.order = self.degree                                  # the degree of the tangential trace on an edge
+        self.vertices = np.vstack([np.zeros((1, d)), np.eye(d)])
+        self.edges = EDGES[d]
+        self.curl_dim = 1 if d == 2 else 3
+        self.constant_curl = False
+        self.edge_degree = cfg["edge_degree"]
+        self._face_kind = cfg["face"]
+        self.n_edge = self.edge_degree + 1
+        self.n_face = FACE_DOFS[cfg["face"]]
+        from .SimplexSpaces import faces as _faces
+        self.faces = _faces(d) if d == 3 else ((0, 1, 2),)       # entities of dimension 2: the faces (3D) or the cell (2D)
+        # local dof layout: edges, then the dim-2 entities (faces in 3D; the cell in 2D)
+        dof_dim, dof_entity, dof_slot, dof_points = [], [], [], []
+        self.edge_dofs, self.face_dofs = [], []
+        for e, (a, b) in enumerate(self.edges):
+            self.edge_dofs.append(list(range(len(dof_dim), len(dof_dim) + self.n_edge)))
+            for s in range(self.n_edge):
+                dof_dim.append(1)
+                dof_entity.append(e)
+                dof_slot.append(s)
+                dof_points.append(0.5 * (self.vertices[a] + self.vertices[b]))
+        for f, verts in enumerate(self.faces):
+            self.face_dofs.append(list(range(len(dof_dim), len(dof_dim) + self.n_face)))
+            for s in range(self.n_face):
+                dof_dim.append(2)
+                dof_entity.append(f)
+                dof_slot.append(s)
+                dof_points.append(self.vertices[list(verts)].mean(axis=0))
+        self.dim = len(dof_dim)
+        self.dof_dim = np.array(dof_dim)
+        self.dof_entity = np.array(dof_entity)
+        self.dof_slot = np.array(dof_slot)
+        self.dof_points = np.array(dof_points).reshape(self.dim, d)
+        self.interior_dofs = self.face_dofs[0] if d == 2 else []        # 2D: the dofs of the cell are tied to the element's frame
+        self.n_interior_dofs = len(self.interior_dofs)
+        self._build()
+        # frame tables
+        self.edge_frame = {p: _frame_matrix("edge", self.edge_degree, 2, p) for p in itertools.permutations(range(2))}
+        self.face_frame = ({p: _frame_matrix(self._face_kind, 0, 3, p) for p in itertools.permutations(range(3))}
+                           if (d == 3 and self.n_face) else {})
+
+    # ---- construction --------------------------------------------------------------------------------------
+    def _entity_rule(self, m):
+        if m == 2:
+            x, w = np.polynomial.legendre.leggauss(6)
+            s = (x + 1.0) / 2.0
+            return np.column_stack([1.0 - s, s]), w / 2.0
+        from .Quadrature import SimplexGaussQuadrature
+        q = SimplexGaussQuadrature(2, 8)
+        pts = np.array([p[:2] for p in q.points], dtype=float).reshape(-1, 2)
+        w = np.array(q.weights, dtype=float)
+        return np.column_stack([1.0 - pts.sum(axis=1), pts]), w / w.sum()
+
+    def entity_rules(self):
+        """The quadrature of the dofs: ``{'edge': (mu (nq,2), w), 'face': (mu (nq,3), w)}`` (barycentric, weights sum to 1)."""
+        return {"edge": self._entity_rule(2), "face": self._entity_rule(3)}
+
+    def _build(self):
+        d = self.d
+        kind, k = self.kind, self.degree
+        gens, mono = _nedelec_generating_set(d, kind, k)
+        nmono = len(mono)
+        U, S, Vt = np.linalg.svd(gens.reshape(gens.shape[0], -1), full_matrices=False)
+        rank = int((S > 1.0e-10 * S[0]).sum())
+        assert rank == self.dim, (self.family, d, rank, self.dim)
+        basis = Vt[:rank].reshape(rank, d, nmono)
+        rules = self.entity_rules()
+        A = np.zeros((self.dim, rank))
+        for e, (a, b) in enumerate(self.edges):
+            mu, w = rules["edge"]
+            P = self.vertices[[a, b]]
+            x = mu @ P
+            tests = entity_tests("edge", self.edge_degree, P, mu)                 # (nq, n_edge, d)
+            vals = np.einsum("gdm,qm->qgd", basis, _eval_monomials(mono, x))
+            A[self.edge_dofs[e]] = np.einsum("q,qgd,qsd->sg", w, vals, tests)
+        if self.n_face:
+            for f, verts in enumerate(self.faces):
+                mu, w = rules["face"]
+                P = self.vertices[list(verts)]
+                x = mu @ P
+                tests = entity_tests(self._face_kind, 0, P, mu)
+                vals = np.einsum("gdm,qm->qgd", basis, _eval_monomials(mono, x))
+                A[self.face_dofs[f]] = np.einsum("q,qgd,qsd->sg", w, vals, tests)
+        self.dof_matrix_condition = float(np.linalg.cond(A))
+        C = np.linalg.inv(A)
+        D = _derivative_matrices(mono)
+        phi = np.einsum("gj,gdm->jdm", C, basis)                                  # (dim, d, nmono)
+        dphi = np.einsum("cnm,jlm->jcln", D, phi)                                 # d phi_l / d x_c: (dim, c, l, nmono)
+        if d == 2:
+            curl = (dphi[:, 0, 1, :] - dphi[:, 1, 0, :])[:, None, :]
+        else:
+            curl = np.stack([dphi[:, 1, 2, :] - dphi[:, 2, 1, :],
+                             dphi[:, 2, 0, :] - dphi[:, 0, 2, :],
+                             dphi[:, 0, 1, :] - dphi[:, 1, 0, :]], axis=1)
+        self._mono, self._phi, self._curl = mono, phi, curl
+
+    # ---- tabulation ----------------------------------------------------------------------------------------
+    def tabulate(self, points):
+        """Reference values (nQ, dim, d) at points (nQ, d); ``.grads`` holds the curls (nQ, dim, curl_dim)."""
+        x = np.asarray(points, dtype=float).reshape(-1, self.d)
+        M = _eval_monomials(self._mono, x)
+        return Tabulation(np.einsum("jdm,qm->qjd", self._phi, M), np.einsum("jcm,qm->qjc", self._curl, M), None)
+
+    def piola(self, J, reference_values):
+        """Physical basis values (nE, nQ, dim, d) = J^{-T} phihat (no determinant) for affine Jacobians J (nE, d, d)."""
+        Jinv = np.linalg.inv(np.asarray(J, dtype=float))
+        return np.einsum("eiI,qni->eqnI", Jinv, reference_values)
+
+    def physical_curl(self, J, reference_curl):
+        """Curls (nE, nQ, dim, curl_dim) of the physical basis: J curlhat / det J (3D), curlhat / det J (2D), signed det J."""
+        J = np.asarray(J, dtype=float)
+        det = np.linalg.det(J)
+        if self.d == 2:
+            return reference_curl[None, :, :, :] / det[:, None, None, None]
+        return np.einsum("eIi,qni->eqnI", J, reference_curl) / det[:, None, None, None]
+
+
+def hcurl_space(d, family):
+    """The reference space of ``family``: :class:`HcurlSpace` for ``'n0'``, :class:`NedelecSpace` for the others."""
+    return HcurlSpace(d, family) if family == "n0" else NedelecSpace(d, family)
