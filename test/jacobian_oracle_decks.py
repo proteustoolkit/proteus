@@ -9,6 +9,11 @@ DECKS = {
     "damBreak-turbulence": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 turbulence=1", FT=0.02),
     "damBreak-clsvof": dict(DECK="damBreakLevelSet.py", OPTS="he=0.1 interface=1", FT=0.02),
     "fillingTank": dict(DECK="fillingTank.py", ATOL=1e-9, FT=0.02),
+    # C0 round 29: the full column-by-column check of RANS3PF on fillingTank (7.9k dofs, over the dense limit JAC_MAXDOF = 3000 of the default
+    # directional check): ~28 min on one core on ceds-model, so it is listed here and run on request (jacobian_oracle_table.py fillingTank-dense),
+    # not by the pytest decks. Measured: RANS3PF whole matrix 3.0e-11, worst block 6.6e-8 (the directional check: 1.4e-7), CLSVOF 9.0e-10,
+    # PresInc 5.5e-11, Pres 2.9e-10, Transport 4.0e-11.
+    "fillingTank-dense": dict(DECK="fillingTank.py", ATOL=1e-9, FT=0.02, JAC_MAXDOF=100000),
     "rising_bubble": dict(_RB),
     "beam_channel": dict(DIR="rans2p_ib", SO="beam_channel_p.py beam_channel_n.py", OPTS="beamRigid=False", FT=0.02),
     "bed_sediment": dict(DIR="RANS3PSed/bed_sediment", SO="tank_so.py", STEPEXACT=1, OPTS="duration=0.03 dtout=0.01 refinement=10"),
