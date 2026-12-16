@@ -971,6 +971,22 @@ public:
     return p;
   }
 
+  // Open (natural) boundary rows: the Rusanov flux against the relaxation-equilibrium ghost state
+  // U_b = (h, hu, hv, h^2, 0, 0) of the row's own (h, hu, hv). Same flux as a weak Dirichlet row
+  // (weakDirichletFluxGN), so it is zero for a state at equilibrium (heta = h^2, hw = 0, hbeta = 0)
+  // and damps the relaxation variables (and the pressure p~ they carry) that reach the boundary.
+  // Without it the natural row reflects the fast relaxation waves (speed ~ 4 sqrt(g h) at he = 0.125),
+  // and in the bore deck the reflected mode grows by e-fold 12 ms at the open end.
+  static inline bool openRowGhost(const double *Ui, double *Ub) {
+    Ub[0] = Ui[0];
+    Ub[1] = Ui[1];
+    Ub[2] = Ui[2];
+    Ub[3] = Ui[0] * Ui[0];
+    Ub[4] = 0.;
+    Ub[5] = 0.;
+    return true;
+  }
+
   // Weak Dirichlet rows (weak_dof = 1: all six unknowns are given on the
   // boundary). The datum U_b is the ghost state of a Rusanov flux against the
   // natural (open) row, which carries F(U_i).nu through c_ij, exactly as in
@@ -1028,6 +1044,7 @@ public:
   }
 
   double calculateEdgeBasedCFL(arguments_dict &args) {
+    const bool open_eq = args.scalar<double>("open_equilibrium") > 0.5;
     const double g = args.scalar<double>("g");
     const proteus_index_t numDOFsPerEqn = args.scalar<proteus_index_t>("numDOFsPerEqn");
     const proteus::pyarray<double> &lumped_mass_matrix =
@@ -1150,6 +1167,15 @@ public:
         const double Ub[6] = {weak_h_dof[i], weak_hu_dof[i], weak_hv_dof[i],
                               weak_heta_dof[i], 0., 0.};
         double dF_w[6], rate_w;
+        weakDirichletFluxGN(g, hEps, nix, niy, inv_meshSizei, Ui, 0., Ub, 0.,
+                            dF_w, rate_w);
+        wall_margin += 0.5 * porosity_dof[i] * rate_w;
+      }
+      if (open_eq && wall_dof[i] <= 0.5 && weak_dof[i] <= 0.5 &&
+          nix * nix + niy * niy > 1e-20) {
+        const double Ui[6] = {hi, hui, hvi, hetai, 0., 0.};
+        double Ub[6], dF_w[6], rate_w;
+        openRowGhost(Ui, Ub);
         weakDirichletFluxGN(g, hEps, nix, niy, inv_meshSizei, Ui, 0., Ub, 0.,
                             dF_w, rate_w);
         wall_margin += 0.5 * porosity_dof[i] * rate_w;
@@ -1384,6 +1410,8 @@ public:
   } // end calculateEV
 
   void calculateBoundsAndHighOrderRHS(arguments_dict &args) {
+    // open (natural) boundary rows take the Rusanov flux against the relaxation-equilibrium ghost state
+    const bool open_eq = args.scalar<double>("open_equilibrium") > 0.5;
     const double g = args.scalar<double>("g");
     const proteus::pyarray<double> &h_dof_old = args.array<double>("h_dof_old");
     const proteus::pyarray<double> &hu_dof_old = args.array<double>("hu_dof_old");
@@ -1516,7 +1544,7 @@ public:
       for (int i = 0; i < numDOFsPerEqn; i++)
         for (proteus_csr_index_t offset = csrRowIndeces_DofLoops[i];
              offset < csrRowIndeces_DofLoops[i + 1]; offset++) {
-          if (wall_dof[i] > 0.5 || weak_dof[i] > 0.5) {
+          if (wall_dof[i] > 0.5 || weak_dof[i] > 0.5 || open_eq) {
             wall_nx[i] += CTx[ij_w];
             wall_ny[i] += CTy[ij_w];
           }
@@ -1892,6 +1920,25 @@ public:
         sum_flux_hw += phi_i * dF_w[4];
         sum_flux_hbeta += phi_i * dF_w[5];
       }
+      if (open_eq && wall_dof[i] <= 0.5 && weak_dof[i] <= 0.5 &&
+          wall_nx[i] * wall_nx[i] + wall_ny[i] * wall_ny[i] > 1e-20) {
+        const double Ui[6] = {hi, hui, hvi, hetai, hwi, hbetai};
+        double Ub[6], dF_w[6], rate_w;
+        openRowGhost(Ui, Ub);
+        const double one_over_hb =
+            2. * Ub[0] / (Ub[0] * Ub[0] + std::pow(fmax(Ub[0], hEps), 2));
+        const double pressure_b =
+            0.5 * g * Ub[0] * Ub[0] +
+            pTildeGN(g, inv_meshSizei, Ub[0], Ub[3], one_over_hb);
+        weakDirichletFluxGN(g, hEps, wall_nx[i], wall_ny[i], inv_meshSizei, Ui,
+                            pressure_i, Ub, pressure_b, dF_w, rate_w);
+        sum_flux_h += phi_i * dF_w[0];
+        sum_flux_hu += phi_i * dF_w[1];
+        sum_flux_hv += phi_i * dF_w[2];
+        sum_flux_heta += phi_i * dF_w[3];
+        sum_flux_hw += phi_i * dF_w[4];
+        sum_flux_hbeta += phi_i * dF_w[5];
+      }
 
       // for bar_deltaSqd_h, bar_deltaSqd_heta
       bar_deltaSqd_h[i] *= card_inv * 0.5;
@@ -2110,6 +2157,41 @@ public:
         const double pressure_w =
             0.5 * g * hi * hi + pTildeGN(g, inv_meshSize_w, hi, hetai, one_over_hi);
         double dF_w[6], rate_w;
+        weakDirichletFluxGN(g, hEps, wall_nx[i], wall_ny[i], inv_meshSize_w, Ui,
+                            pressure_w, Ub, pressure_b, dF_w, rate_w);
+        hLow[i] -= dt / mi * porosity_dof[i] * dF_w[0];
+        huLow[i] -= dt / mi * porosity_dof[i] * dF_w[1];
+        hvLow[i] -= dt / mi * porosity_dof[i] * dF_w[2];
+        hetaLow[i] -= dt / mi * porosity_dof[i] * dF_w[3];
+        hwLow[i] -= dt / mi * porosity_dof[i] * dF_w[4];
+        hbetaLow[i] -= dt / mi * porosity_dof[i] * dF_w[5];
+        hLow[i] = fmax(hLow[i], 0.);
+        h_min[i] = std::min(h_min[i], hLow[i]);
+        h_max[i] = std::max(h_max[i], hLow[i]);
+        heta_min[i] = std::min(heta_min[i], hetaLow[i]);
+        heta_max[i] = std::max(heta_max[i], hetaLow[i]);
+        const double one_over_hLow_w =
+            2. * hLow[i] /
+            (hLow[i] * hLow[i] + std::pow(fmax(hLow[i], hEps), 2));
+        kin_max[i] = fmax(kin_max[i],
+                          0.5 * one_over_hLow_w *
+                              (huLow[i] * huLow[i] + hvLow[i] * hvLow[i]));
+      }
+
+      // open rows: the same boundary-flux difference against the relaxation-equilibrium ghost state
+      if (open_eq && wall_dof[i] <= 0.5 && weak_dof[i] <= 0.5 &&
+          wall_nx[i] * wall_nx[i] + wall_ny[i] * wall_ny[i] > 1e-20) {
+        const double Ui[6] = {hi, hu_i, hv_i, hetai, hwi, hbetai};
+        double Ub[6], dF_w[6], rate_w;
+        openRowGhost(Ui, Ub);
+        const double inv_meshSize_w = inverse_mesh[i];
+        const double one_over_hb =
+            2. * Ub[0] / (Ub[0] * Ub[0] + std::pow(fmax(Ub[0], hEps), 2));
+        const double pressure_b =
+            0.5 * g * Ub[0] * Ub[0] +
+            pTildeGN(g, inv_meshSize_w, Ub[0], Ub[3], one_over_hb);
+        const double pressure_w =
+            0.5 * g * hi * hi + pTildeGN(g, inv_meshSize_w, hi, hetai, one_over_hi);
         weakDirichletFluxGN(g, hEps, wall_nx[i], wall_ny[i], inv_meshSize_w, Ui,
                             pressure_w, Ub, pressure_b, dF_w, rate_w);
         hLow[i] -= dt / mi * porosity_dof[i] * dF_w[0];

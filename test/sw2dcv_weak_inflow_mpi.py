@@ -8,7 +8,7 @@ face have the same exact answer, and the weak one must tend to the strong one as
 ``SW2DCV.h:weakDirichletFlux`` (a Rusanov flux against the datum added to the natural row), the strong one replaces the rows.
 
 Environment: MODEL (sw | gn), KIND (strong | weak | bare: a bare function in a declared setter | stage: only h given, weak | none: no
-condition at all, a plain setter | partial: only the x momentum weak, refused), REST (1: the datum is the still water, nothing moves
+condition at all, a plain setter | partial: only the x momentum weak, refused), OPEN_EQ (0: GN open rows without the ghost-state flux), REST (1: the datum is the still water, nothing moves
 from the data), HB (the bore height behind the front, default 1.3), HE, TF, WY, LX. Rank 0 leaves u.csv (the owned nodes sorted by x, y: x, y, every component, ML) and prints ``RESULT {json}``: the L1 errors
 of h and hu against the bore (ML weighted, per unit area), the mass gained against the exact inflow h_b u_b WY TF, and the extrema.
 """
@@ -123,6 +123,16 @@ def partitionMesh(self, nLayersOfOverlap=1, parallelPartitioningType=MT.MeshPara
 
 
 MT.Mesh.partitionMesh = partitionMesh
+
+# OPEN_EQ=0: the plain natural row at the open boundaries of the GN model (before round 29); default: the ghost-state row
+if os.environ.get("OPEN_EQ") is not None:
+    from proteus.kernels import GN_SW2DCV as _GNK
+    _gn_init = _GNK.Coefficients.__init__
+
+    def _gn_coefficients_init(self, *a, **k):
+        k["open_equilibrium"] = os.environ["OPEN_EQ"] != "0"
+        _gn_init(self, *a, **k)
+    _GNK.Coefficients.__init__ = _gn_coefficients_init
 
 from proteus import NumericalSolution as NS
 _init = NS.NS_base.__init__
