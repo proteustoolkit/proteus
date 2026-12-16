@@ -119,6 +119,19 @@ def declare(setter):
     return KindedSetter(setter)
 
 
+def refuseForceStrongFlag(modelName, value):
+    """The ``forceStrongConditions`` argument of a level-set model's ``Coefficients`` (VOF, VOF3P, CLSVOF) switched the
+    force-strong path on, until that path was switched off in the model (its ``LevelModel`` set the attribute ``False``
+    unconditionally): ``True`` was silently the weak run. A truthy value is refused now, with the way to the strong rows
+    that works (a declared setter, :func:`declare` with :func:`strong` faces); ``False``/``0``/``None`` is what every
+    deck that named it ever got, and still passes."""
+    if value:
+        raise ValueError("%s.Coefficients(forceStrongConditions=%r): the flag has had no effect (the weak run was taken) since the "
+                         "force-strong path was switched off. Declare the strong faces in the boundary setter instead: "
+                         "proteus.BoundaryKinds.declare(...) with BoundaryKinds.strong(g) on those faces (and BoundaryKinds.OPEN "
+                         "or a bare function elsewhere)" % (modelName, value))
+
+
 def declaresKinds(setter):
     """Whether ``setter`` was passed through :func:`declare`."""
     return bool(getattr(setter, 'declaresBoundaryKinds', False))

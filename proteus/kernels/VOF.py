@@ -311,7 +311,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  setParamsFunc=None,
                  movingDomain=False,
                  set_vos=None,
-                 forceStrongConditions=False,
+                 forceStrongConditions=False,  # no effect; a truthy value is refused (BoundaryKinds.refuseForceStrongFlag)
                  STABILIZATION_TYPE=0,
                  # 0: supg
                  # 1: Taylor Galerkin with EV
@@ -360,7 +360,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         self.sc_beta = sc_beta
         self.setParamsFunc = setParamsFunc
         self.movingDomain = movingDomain
-        self.forceStrongConditions = forceStrongConditions
+        BoundaryKinds.refuseForceStrongFlag("VOF", forceStrongConditions)
         self.STABILIZATION_TYPE = STABILIZATION_TYPE
         self.ENTROPY_TYPE = ENTROPY_TYPE
         self.cE = cE
@@ -926,7 +926,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                              self.nElementBoundaryQuadraturePoints_elementBoundary,
                              compKernelFlag)
 
-        self.forceStrongConditions = False  # the coefficients' flag has been ignored since the force-strong path was switched off
+        # forceStrongConditions is the switch of the row replacement (Transport's getResidual/getJacobian blocks): False for the
+        # undeclared run (every Dirichlet face weak), True only when a declared setter has strong faces. There is no coefficients flag.
+        self.forceStrongConditions = False
         # per-face boundary kinds (BoundaryKinds): a declared setter replaces the rows of the dofs of its 'strong' faces; the
         # kernel reads isDOFBoundary_u as the weak faces and the strong ones (BoundaryKinds.kernelIsDOFBoundary)
         self.declaredBoundaryKinds = BoundaryKinds.declaresKinds(dofBoundaryConditionsSetterDict.get(0))

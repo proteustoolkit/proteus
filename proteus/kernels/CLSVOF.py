@@ -36,7 +36,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  useMetrics=0.0,
                  setParamsFunc=None,
                  movingDomain=False,
-                 forceStrongConditions=0,
+                 forceStrongConditions=0,  # no effect; a truthy value is refused (BoundaryKinds.refuseForceStrongFlag)
                  # OUTPUT quantDOFs
                  outputQuantDOFs = True, # mql. I use it to visualize H(u) at the DOFs
                  computeMetrics = 0, #0, 1, 2 or 3
@@ -79,7 +79,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         self.setParamsFunc   = setParamsFunc
         self.flowCoefficients=None
         self.movingDomain=movingDomain
-        self.forceStrongConditions=forceStrongConditions
+        BoundaryKinds.refuseForceStrongFlag("CLSVOF", forceStrongConditions)
         self.outputQuantDOFs=outputQuantDOFs
         self.alpha=alpha
         self.freeze_interface_during_preRedistancing = False
@@ -668,7 +668,9 @@ class LevelModel(proteus.Transport.OneLevelTransport):
                              self.nElementBoundaryQuadraturePoints_elementBoundary,
                              compKernelFlag)
         # strong Dirichlet boundary conditions
-        self.forceStrongConditions = False  # the coefficients' flag has been ignored since the force-strong path was switched off
+        # forceStrongConditions is the switch of the row replacement (Transport's getResidual/getJacobian blocks): False for the
+        # undeclared run (every Dirichlet face weak), True only when a declared setter has strong faces. There is no coefficients flag.
+        self.forceStrongConditions = False
         # per-face boundary kinds (BoundaryKinds): a declared setter replaces the rows of the dofs of its 'strong' faces; the
         # kernel reads isDOFBoundary_u as the weak faces and the strong ones (BoundaryKinds.kernelIsDOFBoundary)
         self.declaredBoundaryKinds = BoundaryKinds.declaresKinds(dofBoundaryConditionsSetterDict.get(0))

@@ -738,12 +738,9 @@ class LevelModel(OneLevelTransport):
             self.nElementBoundaryQuadraturePoints_elementBoundary,
             compKernelFlag)
 
+        # no force-strong path (per-face boundary kinds are not implemented here: the model refuses a declared setter):
+        # every Dirichlet face is weak
         self.forceStrongConditions = False
-        if self.forceStrongConditions:
-            self.dirichletConditionsForceDOF = DOFBoundaryConditions(
-                self.u[0].femSpace,
-                dofBoundaryConditionsSetterDict[0],
-                weakDirichletConditions=False)
 
         if self.movingDomain:
             self.MOVING_DOMAIN = 1.0
@@ -836,12 +833,6 @@ class LevelModel(OneLevelTransport):
         # cNCLS3P.calculateResidual(self.mesh.nElements_global,
         # try to use 1d,2d,3d specific modules
 
-        if self.forceStrongConditions:
-            for dofN, g in list(self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.items()):
-                self.u[0].dof[dofN] = g(
-                    self.dirichletConditionsForceDOF.DOFBoundaryPointDict[dofN],
-                    self.timeIntegration.t)
-        
         if (self.stage==2 and self.auxTaylorGalerkinFlag==1):
             self.uTilde_dof[:] = self.u[0].dof
             self.auxTaylorGalerkinFlag=0
@@ -921,10 +912,6 @@ class LevelModel(OneLevelTransport):
         self.scatterDOFArray(self.interface_locator)
         self.quantDOFs[:] = self.interface_locator
         
-        if self.forceStrongConditions:
-            for dofN, g in list(self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.items()):
-                r[dofN] = 0
-
         # print "velocity in ncls",self.coefficients.q_v,
         # print "cfl",self.q[('cfl',0)]
         if self.stabilization:
@@ -996,25 +983,6 @@ class LevelModel(OneLevelTransport):
         argsDict["EXPLICIT_METHOD"] = self.coefficients.EXPLICIT_METHOD
         argsDict["PURE_BDF"] = self.coefficients.PURE_BDF
         self.ncls3p.calculateJacobian(argsDict)
-
-        # Load the Dirichlet conditions directly into residual
-        if self.forceStrongConditions:
-            scaling = 1.0  # probably want to add some scaling to match non-dirichlet diagonals in linear system
-            for dofN in list(self.dirichletConditionsForceDOF.DOFBoundaryConditionsDict.keys()):
-                global_dofN = dofN
-                for i in range(
-                    self.rowptr[global_dofN],
-                    self.rowptr[
-                        global_dofN + 1]):
-                    if (self.colind[i] == global_dofN):
-                            # print "RBLES forcing residual cj = %s dofN= %s
-                            # global_dofN= %s was self.nzval[i]= %s now =%s " %
-                            # (cj,dofN,global_dofN,self.nzval[i],scaling)
-                        self.nzval[i] = scaling
-                    else:
-                        self.nzval[i] = 0.0
-                        # print "RBLES zeroing residual cj = %s dofN= %s
-                        # global_dofN= %s " % (cj,dofN,global_dofN)
 
         log("Jacobian ", level=10, data=jacobian)
         # mwf decide if this is reasonable for solver statistics
