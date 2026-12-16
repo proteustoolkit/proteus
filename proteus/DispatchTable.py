@@ -303,6 +303,12 @@ CELLS = [
             "from_sign_width": ["epsFact"],
             # weak Dirichlet condition phi = phi* near the zero level set of what the transport left
             "attributes": {"weakDirichletConditions": {0: "{module}.setZeroLSweakDirichletBCsSimple"}},
+            # the words of ymf 0.3.8 (C42 round 10) this cell implements (Dispatch._words); a cell without the key refuses them.
+            # pin: the dofs within epsFact h of zero keep their starting value (setZeroLSweakDirichletBCsSimple, which
+            # reads Coefficients.epsFact, so ``within`` can only be the sign's own width); background_diffusion: RDLS.h adds
+            # the viscosity backgroundDiffusionFactor h_e where |phi| > 2 epsFact h
+            "pin": {"width": "epsFact", "attribute": "weakDirichletConditions"},
+            "background_diffusion": {"factor": "backgroundDiffusionFactor", "width": "epsFact", "beyond_multiple": 2.0},
         },
         "numerics": {
             "fixed": {"numericalFluxType": "proteus.NumericalFlux.DoNothing",

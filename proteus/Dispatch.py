@@ -246,7 +246,7 @@ def _stabilization(sub, entry=None):
     """The sub-problem's stabilization (or the entry's, the default of its sub-problems) in ymf's words, read through
     ``ymf.stabilization.resolve`` (the older spellings ``lag``, ``sc_beta``, ``sc_uref`` fold into ``lagged``,
     ``beta``, ``reference``), then under the names this module sets: ``{method, tau?, lag?, shock_capturing:
-    {factor, lag?, sc_beta?, sc_uref?}}``. Only the stated keys are present. An explicit ``shock_capturing: none``
+    {factor, lag?, sc_beta?, sc_uref?}, background_diffusion?: {factor, of, beyond}}``. Only the stated keys are present. An explicit ``shock_capturing: none``
     is ``shock_capturing: None``."""
     s = sub.get("stabilization")
     if s is None and entry is not None:
@@ -263,6 +263,8 @@ def _stabilization(sub, entry=None):
         out["tau"] = r["tau"]
     if "lagged" in r:
         out["lag"] = r["lagged"]
+    if "background_diffusion" in r:
+        out["background_diffusion"] = dict(r["background_diffusion"])
     if "shock_capturing" in r:
         sc = r["shock_capturing"]
         out["shock_capturing"] = None if sc is None else {
@@ -357,6 +359,79 @@ def _cell(family, role, sub, options):
 # ---------------------------------------------------------------------------------------------------------------
 # Building one sub-problem's attributes
 # ---------------------------------------------------------------------------------------------------------------
+
+def _size_multiple(text, entry, sub, what):
+    """``k`` of a width ``k s`` (``0.75 h``, ``2 εr``) or ``s`` (``εr``), in element sizes: ``s`` is a symbol the
+    discretization binds to the element size or to a number times it."""
+    text = str(text).strip()
+    m = _FACTOR.match(text)
+    k, symbol = (float(m.group(1)), m.group(2)) if m else (1.0, text)
+    return k * _element_size_factor(symbol, entry, sub, what)
+
+
+def _implementers(word):
+    return sorted(c["cell"] for c in table.CELLS if (c.get("physics") or {}).get(word))
+
+
+def _words(d, sub, cell, entry, stab):
+    """The words of ymf 0.3.8 (C42 round 10) a sub-problem record can carry: ``pin`` and
+    ``stabilization.background_diffusion``. Each is dispatched to the model setting that implements it (the cell's
+    ``physics`` entry of that name: RDLS) or refused by name; neither is ever dropped."""
+    physics = cell["physics"]
+    name = sub["name"]
+    pin = sub.get("pin")
+    if pin is not None:
+        rule = physics.get("pin")
+        if not rule:
+            raise DispatchError(
+                "%s: the sub-problem states pin, and cell %s (%s) has no setting that implements it (it holds dofs "
+                "at their starting value; cells that do: %s)"
+                % (name, cell["cell"], cell["module"].rpartition(".")[2], ", ".join(_implementers("pin")) or "none"),
+                subproblem=name, cell=cell["cell"])
+        pin = _value(dict(pin))
+        own = sub.get("for")
+        own = [own] if isinstance(own, str) else list(own or [])
+        if own and str(pin.get("unknown")) not in own:
+            raise DispatchError("%s: pin.unknown is %r, and the sub-problem solves %s"
+                                % (name, pin.get("unknown"), ", ".join(own)), subproblem=name, cell=cell["cell"])
+        if pin.get("to", "start_value") != "start_value":
+            raise DispatchError("%s: pin.to is %r; the only value is start_value (the dof's value at the start of the "
+                                "solve)" % (name, pin.get("to")), subproblem=name, cell=cell["cell"])
+        within = _size_multiple(pin.get("within"), entry, sub, "pin.within")
+        width = float(d.coefficients[rule["width"]])
+        if abs(within - width) > 1e-12 * max(1.0, abs(width)):
+            raise DispatchError(
+                "%s: pin.within %r is %g h; %s freezes the dofs within %s h = %g h of zero (the width of its regularized "
+                "sign, no other): state a pin of that width, or drop the pin"
+                % (name, pin.get("within"), within, cell["module"].rpartition(".")[2], rule["width"], width),
+                subproblem=name, cell=cell["cell"])
+        d.sources[rule["attribute"]] = "spec"
+        d.sources["pin"] = "spec"
+    block = stab.get("background_diffusion")
+    if block is not None:
+        rule = physics.get("background_diffusion")
+        if not rule:
+            raise DispatchError(
+                "%s: the sub-problem states stabilization.background_diffusion, and cell %s (%s) has no setting that "
+                "implements it (a viscosity %s h_e beyond a band; cells that do: %s)"
+                % (name, cell["cell"], cell["module"].rpartition(".")[2], block.get("factor"),
+                   ", ".join(_implementers("background_diffusion")) or "none"),
+                subproblem=name, cell=cell["cell"])
+        reads = set(sub.get("lags") or {}) | set(sub.get("reads") or {})
+        if reads and str(block["of"]) not in reads:
+            raise DispatchError("%s: background_diffusion.of is %r, and the sub-problem reads %s"
+                                % (name, block["of"], ", ".join(sorted(reads))), subproblem=name, cell=cell["cell"])
+        beyond = _size_multiple(block["beyond"], entry, sub, "background_diffusion.beyond")
+        width = float(d.coefficients[rule["width"]])
+        wanted = rule["beyond_multiple"] * width
+        if abs(beyond - wanted) > 1e-12 * max(1.0, abs(wanted)):
+            raise DispatchError(
+                "%s: background_diffusion.beyond %r is %g h; %s adds the viscosity where |phi| > %g %s h = %g h (the "
+                "width of its regularized sign, no other): state that band, or drop the block"
+                % (name, block["beyond"], beyond, cell["module"].rpartition(".")[2], rule["beyond_multiple"],
+                   rule["width"], wanted), subproblem=name, cell=cell["cell"])
+        _set(d, d.coefficients, rule["factor"], float(block["factor"]), "spec")
+
 
 def _set(d, where, key, value, source):
     where[key] = value
@@ -469,6 +544,7 @@ def _build(index, sub, role, cell, entry, model, options):
         for key, value in by_value[d.coefficients[flag]].items():
             _set(d, d.numerics, key, value, d.sources[flag])
 
+    _words(d, sub, cell, entry, stab)
     _apply_hint(d, sub, cell)
     # a hint can change a flag a by_flag rule reads
     for flag, by_value in (numerics.get("by_flag") or {}).items():
