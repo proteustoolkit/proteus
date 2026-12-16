@@ -160,3 +160,37 @@ def test_the_interior_residual_and_jacobian_apply_a_full_tensor(nSpace):
         0, 1, 0, 1, nF, d["ebs"], d["ebe"], d["ebl"], nfree, freeLocal, freeGlobal, nfree, freeLocal.copy(),
         freeGlobal.copy(), sigma, d["v"], d["n"], d["a"], d["grad_w"], d["dS"], jac)
     np.testing.assert_allclose(jac.T, expectJ, rtol=1e-12)
+
+
+@pytest.mark.parametrize("nSpace", [2, 3])
+def test_the_sparse_interior_jacobian_is_the_derivative_of_its_residual_for_a_full_tensor(nSpace):
+    """The left-flux term of the sd interior Jacobian read n[colind[II]] where the residual reads n[colind[m]]: right
+    for a diagonal sparsity (colind[II] == colind[m]), wrong for a tensor with off-diagonal entries."""
+    d, sigma = _interior(nSpace), -1.0
+    nDOF, nQ = d["nDOF"], d["nQ"]
+    rowptr = np.arange(0, nSpace * nSpace + 1, nSpace, dtype=CSR_INDEX_DTYPE)
+    colind = np.tile(np.arange(nSpace), nSpace).astype(CSR_INDEX_DTYPE)
+
+    def residual(uL, uR):
+        u = np.zeros((2, d["nEB"], nQ))
+        u[0, 0], u[1, 1] = uL, uR
+        res = np.zeros((2, nDOF))
+        cfemIntegrals.updateInteriorElementBoundaryDiffusionAdjoint_sd(
+            rowptr, colind, d["ebs"], d["ebe"], d["ebl"], sigma, u, d["n"], d["a"], d["grad_w"], d["dS"], res)
+        return res
+
+    cols = []
+    for e in (0, 1):
+        for j in range(nDOF):
+            u = d["v"][e, e, :, j]
+            cols.append(residual(u if e == 0 else 0 * u, u if e == 1 else 0 * u).ravel())
+    expect = np.array(cols).T
+    nF = 2 * nDOF
+    jac = np.zeros((nF, nF))
+    freeLocal = np.tile(np.arange(nDOF, dtype="i"), (2, 1))
+    freeGlobal = (np.arange(2)[:, None] * nDOF + np.arange(nDOF)[None, :]).astype(I)
+    nfree = np.array([nDOF, nDOF], dtype="i")
+    cfemIntegrals.updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense_sd(
+        rowptr, colind, 0, 1, 0, 1, nF, d["ebs"], d["ebe"], d["ebl"], nfree, freeLocal, freeGlobal, nfree,
+        freeLocal.copy(), freeGlobal.copy(), sigma, d["v"], d["n"], d["a"], d["grad_w"], d["dS"], jac)
+    np.testing.assert_allclose(jac.T, expect, rtol=1e-12)

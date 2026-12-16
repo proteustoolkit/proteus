@@ -11654,7 +11654,7 @@ void updateGlobalJacobianFromInteriorElementBoundaryDiffusionAdjoint_dense_sd(pr
                                         *n[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nSpace+
                                            left_ebN_element*nQuadraturePoints_elementBoundary*nSpace+
                                            k*nSpace+
-                                           colind[II]]
+                                           colind[m]]
                                         *a[left_eN_global*nElementBoundaries_element*nQuadraturePoints_elementBoundary*nnz+
                                            left_ebN_element*nQuadraturePoints_elementBoundary*nnz+
                                            k*nnz+
