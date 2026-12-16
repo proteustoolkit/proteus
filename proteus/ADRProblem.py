@@ -900,12 +900,17 @@ def weak_flux(problem, weak):
 
     Without advection, the diffusive exterior flux of the form: ``Diffusion_SIPG_exterior`` (symmetric, what the 1.x
     notebooks use), ``Diffusion_NIPG_exterior`` (nonsymmetric) or ``Diffusion_IIPG_exterior`` (incomplete). With
-    advection, the ``Advection_DiagonalUpwind_Diffusion_*IPG_exterior`` classes. A stated penalty replaces the class's
+    advection, the ``Advection_DiagonalUpwind_Diffusion_*IPG_exterior`` classes (the ``Advection_LocalLaxFriedrichs_Diffusion_*IPG_exterior`` ones for
+    a system of several equations). A stated penalty replaces the class's
     own ``penalty_constant``. The class records how it was made (``recipe``: base class name, a boundary adjoint sign
     (always ``None``: each form is a class of NumericalFlux), penalty if stated), which :func:`emit_pn` writes.
     """
-    advective = any("advection" in eq for eq in problem["adr"]["equations"])
-    prefix = "Advection_DiagonalUpwind_Diffusion_" if advective else "Diffusion_"
+    equations = problem["adr"]["equations"]
+    advective = any("advection" in eq for eq in equations)
+    # a coupled system (velocity-pressure): the local Lax-Friedrichs exterior flux, ymf's, whose Newton iteration does not
+    # cycle where Godunov's switches branch (NumericalFlux.Advection_LocalLaxFriedrichs_Diffusion_IIPG_exterior)
+    prefix = ("Advection_LocalLaxFriedrichs_Diffusion_" if advective and len(equations) > 1 else
+              "Advection_DiagonalUpwind_Diffusion_" if advective else "Diffusion_")
     form, penalty = weak["form"], weak["penalty"]
     base_name = prefix + {"symmetric": "SIPG", "nonsymmetric": "NIPG", "incomplete": "IIPG"}[form] + "_exterior"
     base = getattr(NumericalFlux, base_name)

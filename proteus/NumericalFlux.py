@@ -1142,26 +1142,109 @@ class Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
         if self.vt.movingDomain:
             self.vt.coefficients.updateToMovingDomain(self.vt.timeIntegration.t,self.ebqe)
 
+    def hasOwnAdvectiveSpeed(self,ci,ebqe):
+        """Whether equation ci's advective flux has a diagonal derivative df(ci,ci): the speed the Godunov exterior flux needs.
+
+        A coupled system's constraint equation has none (the continuity equation's flux is the velocity, ``df(p,p)``
+        does not exist). Its exterior flux is the interior flux n.f, and the Dirichlet data of the unknowns it
+        advects enters through :meth:`addExteriorAdvectiveAdjointCoupling`.
+        """
+        return ('df',ci,ci) in ebqe and ('df',ci,ci) in self.ebqe
+    def calculateExteriorAdvectiveFlux(self,ci,inflowFlag,ebqe):
+        """The exterior advective flux of equation ci and its Jacobian with respect to every unknown cj of the stencil.
+
+        With a diagonal speed df(ci,ci): :meth:`ownAdvectiveFlux` (Godunov's flux between the interior state and the
+        boundary value, for this class). Without one, the interior flux n.f. Either way the off-diagonal Jacobian
+        blocks ``dadvectiveFlux_left(ci,cj)`` of a coupled system are filled (n.df(ci,cj)), so that Newton on it is exact,
+        and :meth:`addExteriorAdvectiveAdjointCoupling` adds the adjoint term of the weakly set unknowns it carries.
+        """
+        n = ebqe['n']
+        if ('f',ci) not in self.ebqe or ('f',ci) not in ebqe:
+            ebqe[('advectiveFlux',ci)].flat[:] = 0.0
+            for cj in range(self.nc):
+                if ('dadvectiveFlux_left',ci,cj) in ebqe:
+                    ebqe[('dadvectiveFlux_left',ci,cj)].flat[:] = 0.0
+            return
+        exterior = None
+        crossDone = False
+        if self.hasOwnAdvectiveSpeed(ci,ebqe):
+            exterior,crossDone = self.ownAdvectiveFlux(ci,inflowFlag,ebqe)
+        else:
+            ebqe[('advectiveFlux',ci)][:] = numpy.einsum('ekj,ekj->ek',n,ebqe[('f',ci)])
+            if ('dadvectiveFlux_left',ci,ci) in ebqe:
+                ebqe[('dadvectiveFlux_left',ci,ci)].flat[:] = 0.0
+        for cj in range(self.nc):
+            if crossDone or cj == ci or ('dadvectiveFlux_left',ci,cj) not in ebqe:
+                continue
+            d = ebqe[('dadvectiveFlux_left',ci,cj)]
+            if ('df',ci,cj) not in ebqe:
+                d.flat[:] = 0.0
+                continue
+            d[:] = numpy.einsum('ekj,ekj->ek',n,ebqe[('df',ci,cj)])
+            if exterior is not None and ('df',ci,cj) in self.ebqe:
+                # the boundary state holds the unknown cj where it is imposed, the interior value elsewhere
+                d[exterior] = numpy.where(self.isDOFBoundary[cj] == 1,0.0,
+                                          numpy.einsum('ekj,ekj->ek',n,self.ebqe[('df',ci,cj)]))[exterior]
+        self.addExteriorAdvectiveAdjointCoupling(ci,ebqe)
+    def ownAdvectiveFlux(self,ci,inflowFlag,ebqe):
+        """Godunov's exterior flux of equation ci (the C routine) and its diagonal Jacobian ``dadvectiveFlux_left(ci,ci)``.
+
+        Returns ``(exterior, crossDone)``: the mask of the faces where the flux is the boundary state's (inflow, or a
+        shock moving in: the C routine's selection), which decides the off-diagonal Jacobian entries, and whether this
+        method filled those already (no).
+        """
+        n = ebqe['n']
+        cnumericalFlux.calculateExteriorNumericalAdvectiveFlux(self.mesh.exteriorElementBoundariesArray,
+                                                               self.mesh.elementBoundaryElementsArray,
+                                                               self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                               self.isDOFBoundary[ci],
+                                                               inflowFlag[ci],
+                                                               n,
+                                                               self.ebqe[('u',ci)],
+                                                               self.ebqe[('f',ci)],
+                                                               self.ebqe[('df',ci,ci)],
+                                                               ebqe[('u',ci)],
+                                                               ebqe[('f',ci)],
+                                                               ebqe[('df',ci,ci)],
+                                                               ebqe[('advectiveFlux',ci)],
+                                                               ebqe[('dadvectiveFlux_left',ci,ci)])
+        left_speed = numpy.einsum('ekj,ekj->ek',n,ebqe[('df',ci,ci)])
+        right_speed = numpy.einsum('ekj,ekj->ek',n,self.ebqe[('df',ci,ci)])
+        flux_jump = numpy.einsum('ekj,ekj->ek',n,self.ebqe[('f',ci)]) - numpy.einsum('ekj,ekj->ek',n,ebqe[('f',ci)])
+        u_jump = self.ebqe[('u',ci)] - ebqe[('u',ci)]
+        moving = numpy.abs(u_jump) > numpy.abs(flux_jump*1.0e-16)
+        shock_speed = numpy.where(moving,flux_jump/numpy.where(moving,u_jump,1.0),0.0)
+        left = (left_speed >= 0.0) & (right_speed >= 0.0)
+        exterior = (~left) & (((left_speed <= 0.0) & (right_speed <= 0.0)) |
+                              ((left_speed >= 0.0) & (right_speed <= 0.0) & (shock_speed < 0.0)))
+        return exterior,False
+    def addExteriorAdvectiveAdjointCoupling(self,ci,ebqe):
+        """The boundary adjoint term of an unknown ck set weakly that equation ci's advective flux carries.
+
+        ``-sigma (u_ck - g_ck) n.df(ci,ck)`` joins the advective flux (the weak form's adjoint consistency term of the
+        pressure-velocity coupling: ``v`` in the continuity equation's flux), with the sign of the form (SIPG +1,
+        NIPG -1, IIPG 0), and its Jacobian ``-sigma n.df(ci,ck)`` goes with the unknown ck's basis.
+        """
+        sigma = self.boundaryAdjoint_sigma
+        if not self.includeBoundaryAdjoint or sigma == 0.0:
+            return
+        n = ebqe['n']
+        for ck in range(self.nc):
+            if ck == ci or ('df',ci,ck) not in ebqe or ('dadvectiveFlux_left',ci,ck) not in ebqe:
+                continue
+            imposed = (self.isDOFBoundary[ck] == 1)
+            if not imposed.any():
+                continue
+            slope = numpy.einsum('ekj,ekj->ek',n,ebqe[('df',ci,ck)])
+            ebqe[('advectiveFlux',ci)] -= sigma*imposed*(ebqe[('u',ck)] - self.ebqe[('u',ck)])*slope
+            ebqe[('dadvectiveFlux_left',ci,ck)] -= sigma*imposed*slope
     def calculateInteriorNumericalFlux(self,q,ebq,ebq_global):
         pass
     def calculateExteriorNumericalFlux(self,inflowFlag,q,ebqe):
         self.setDirichletValues(ebqe)
         self.vt.coefficients.evaluate(self.vt.timeIntegration.t,self.ebqe)
         for ci in range(self.nc):
-            cnumericalFlux.calculateExteriorNumericalAdvectiveFlux(self.mesh.exteriorElementBoundariesArray,
-                                                                   self.mesh.elementBoundaryElementsArray,
-                                                                   self.mesh.elementBoundaryLocalElementBoundariesArray,
-                                                                   self.isDOFBoundary[ci],
-                                                                   inflowFlag[ci],
-                                                                   ebqe['n'],
-                                                                   self.ebqe[('u',ci)],
-                                                                   self.ebqe[('f',ci)],
-                                                                   self.ebqe[('df',ci,ci)],
-                                                                   ebqe[('u',ci)],
-                                                                   ebqe[('f',ci)],
-                                                                   ebqe[('df',ci,ci)],
-                                                                   ebqe[('advectiveFlux',ci)],
-                                                                   ebqe[('dadvectiveFlux_left',ci,ci)])
+            self.calculateExteriorAdvectiveFlux(ci,inflowFlag,ebqe)
             isDOFBoundary_diffusion = self.diffusionDOFBoundary(ci)
             for ck in range(self.nc):
                 if ('a',ci,ck) in ebqe:
@@ -1213,13 +1296,18 @@ class Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
     def updateExteriorNumericalFluxJacobian(self,l2g,inflowFlag,q,ebqe,dphi,fluxJacobian_exterior,fluxJacobian_eb,fluxJacobian_hj):
         for ci in range(self.nc):
             if self.vt.timeIntegration.advectionIsImplicit[ci]:
-                cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
-                                                                            self.mesh.elementBoundaryElementsArray,
-                                                                            self.mesh.elementBoundaryLocalElementBoundariesArray,
-                                                                            inflowFlag[ci],
-                                                                            ebqe[('dadvectiveFlux_left',ci,ci)],
-                                                                            ebqe[('v',ci)],
-                                                                            fluxJacobian_exterior[ci][ci])
+                # the diagonal block, and the blocks of the other unknowns the flux depends on (a coupled system)
+                for cj in range(self.nc):
+                    if (cj not in fluxJacobian_exterior[ci] or ('dadvectiveFlux_left',ci,cj) not in ebqe or
+                        (cj != ci and ('df',ci,cj) not in ebqe)):
+                        continue
+                    cnumericalFlux.updateExteriorNumericalAdvectiveFluxJacobian(self.mesh.exteriorElementBoundariesArray,
+                                                                                self.mesh.elementBoundaryElementsArray,
+                                                                                self.mesh.elementBoundaryLocalElementBoundariesArray,
+                                                                                inflowFlag[ci],
+                                                                                ebqe[('dadvectiveFlux_left',ci,cj)],
+                                                                                ebqe[('v',cj)],
+                                                                                fluxJacobian_exterior[ci][cj])
             if self.vt.timeIntegration.diffusionIsImplicit[ci]:
                 for ck in range(self.nc):
                     if ('a',ci,ck) in ebqe:
@@ -1671,6 +1759,60 @@ class Advection_DiagonalUpwind_Diffusion_SIPG_exterior(Advection_DiagonalUpwind_
                                                                   getPointwiseBoundaryConditions,
                                                                   getAdvectiveFluxBoundaryConditions,
                                                                   getDiffusiveFluxBoundaryConditions)
+        self.penalty_constant = 100.0
+        self.includeBoundaryAdjoint=True
+        self.boundaryAdjoint_sigma=1.0
+
+class Advection_LocalLaxFriedrichs_Diffusion_IIPG_exterior(Advection_DiagonalUpwind_Diffusion_IIPG_exterior):
+    """``Advection_DiagonalUpwind_Diffusion_IIPG_exterior`` with the local Lax-Friedrichs exterior advective flux.
+
+    ``(f(u) + f(g)).n/2 - max(|df_ii(u).n|, |df_ii(g).n|) (g_i - u_i)/2`` for an equation with a diagonal speed, ``g`` the
+    boundary state (the Dirichlet data of the unknowns that have it, the interior value of the others). It is the same
+    upwind flux as Godunov's for linear advection, but continuous in the states: Godunov's switches between the
+    interior and the boundary flux with the sign of the speeds, and Newton on a coupled system (Kovasznay, Taylor-Hood)
+    cycles on the faces where it switches (the residual stalls at 6.9e-6 at 8 cells, 1.6e-8 at 32, converges at 16 and
+    64; with this flux it converges at all four). The Jacobian is exact but for the derivative of the speed
+    max(|.|,|.|), which multiplies (g - u) and so vanishes with the discretization error. ymf's UFL form of a weak
+    condition uses this flux (``weak_upwind="lax_friedrichs"``), so the two agree: 4 digits at 16-64 cells.
+    """
+    def ownAdvectiveFlux(self,ci,inflowFlag,ebqe):
+        n = ebqe['n']
+        dot = lambda a: numpy.einsum('ekj,ekj->ek',n,a)
+        lf,rf = dot(ebqe[('f',ci)]),dot(self.ebqe[('f',ci)])
+        ls,rs = dot(ebqe[('df',ci,ci)]),dot(self.ebqe[('df',ci,ci)])
+        speed = numpy.maximum(numpy.abs(ls),numpy.abs(rs))
+        ebqe[('advectiveFlux',ci)][:] = 0.5*(lf+rf) - 0.5*speed*(self.ebqe[('u',ci)] - ebqe[('u',ci)])
+        for cj in range(self.nc):
+            if ('dadvectiveFlux_left',ci,cj) not in ebqe:
+                continue
+            free = (self.isDOFBoundary[cj] != 1)           # the boundary state is the interior value there
+            if cj == ci:
+                ebqe[('dadvectiveFlux_left',ci,ci)][:] = 0.5*(ls + free*rs) + 0.5*speed*(1.0 - free)
+            elif ('df',ci,cj) in ebqe:
+                right = dot(self.ebqe[('df',ci,cj)]) if ('df',ci,cj) in self.ebqe else 0.0
+                ebqe[('dadvectiveFlux_left',ci,cj)][:] = 0.5*(dot(ebqe[('df',ci,cj)]) + free*right)
+            else:
+                ebqe[('dadvectiveFlux_left',ci,cj)].flat[:] = 0.0
+        return None,True
+
+class Advection_LocalLaxFriedrichs_Diffusion_NIPG_exterior(Advection_LocalLaxFriedrichs_Diffusion_IIPG_exterior):
+    def __init__(self,vt,getPointwiseBoundaryConditions,getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,getPeriodicBoundaryConditions=None):
+        Advection_LocalLaxFriedrichs_Diffusion_IIPG_exterior.__init__(self,vt,getPointwiseBoundaryConditions,
+                                                                     getAdvectiveFluxBoundaryConditions,
+                                                                     getDiffusiveFluxBoundaryConditions,
+                                                                     getPeriodicBoundaryConditions)
+        self.penalty_constant = 10.0
+        self.includeBoundaryAdjoint=True
+        self.boundaryAdjoint_sigma=-1.0
+
+class Advection_LocalLaxFriedrichs_Diffusion_SIPG_exterior(Advection_LocalLaxFriedrichs_Diffusion_IIPG_exterior):
+    def __init__(self,vt,getPointwiseBoundaryConditions,getAdvectiveFluxBoundaryConditions,
+                 getDiffusiveFluxBoundaryConditions,getPeriodicBoundaryConditions=None):
+        Advection_LocalLaxFriedrichs_Diffusion_IIPG_exterior.__init__(self,vt,getPointwiseBoundaryConditions,
+                                                                     getAdvectiveFluxBoundaryConditions,
+                                                                     getDiffusiveFluxBoundaryConditions,
+                                                                     getPeriodicBoundaryConditions)
         self.penalty_constant = 100.0
         self.includeBoundaryAdjoint=True
         self.boundaryAdjoint_sigma=1.0
