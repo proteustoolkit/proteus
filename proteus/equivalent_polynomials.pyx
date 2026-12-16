@@ -47,6 +47,7 @@ cdef class Simplex:
     cdef eqp.cSimplex[nSpace2T,nDOF2T,nP1T,nQT,nEBQT] s21
     cdef eqp.cSimplex[nSpace2T,nDOF2T,nP2T,nQT,nEBQT] s22
     cdef eqp.cSimplex[nSpace2T,nDOF2T,nP3T,nQT,nEBQT] s23
+    cdef eqp.cSimplex[nSpace2T,nDOF2T,nP4T,nQT,nEBQT] s24
     cdef eqp.cSimplex[nSpace3T,nDOF3T,nP1T,nQT,nEBQT] s31
     cdef eqp.cSimplex[nSpace3T,nDOF3T,nP2T,nQT,nEBQT] s32
     cdef eqp.cSimplex[nSpace3T,nDOF3T,nP3T,nQT,nEBQT] s33
@@ -107,6 +108,14 @@ cdef class Simplex:
             self.inside_out = self.s23.inside_out
             self.edge = self.s23.edge
             self.corner = self.s23.corner
+        elif (self.nSpace,self.nP) == (2,4):
+            icase = self.s24.calculate(<double*>(phi_dof.data), <double*>(phi_nodes.data), <double*>(self.xiBuffer.data),False)
+            self._H = np.asarray(<double[:self.nQ]>self.s24.get_H())
+            self._ImH = np.asarray(<double[:self.nQ]>self.s24.get_ImH())
+            self._D = np.asarray(<double[:self.nQ]>self.s24.get_D())
+            self.inside_out = self.s24.inside_out
+            self.edge = self.s24.edge
+            self.corner = self.s24.corner
         if (self.nSpace,self.nP) == (3,1):
             icase = self.s31.calculate(<double*>(phi_dof.data), <double*>(phi_nodes.data), <double*>(self.xiBuffer.data),False)
             self._H = np.asarray(<double[:self.nQ]>self.s31.get_H())
