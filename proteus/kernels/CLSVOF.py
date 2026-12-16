@@ -1179,6 +1179,28 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["stride_u"] = self.stride[0]
         self.clsvof.calculateLumpedMassMatrix(argsDict)
 
+    def _checkWeakDatumIsAnIndicator(self):
+        """Refuse a weak Dirichlet datum that is not a phase indicator.
+
+        CLSVOF transports the sign of the level set, and the kernel reads the datum of a WEAK face as the VOF value of the
+        phase that enters, ``SuBC = 2 g - 1`` (CLSVOF.h, USE_SIGN_FUNCTION): ``g`` is 0 or 1 (a smoothed indicator between).
+        A STRONG face's datum is a level set value (it is written into the dofs of u), so the same ``g`` does not serve both.
+        A level set value as the weak datum (exact signed distance, up to |g| ~ 0.7, negative in a phase) makes the inflow
+        flux ``(2 g - 1) v.n`` leave [-1, 1]: measured on the Zalesak solid rotation (test/CLSVOF/pure_level_set, every wall
+        weak), the sum of u is -0.29 with the indicator of the exact level set as the datum, -5.98 after 2 steps and -3e13
+        after 3 with the exact level set itself. Raising here (collectively) is the loud form of that blow up."""
+        from proteus.Comm import globalMax
+        isWeak = self.numericalFlux.isDOFBoundary[0] > 0
+        bad = 0.0
+        if isWeak.any():
+            g = self.numericalFlux.ebqe[('u', 0)][isWeak]
+            bad = float(max((g - 1.0).max(), (-g).max(), 0.0))
+        bad = globalMax(bad)
+        if bad > 1.0e-12:
+            raise ValueError("CLSVOF: a weak Dirichlet datum must be the indicator of the phase that enters (0 to 1: the kernel reads "
+                             "SuBC = 2 g - 1), not a level set value; the datum is %.3g outside [0, 1]. For a level set value "
+                             "declare the face strong (BoundaryKinds.strong(g))." % bad)
+
     def getResidual(self,u,r):
         import pdb
         import copy
@@ -1204,6 +1226,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
 
         #Dirichlet boundary conditions
         self.numericalFlux.setDirichletValues(self.ebqe)
+        self._checkWeakDatumIsAnIndicator()
         #flux boundary conditions
         for t,g in list(self.fluxBoundaryConditionsObjectsDict[0].advectiveFluxBoundaryConditionsDict.items()):
             self.ebqe[('advectiveFlux_bc',0)][t[0],t[1]] = g(self.ebqe[('x')][t[0],t[1]],self.timeIntegration.t)
