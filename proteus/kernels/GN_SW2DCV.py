@@ -102,7 +102,7 @@ class RKEV(proteus.TimeIntegration.SSP):
         argsDict["csrRowIndeces_DofLoops"] = rowptr_cMatrix
         argsDict["csrColumnOffsets_DofLoops"] = colind_cMatrix
         argsDict["hEps"] = self.transport.hEps
-        argsDict["open_equilibrium"] = float(getattr(self.transport.coefficients, "open_equilibrium", True))
+        argsDict["open_equilibrium"] = float(getattr(self.transport.coefficients, "open_equilibrium", False))
         argsDict["Cx"] = Cx
         argsDict["Cy"] = Cy
         argsDict["CTx"] = CTx
@@ -345,7 +345,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  drag_alpha=None,
                  drag_beta=None,
                  wall_function=None,
-                 open_equilibrium=True):
+                 open_equilibrium=False):
         # open_equilibrium: the open (natural) boundary rows of the GN model take the Rusanov flux against the
         # relaxation-equilibrium ghost state (h, hu, hv, h^2, 0, 0), which damps the relaxation variables reaching
         # the boundary. False: the plain natural row (a bore deck at he = 0.125 grows a mode at the open end).
@@ -1386,7 +1386,7 @@ class LevelModel(proteus.Transport.OneLevelTransport):
         argsDict["csrColumnOffsets_DofLoops"] = self.colind_cMatrix
         argsDict["lumped_mass_matrix"] = self.ML
         argsDict["hEps"] = self.hEps
-        argsDict["open_equilibrium"] = float(getattr(self.coefficients, "open_equilibrium", True))
+        argsDict["open_equilibrium"] = float(getattr(self.coefficients, "open_equilibrium", False))
         argsDict["SourceTerm_h"] = self.SourceTerm_h
         argsDict["SourceTerm_hu"] = self.SourceTerm_hu
         argsDict["SourceTerm_hv"] = self.SourceTerm_hv
