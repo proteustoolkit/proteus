@@ -41,9 +41,16 @@ SPACES = {
 }
 
 #: element quadrature order from the highest polynomial order of the discretization's spaces (TwoPhaseFlow's
-#: FESpace.setFESpace and SWFlow's FESpace); cut-cell integration (``useExact``) uses 6 whatever the order
+#: FESpace.setFESpace and SWFlow's FESpace); cut-cell integration (``useExact``) has its own rule per order, which
+#: TwoPhaseFlowProblem.FESpace reads from this table too (one source: the two paths used to repeat the literal 6).
+#: C0 round 33: the P2 entry is 6, not the 7 that cekees decided on 2026-12-16 (D1: the lowest degree at which the order-4 fit
+#: of RANS2P's ``gf_s`` is exact for P2 velocity blocks, ``test_gf_surface_degree.py``). Degree 7 is a 16-point triangle rule
+#: with 7 boundary points (3D: 31 and 12), and the kernels are instantiated only for the (element, boundary) point counts
+#: listed in ``ModelFactory.h`` and ``MixedModelFactory.h`` (2D: 1/1, 3/2, 4/3, 6/4, 7/5, 12/6; 3D P2: 4/3, 15/7, 24/12): a model
+#: built with degree 7 calls ``abort()`` in ``chooseAndAllocateDiscretization``. Set the entry to 7 together with those
+#: instantiations (a change of the factory headers and a rebuild of every kernel, outside this table's file).
 QUADRATURE_ORDER = {1: 3, 2: 5}
-QUADRATURE_ORDER_EXACT = 6
+QUADRATURE_ORDER_EXACT = {1: 6, 2: 6}
 
 #: element size scaling of the stabilization by velocity order (FESpace.hFactor)
 H_FACTOR = {1: 1.0, 2: 0.5}

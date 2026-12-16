@@ -627,14 +627,15 @@ def dispatch(doc, discretization=None):
     order = max(space[1] for m in result.models for space in m.spaces.values())
     exact = any(m.coefficients.get("useExact") for m in result.models)
     degree = _stated_quadrature(entry)
-    if degree is not None and exact and degree != table.QUADRATURE_ORDER_EXACT:
+    exact_degree = table.QUADRATURE_ORDER_EXACT[order]
+    if degree is not None and exact and degree != exact_degree:
         raise DispatchError("discretization %s states quadrature degree %d, and cut-cell integration (useExact) "
-                            "integrates with degree %d: state %d, or drop the quadrature"
-                            % (entry["name"], degree, table.QUADRATURE_ORDER_EXACT, table.QUADRATURE_ORDER_EXACT))
+                            "integrates with degree %d for order %d spaces: state %d, or drop the quadrature"
+                            % (entry["name"], degree, exact_degree, order, exact_degree))
     for m in result.models:
-        # the degree the spec states, else the table's (what the apps use: 2k + 1 for the highest space order k, 6 cut-cell)
+        # the degree the spec states, else the table's (what the apps use: 2k + 1 for the highest space order k; DispatchTable.QUADRATURE_ORDER_EXACT cut-cell)
         _set(m, m.numerics, "quadrature_order",
-             degree if degree is not None else table.QUADRATURE_ORDER_EXACT if exact else table.QUADRATURE_ORDER[order],
+             degree if degree is not None else exact_degree if exact else table.QUADRATURE_ORDER[order],
              "spec")
 
     # the system
