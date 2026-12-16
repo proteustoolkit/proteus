@@ -3079,6 +3079,54 @@ class TankWithObstacles2D(Tank2D):
         self.x1y0 = potential_x_p_corners[0]
         self.x1y1 = potential_x_p_corners[-1]
 
+    @staticmethod
+    def _checkBoundaryPolygon(vertices):
+        """
+        Raises a ValueError if the tank boundary assembled from the corners
+        and the obstacles is not a simple polygon listed counterclockwise.
+
+        The obstacles must be listed counterclockwise along the tank walls
+        (floor left to right, then up the x+ wall, ...). An obstacle listed
+        the other way round gives a degenerate or self-intersecting boundary,
+        for which the search of a point inside the domain
+        (`_getRandomRegion`) never ends.
+        """
+        pts = np.array([v[:2] for v in vertices], dtype=float)
+        n = len(pts)
+        msg = ("The obstacles of TankWithObstacles2D must be listed counterclockwise along the tank walls "
+               "(floor from x- to x+, then up the x+ wall, along the ceiling, down the x- wall) and each must be "
+               "a non-self-intersecting open line; the boundary built from %s is %s.")
+        x, y = pts[:, 0], pts[:, 1]
+        area = 0.5*np.sum(x*np.roll(y, -1)-np.roll(x, -1)*y)
+        if n < 3 or area <= 0.:
+            raise ValueError(msg % (vertices, "degenerate or clockwise (signed area %g)" % area))
+
+        def cross(o, a, b):
+            return (a[0]-o[0])*(b[1]-o[1])-(a[1]-o[1])*(b[0]-o[0])
+
+        def overlap(p, q, r, s):
+            # edges pq and rs: proper crossing, or collinear with a common stretch
+            d1, d2 = cross(p, q, r), cross(p, q, s)
+            d3, d4 = cross(r, s, p), cross(r, s, q)
+            eps = 1e-12*max(1., np.abs(pts).max())**2
+            if ((d1 > eps and d2 < -eps) or (d1 < -eps and d2 > eps)) and \
+               ((d3 > eps and d4 < -eps) or (d3 < -eps and d4 > eps)):
+                return True
+            if abs(d1) <= eps and abs(d2) <= eps:
+                u = q-p
+                L = np.dot(u, u)
+                t0, t1 = np.dot(r-p, u)/L, np.dot(s-p, u)/L
+                lo, hi = min(t0, t1), max(t0, t1)
+                return min(hi, 1.)-max(lo, 0.) > 1e-9
+            return False
+
+        for i in range(n):
+            for j in range(i+2, n):
+                if i == 0 and j == n-1:
+                    continue
+                if overlap(pts[i], pts[(i+1) % n], pts[j], pts[(j+1) % n]):
+                    raise ValueError(msg % (vertices, "self-intersecting (edges %d and %d)" % (i, j)))
+
     def _constructVertices(self):
 
         def getClockwiseOrder(first_point):
@@ -3201,9 +3249,34 @@ class TankWithObstacles2D(Tank2D):
         former_end = None
         first_start = None
 
+        def perimeterPosition(label, vertex, is_end):
+            """
+            Distance along the tank walls, counterclockwise from the x-y- corner.
+            """
+            W = self.x1 - self.x0
+            H = self.y1 - self.y0
+            return {'x-y-': 2*W + 2*H if is_end else 0.,
+                    'y-': vertex[0] - self.x0,
+                    'x+y-': W,
+                    'x+': W + vertex[1] - self.y0,
+                    'x+y+': W + H,
+                    'y+': W + H + self.x1 - vertex[0],
+                    'x-y+': 2*W + H,
+                    'x-': 2*W + H + self.y1 - vertex[1]}[label]
+
+        former_end_position = None
+        tol = 1e-9*max(self.x1 - self.x0, self.y1 - self.y0)
         for nb, obstacle in enumerate(self.obstacles):
             start = findLocation(obstacle[0])
             end = findLocation(obstacle[-1])
+            start_position = perimeterPosition(start, obstacle[0], False)
+            end_position = perimeterPosition(end, obstacle[-1], True)
+            if end_position < start_position - tol or (
+                    former_end_position is not None and start_position < former_end_position - tol):
+                raise ValueError("Obstacle %d of TankWithObstacles2D is listed against the counterclockwise order "
+                                 "along the tank walls (floor from x- to x+, up the x+ wall, along the ceiling, "
+                                 "down the x- wall; obstacles in that order too): %s" % (nb + 1, obstacle))
+            former_end_position = end_position
 
             if start == end and checkClosure(obstacle[0], obstacle[-1]):
                 raise ValueError("Obstacles must be open (start and end"
@@ -3247,6 +3320,10 @@ class TankWithObstacles2D(Tank2D):
 
         vertices += new_vertices
         vertexFlags += new_flags
+
+        # ---- Check the orientation of the obstacles ---- #
+        if self.obstacles:
+            self._checkBoundaryPolygon(vertices)
 
         # ---- Check for Special Conditions ---- #
         for vertex in self.special_BC_vertices:

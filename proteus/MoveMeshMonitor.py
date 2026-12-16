@@ -174,13 +174,26 @@ class Coefficients(TransportCoefficients.PoissonEquationCoefficients):
         # nodes to keep fixed
         self.mesh.fixedNodesBoolArray = np.zeros(len(self.mesh.nodeArray), dtype=np.int32)
         # find corner nodes
-        self.mesh.cornerNodes = ms.getCornerNodesTriangle(nodeArray=self.mesh.nodeArray,
-                                                          nodeStarArray=self.mesh.nodeStarArray,
-                                                          nodeStarOffsets=self.mesh.nodeStarOffsets,
-                                                          nodeMaterialTypes=self.mesh.nodeMaterialTypes,
-                                                          nNodes=self.mesh.nNodes_owned)
+        self.mesh.cornerNodes = getCornerNodesTriangle(nodeArray=self.mesh.nodeArray,
+                                                       nodeStarArray=self.mesh.nodeStarArray,
+                                                       nodeStarOffsets=self.mesh.nodeStarOffsets,
+                                                       nodeMaterialTypes=self.mesh.nodeMaterialTypes,
+                                                       nNodes=self.mesh.nNodes_owned,
+                                                       elementNodesArray=self.mesh.elementNodesArray)
         for cn in self.mesh.cornerNodes:
             self.mesh.fixedNodesBoolArray[cn] = 1
+        # MeshSmoothing.cyFindBoundaryDirectionTriangle takes the direction of a boundary node from the last
+        # neighbour with a non-zero material type, whether or not the edge to it is on the boundary: where a
+        # diagonal joins two boundary nodes through the interior (next to the corner of a structured mesh) the
+        # node would be slid off its wall. Such nodes stay fixed, as they were when the corner search returned
+        # them by mistake.
+        if self.nd == 2:
+            for node in getBoundaryNodesWithChords(self.mesh.nodeStarArray,
+                                                   self.mesh.nodeStarOffsets,
+                                                   self.mesh.nodeMaterialTypes,
+                                                   self.mesh.nNodes_owned,
+                                                   self.mesh.elementNodesArray):
+                self.mesh.fixedNodesBoolArray[node] = 1
         if self.fixedNodeMaterialTypes is not None:
             for node in range(len(self.mesh.nodeMaterialTypes)):
                 if self.fixedNodeMaterialTypes[self.mesh.nodeMaterialTypes[node]] == 1:
@@ -555,6 +568,81 @@ class Coefficients(TransportCoefficients.PoissonEquationCoefficients):
         # reverting to grad value within element
         # value = self.model.q[('grad(u)', 0)][eN, 0]
         return value
+
+def getCornerNodesTriangle(nodeArray, nodeStarArray, nodeStarOffsets, nodeMaterialTypes, nNodes, tol=1e-8,
+                           elementNodesArray=None):
+    """
+    Corner nodes of the boundary of a mesh: the nodes with a non-zero material
+    type (boundary or interface nodes) that have two neighbours of non-zero
+    material type that are not on one line through the node. If
+    `elementNodesArray` is given and the elements are triangles, only
+    neighbours along boundary edges (edges of exactly one triangle) count: on
+    a coarse mesh a diagonal can join two boundary nodes through the interior
+    and would turn a straight boundary node into a corner.
+
+    Replaces `proteus.MeshSmoothing.getCornerNodesTriangle`, which compared
+    the cosine of the angle with 1 and -1 exactly (rounding turned straight
+    boundary edges into corners) and appended the node once per non-collinear
+    neighbour (duplicates). Here two edges are collinear when the sine of their
+    angle is below `tol`, and every corner is listed once, in increasing order.
+
+    Returns
+    -------
+    numpy.ndarray of int32 with the corner node numbers.
+    """
+    edgeCount = None
+    if elementNodesArray is not None and np.shape(elementNodesArray)[1] == 3:
+        edgeCount = {}
+        for tri in np.asarray(elementNodesArray):
+            for i in range(3):
+                edge = (min(tri[i], tri[(i+1) % 3]), max(tri[i], tri[(i+1) % 3]))
+                edgeCount[edge] = edgeCount.get(edge, 0)+1
+    corners = []
+    for node in range(nNodes):
+        if nodeMaterialTypes[node] == 0:
+            continue
+        first = None
+        for nOffset in range(nodeStarOffsets[node], nodeStarOffsets[node+1]):
+            neighbour = nodeStarArray[nOffset]
+            if nodeMaterialTypes[neighbour] == 0:
+                continue
+            if edgeCount is not None and edgeCount[(min(node, neighbour), max(node, neighbour))] != 1:
+                continue
+            vec = nodeArray[node, :3] - nodeArray[neighbour, :3]
+            dist = np.linalg.norm(vec)
+            if dist == 0.:
+                continue
+            vec = vec/dist
+            if first is None:
+                first = vec
+            elif np.linalg.norm(np.cross(first, vec)) > tol:
+                corners.append(node)
+                break
+    return np.array(corners, dtype=np.int32)
+
+
+def getBoundaryNodesWithChords(nodeStarArray, nodeStarOffsets, nodeMaterialTypes, nNodes, elementNodesArray):
+    """
+    Nodes of non-zero material type that have a neighbour of non-zero
+    material type through an edge that is not on the boundary (a triangle
+    edge shared by two elements, a chord).
+    """
+    edgeCount = {}
+    for tri in np.asarray(elementNodesArray):
+        for i in range(3):
+            edge = (min(tri[i], tri[(i+1) % 3]), max(tri[i], tri[(i+1) % 3]))
+            edgeCount[edge] = edgeCount.get(edge, 0)+1
+    nodes = []
+    for node in range(nNodes):
+        if nodeMaterialTypes[node] == 0:
+            continue
+        for nOffset in range(nodeStarOffsets[node], nodeStarOffsets[node+1]):
+            neighbour = nodeStarArray[nOffset]
+            if nodeMaterialTypes[neighbour] != 0 and edgeCount[(min(node, neighbour), max(node, neighbour))] != 1:
+                nodes.append(node)
+                break
+    return np.array(nodes, dtype=np.int32)
+
 
 def calculate_areas(x, detJ, weights):
         N_k = len(weights)

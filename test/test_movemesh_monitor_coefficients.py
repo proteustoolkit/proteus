@@ -174,15 +174,47 @@ def test_initializeMesh_sets_up_the_normals_and_fixes_the_corner_nodes():
     fixed = set(np.flatnonzero(mesh.fixedNodesBoolArray).tolist())
     corners = [i for i, p in enumerate(mesh.nodeArray) if np.all(np.isclose(np.abs(p[:2] - 0.5), 0.5))]
     assert len(corners) == 4 and set(corners) <= fixed
-    # the corner search also fixes a few more boundary nodes (where the boundary flag changes), never an interior one
-    for node in fixed:
-        assert np.any(np.isclose(np.abs(mesh.nodeArray[node, :2] - 0.5), 0.5))
-    assert len(fixed) < len(mesh.nodeArray) / 2
-    assert fixed == set(np.unique(mesh.cornerNodes).tolist())
+    # the corner search fixes exactly the four corners, each listed once (it used to return duplicates and straight
+    # boundary nodes where rounding made two collinear edges differ from 1 and -1)
+    assert sorted(mesh.cornerNodes.tolist()) == sorted(corners)
+    # fixed: the corners plus the boundary nodes the Laplace smoother cannot give a boundary direction (a diagonal
+    # joins them to another boundary node through the interior)
+    chords = mmm.getBoundaryNodesWithChords(mesh.nodeStarArray, mesh.nodeStarOffsets, mesh.nodeMaterialTypes,
+                                            mesh.nNodes_owned, mesh.elementNodesArray)
+    assert fixed == set(corners) | set(chords.tolist())
     # unit normals of the three sides of every triangle
     n = np.asarray(mesh.elementBoundaryNormalsArray)
     norms = np.linalg.norm(n[:, :, :2], axis=2)
     npt.assert_allclose(norms[norms > 0], 1., atol=1e-12)
+
+
+@pytest.mark.parametrize('nx,ny', [(5, 4), (7, 7), (11, 6), (9, 13)])
+def test_getCornerNodesTriangle_on_a_generated_mesh_returns_the_four_corners_once(nx, ny):
+    mesh = _mesh(nx, ny)
+    c = _coeff()
+    c.initializeMesh(mesh)
+    corners = [i for i, p in enumerate(mesh.nodeArray) if np.all(np.isclose(np.abs(p[:2] - 0.5), 0.5))]
+    got = np.asarray(mesh.cornerNodes)
+    assert len(got) == len(np.unique(got))
+    assert sorted(got.tolist()) == sorted(corners) and len(corners) == 4
+    # the function itself, same answer
+    again = mmm.getCornerNodesTriangle(mesh.nodeArray, mesh.nodeStarArray, mesh.nodeStarOffsets,
+                                       mesh.nodeMaterialTypes, mesh.nNodes_owned,
+                                       elementNodesArray=mesh.elementNodesArray)
+    assert sorted(again.tolist()) == sorted(corners)
+
+
+def test_getCornerNodesTriangle_keeps_a_bend_of_any_angle_and_skips_a_straight_node_with_rounding():
+    # a polyline 0-1-2-3 of boundary nodes (material type 1) with an interior node 4; node 1 is straight (its two
+    # edges differ from collinear only by 1e-12), node 2 bends by 5 degrees
+    a = np.deg2rad(5.)
+    nodes = np.array([[0., 0., 0.], [1., 1e-12, 0.], [2., 0., 0.], [2. + np.cos(a), np.sin(a), 0.], [1., 1., 0.]])
+    star = {0: [1, 4], 1: [0, 2, 4], 2: [1, 3, 4], 3: [2, 4], 4: [0, 1, 2, 3]}
+    offsets = np.concatenate([[0], np.cumsum([len(star[i]) for i in range(5)])]).astype(np.int32)
+    starArray = np.array([n for i in range(5) for n in star[i]], dtype=np.int32)
+    types = np.array([1, 1, 1, 1, 0], dtype=np.int32)
+    got = mmm.getCornerNodesTriangle(nodes, starArray, offsets, types, 5)
+    assert got.tolist() == [2]
 
 
 def test_initializeMesh_fixes_nodes_by_material_type():
