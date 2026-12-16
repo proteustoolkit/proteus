@@ -67,6 +67,10 @@ PERIODIC_SEAM_REFUSED = frozenset([
 ])
 
 
+class DirichletValueError(RuntimeError):
+    """A Dirichlet value function raised on a boundary point (see :meth:`NF_base.dirichletValue`)."""
+
+
 class NF_base(object):
     #the weak-Dirichlet (Nitsche) penalty grows with the degree of the space (see penaltyOrderFactor)
     penalty_order_scaling = True
@@ -77,6 +81,32 @@ class NF_base(object):
     #that has none imposes its faces strongly, as it always did).
     supportsWeakFaces=True
     hasInterior=True
+
+    def dirichletValue(self, ci, ebNE, k, g, x):
+        """The value of Dirichlet function ``g`` of component ``ci`` at point ``k`` of exterior face ``ebNE``.
+
+        ``g(x, t, n)`` is tried first (a function that takes the normal), then ``g(x, t)``. If both raise,
+        :class:`DirichletValueError` names the model, component, face and point and carries both errors: the
+        first one (the real one, as often as not: a helper of the deck failing) is the ``__cause__``.
+        """
+        t = self.vt.timeIntegration.t
+        try:
+            return g(x, t, numpy.array(self.vt.ebqe['n'][ebNE, k]))
+        except Exception as first:
+            try:
+                return g(x, t)
+            except Exception as second:
+                raise DirichletValueError(
+                    "Dirichlet value of component %d of model %s on exterior face %d (point %d, x = %s, flag %s) "
+                    "raised: %s: %s when called as g(x, t, n); %s: %s when called as g(x, t)"
+                    % (ci, getattr(self.vt, "name", "?"), ebNE, k, numpy.asarray(x), self._faceFlag(ebNE),
+                       type(first).__name__, first, type(second).__name__, second)) from first
+
+    def _faceFlag(self, ebNE):
+        try:
+            return int(self.vt.mesh.elementBoundaryMaterialTypes[self.vt.mesh.exteriorElementBoundariesArray[ebNE]])
+        except Exception:
+            return "?"
 
     @classmethod
     def defaultDirichletKind(cls):
@@ -1126,10 +1156,7 @@ class Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
             for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
                                     list(self.DOFBoundaryConditionsDictList[ci].values()),
                                     list(self.DOFBoundaryPointDictList[ci].values())):
-                try:
-                    self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t, numpy.array(self.vt.ebqe['n'][ebNE,k]))
-                except:
-                    self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+                self.ebqe[('u',ci)][ebNE,k]=self.dirichletValue(ci,ebNE,k,g,x)
 
         for ci in range(self.nc):
             for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
@@ -2378,18 +2405,11 @@ class NavierStokes_Advection_DiagonalUpwind_Diffusion_IIPG_exterior(NF_base):
         self.hasInterior=False
     def setDirichletValues(self,ebqe):
         for ci in range(self.nc):
-            try:
-                self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
-                for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
-                                        list(self.DOFBoundaryConditionsDictList[ci].values()),
-                                        list(self.DOFBoundaryPointDictList[ci].values())):
-                    self.ebqe[('u',ci)][ebNE,k]=g(x, self.vt.timeIntegration.t, numpy.array(self.vt.ebqe['n'][ebNE,k]))
-            except:
-                self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
-                for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
-                                        list(self.DOFBoundaryConditionsDictList[ci].values()),
-                                        list(self.DOFBoundaryPointDictList[ci].values())):
-                    self.ebqe[('u',ci)][ebNE,k]=g(x,self.vt.timeIntegration.t)
+            self.ebqe[('u',ci)].flat[:] = ebqe[('u',ci)].flat[:]
+            for (ebNE,k),g,x in zip(list(self.DOFBoundaryConditionsDictList[ci].keys()),
+                                    list(self.DOFBoundaryConditionsDictList[ci].values()),
+                                    list(self.DOFBoundaryPointDictList[ci].values())):
+                self.ebqe[('u',ci)][ebNE,k]=self.dirichletValue(ci,ebNE,k,g,x)
         for ci in range(self.nc):
             for bci in list(self.periodicBoundaryConditionsDictList[ci].values()):
                 self.ebqe[('u',ci)][bci[0]]=ebqe[('u',ci)][bci[1]]
