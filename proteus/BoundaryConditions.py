@@ -1324,14 +1324,6 @@ class __cppClass_WavesCharacteristics:
         return H
 
 
-def __x_to_cpp(x):
-    cython.declare(xx=double[3])
-    xx[0] = x[0]
-    xx[1] = x[1]
-    xx[2] = x[2]
-    return xx
-
-
 def _point_key(x):
     """Hashable key of a boundary point, the same on the rank that registers it and the ranks that sample for it."""
     x = np.asarray(x, dtype=float).ravel()
