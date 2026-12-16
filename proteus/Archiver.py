@@ -401,7 +401,7 @@ class AR_base(object):
         """
         return self.dataItemFormat == "HDF" or getattr(self, "inline", False)
 
-    def _document_extra(self, with_log):
+    def _document_extra(self, with_log, domain=None):
         """What the ``.ymf`` carries beside the domain: the run's provenance.
 
         Always proteus's version, the rank count and the mode -- what any
@@ -420,6 +420,11 @@ class AR_base(object):
             provenance["version"] = str(__version__)
         except ImportError:
             pass
+        if self.hdfFile is not None:
+            hot_starts, _ = self._replacements(domain)
+            if hot_starts:
+                #a hot start that reaches a time the archive holds replaces that instant: say which
+                provenance["hot_starts"] = hot_starts
         if self.includeLog:
             provenance["command"] = " ".join(sys.argv)
         if with_log and self.includeLog:
@@ -773,7 +778,7 @@ class AR_base(object):
                "0..%d" % (written_by[-1],),
                self.size, len(written_by) or self.size))
 
-    def continue_from(self, tCount):
+    def continue_from(self, tCount, mode=None, state_mode=None):
         """Make the archive continue after step ``tCount``, dropping later ones.
 
         A hot start resumes from the latest step at or before the requested
@@ -784,20 +789,111 @@ class AR_base(object):
         archive, and a later hot start could resume from it. Their grid
         metadata is deleted (the field arrays are replaced as the new run
         reaches them, or left unreferenced). Collective: every rank calls
-        it with the same step.
+        it with the same step. ``mode`` (continue or restart) and ``state_mode`` (full or dofs) of the hot start are
+        recorded with it, when given.
         """
         self.n_datasets = tCount + 1
         self.archived_domain = None
         if self.hdfFile is not None:
+            dropped = set()
             for name in self._collection_names():
                 index = self.n_datasets
                 while True:
                     key = self._metadata_dataset_name(name, index)
                     if key not in self.hdfFile:
                         break
+                    dropped.add(self._metadata_time(self.hdfFile[key]))
                     del self.hdfFile[key]
                     index += 1
+            self._record_hot_start(tCount, sorted(dropped), mode, state_mode)
+            self._seedLiveDocument()
         self.comm.barrier()
+
+    #: HDF5 root attribute holding the hot starts the archive has been through (a JSON list of
+    #: ``{"time", "step", "dropped"}``): the instants a hot start dropped are replaced by the run it
+    #: continues where that run reaches their times. Their times are the datasets
+    #: ``ymf_archive_hot_start_<n>_dropped``.
+    HOT_STARTS_ATTR = "ymf_archive_hot_starts"
+
+    def _metadata_time(self, grid_array):
+        """The time of one stored step."""
+        if self._metadata_version() == 1:
+            return float(self._v1_grids(grid_array)[0])
+        return float(grid_array.attrs["Time"])
+
+    def _hot_starts(self):
+        """The hot-start records of this archive, oldest first, each with its ``dropped`` times."""
+        import json
+        if self.hdfFile is None:
+            return []
+        raw = self.hdfFile.attrs.get(self.HOT_STARTS_ATTR)
+        if raw is None:
+            return []
+        if isinstance(raw, bytes):
+            raw = raw.decode("utf-8")
+        records = json.loads(raw)
+        for n, record in enumerate(records):
+            key = "ymf_archive_hot_start_%d_dropped" % (n,)
+            record["dropped_times"] = ([float(t) for t in self.hdfFile[key][()]] if key in self.hdfFile else [])
+        return records
+
+    def _record_hot_start(self, tCount, dropped, mode=None, state_mode=None):
+        """Remember that a hot start from step ``tCount`` dropped the instants at the times ``dropped``.
+
+        Nothing dropped, nothing recorded (a hot start at the final time leaves the file as it is). The
+        times are kept so that the archive can say, when the continued run is done, which of them it
+        replaced (a time reached again) and which were discarded.
+        """
+        import json
+        if not dropped:
+            return
+        records = self._hot_starts()
+        #the time of the step resumed from: any collection that has it (a space first archived late may not)
+        time = next((self._metadata_time(self.hdfFile[key]) for key in
+                     (self._metadata_dataset_name(name, tCount) for name in self._collection_names())
+                     if key in self.hdfFile), min(dropped))
+        n = len(records)
+        records = [{k: r[k] for k in ("time", "step", "dropped", "mode", "state_mode") if k in r} for r in records]
+        records.append(dict({"time": time, "step": int(tCount), "dropped": len(dropped)},
+                            **{k: v for k, v in (("mode", mode), ("state_mode", state_mode)) if v is not None}))
+        self.hdfFile.create_dataset("ymf_archive_hot_start_%d_dropped" % (n,), data=numpy.asarray(dropped, dtype="f8"))
+        self.hdfFile.attrs[self.HOT_STARTS_ATTR] = json.dumps(records)
+
+    def _replacements(self, domain):
+        """Per hot start: ``{"time", "step", "dropped", "replaced"}``, ``replaced`` of the dropped instants being
+        reached again in ``domain``; and the domain's ``replaced_instants`` as ymf records them."""
+        have = {i["time"] for i in domain["times"]} if domain else set()
+        records, replaced = [], {}
+        for record in self._hot_starts():
+            again = [t for t in record["dropped_times"] if t in have]
+            for t in again:
+                replaced[t] = replaced.get(t, 0) + 1
+            records.append(dict({k: record[k] for k in ("time", "step", "dropped", "mode", "state_mode") if k in record},
+                                replaced=len(again)))
+        return records, [{"time": t, "count": n} for t, n in sorted(replaced.items())]
+
+    def _seedLiveDocument(self):
+        """On a hot start, begin the running document with the instants the run keeps.
+
+        The run appends its own instants to the document; started empty, a run killed after a few steps would
+        leave a document holding none of the history it continues (the HDF5 file would have it, the document of
+        record not). Rewritten whole at close either way.
+        """
+        if not (self.writesDocument and self.writeIncrementalYmf) or self.readOnly:
+            return
+        try:
+            from ymf.archive import write_ymf
+            domain = self.assemble_domain()
+            if not domain or not domain.get("times"):
+                return
+            path = self.documentPath()
+            tmp = path + ".writing"
+            write_ymf(domain, tmp, extra=self._document_extra(with_log=False, domain=domain))
+            os.replace(tmp, path)
+            self._liveYmfStarted = True
+        except Exception as error:
+            logEvent("Could not seed %s with the instants kept by the hot start (%s); the document will be "
+                     "written at close" % (os.path.basename(self.documentPath()), error), level=1)
 
     def _metadata_dataset_name(self, collection_name, index):
         """Name of the HDF5 dataset holding one collection's step metadata."""
@@ -893,7 +989,11 @@ class AR_base(object):
                      % (self.filename,))
             return
         ymf_path = self.documentPath()
-        write_ymf(domain, ymf_path, extra=self._document_extra(with_log=True))
+        if self.hdfFile is not None:
+            _, replaced = self._replacements(domain)
+            if replaced:
+                domain["replaced_instants"] = replaced
+        write_ymf(domain, ymf_path, extra=self._document_extra(with_log=True, domain=domain))
         logEvent("Wrote YMF archive %s (ymf2xmf %s writes an .xmf for viewers)"
                  % (ymf_path, os.path.basename(ymf_path)))
 
