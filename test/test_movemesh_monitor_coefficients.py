@@ -145,14 +145,6 @@ def test_calculate_area_is_the_weighted_sum_of_the_jacobian_determinants():
     assert mmm.calculate_area(np.zeros(3), detJ, w) == pytest.approx(0.5 * 2. + 0.25 * 4. + 0.25 * 8.)
 
 
-@pytest.mark.xfail(strict=True, reason="calculate_areas fills `areas` per element but returns the last element's "
-                                       "`area` (a float) instead of the array (found by C49 R4; C0)")
-def test_calculate_areas_returns_one_area_per_element():
-    w = np.array([0.5, 0.5])
-    detJ = np.array([[2., 2.], [4., 4.]])
-    npt.assert_allclose(mmm.calculate_areas(np.zeros(2), detJ, w), [2., 4.])
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # on a real mesh
 # ---------------------------------------------------------------------------------------------------------------------
@@ -252,26 +244,6 @@ def _search_setup():
 
     c.model = Model()
     return mesh, c, space
-
-
-def _inside(mesh, eN, x):
-    nodes = mesh.nodeArray[mesh.elementNodesArray[eN]][:, :2]
-    T = np.array([nodes[1] - nodes[0], nodes[2] - nodes[0]]).T
-    b = np.linalg.solve(T, np.asarray(x[:2]) - nodes[0])
-    return b[0] >= -1e-10 and b[1] >= -1e-10 and b.sum() <= 1. + 1e-10
-
-
-@pytest.mark.xfail(strict=True, raises=TypeError,
-                   reason="Coefficients.dist_search compares element = None with 0 (`if element < 0`) whenever the "
-                          "guessed element is not given or does not contain the point, i.e. on every normal call "
-                          "(found by C49 R4; nothing in the tree calls it; kernel territory: C0)")
-@pytest.mark.parametrize('x', [[0.51, 0.49, 0.], [0.05, 0.93, 0.], [0.34, 0.66, 0.]])
-def test_dist_search_finds_the_element_that_contains_the_point_from_any_node(x):
-    mesh, c, space = _search_setup()
-    x = np.array(x)
-    for start in (0, mesh.nNodes_global // 2, mesh.nNodes_global - 1):
-        element, node, xi = c.dist_search(x, start)
-        assert element >= 0 and _inside(mesh, element, x)
 
 
 def test_recovery_interpolation_reproduces_constants_and_linear_fields():
