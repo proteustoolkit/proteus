@@ -772,6 +772,12 @@ class LevelModel(OneLevelTransport):
 
         self.setupFieldStrides()
 
+        if self.coefficients.LUMPED_MASS_MATRIX:
+            raise ValueError("NCLS: LUMPED_MASS_MATRIX=True is refused. The lumped-mass path (explicit step with "
+                             "ExplicitLumpedMassMatrix) has no FCT limiting: NCLS has no FCTStep, so it is not the "
+                             "edge-based scheme VOF runs with LUMPED_MASS_MATRIX. Use LUMPED_MASS_MATRIX=False "
+                             "(consistent mass matrix, with or without STABILIZATION_TYPE>0). Whether and how a level "
+                             "set should be limited is studied by C54 (DESIGN_C54_conservative_level_set_study).")
         # mql. Some ASSERTS to restrict the combination of the methods
         if self.coefficients.STABILIZATION_TYPE > 0:
             assert self.timeIntegration.isSSP == True, "If STABILIZATION_TYPE>0, use RKEV timeIntegration within NCLS model"
