@@ -1591,8 +1591,17 @@ class WallFunctions(AuxiliaryVariables.AV_base):
         self.meanV = np.array([u0, u1, u2])
         # projection of u vector over an ortoganal plane to n
         self.tanU = self.meanV - self.meanV * (n**2)
-        # tangential unit vector
-        self.tV = self.tanU/np.sqrt(np.sum(self.tanU**2))
+        # tangential unit vector. A velocity with no tangential part at the y+ point (a flow that starts from rest) has no
+        # direction and 0/0 is NaN in every wall value and in the residual: the direction is then that of the stream
+        # velocity U0, and the zero vector (zero wall velocity) if that has none either.
+        norm = np.sqrt(np.sum(self.tanU**2))
+        if norm > 1.0e-14:
+            self.tV = self.tanU/norm
+        else:
+            U0 = np.asarray(self.U0, dtype=float)
+            tanU0 = U0 - U0 * (n**2)
+            norm0 = np.sqrt(np.sum(tanU0**2))
+            self.tV = tanU0/norm0 if norm0 > 1.0e-14 else np.zeros(3)
 
     def getVariables(self, x, t):
         """
