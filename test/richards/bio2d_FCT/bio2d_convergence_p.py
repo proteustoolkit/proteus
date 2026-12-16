@@ -105,8 +105,17 @@ domain = Domain.PlanarStraightLineGraphDomain(vertices= vertices,
 
 
 if not regularGrid:
-    domain.writePoly('bio2d_N')
+    from proteus import Comm as _Comm
+    _comm = _Comm.get()
+    if _comm.rank() == 0:       # one writer; every rank reads the file after the barrier
+        domain.writePoly('bio2d_N')
+    _comm.barrier()
+    domain.polyfile = 'bio2d_N'     # writePoly sets it on the writer only; the mesher reads it on every rank
     domain = Domain.PlanarStraightLineGraphDomain('bio2d_N')
+    # a domain in the p module is meshed from its MeshOptions; n only chooses the assembly, so the two have to agree.
+    # FCT needs complete rows at owned dofs: node partition with one layer of overlap.
+    domain.MeshOptions.parallelPartitioningType = MeshTools.MeshParallelPartitioningTypes.node
+    domain.MeshOptions.nLayersOfOverlapForParallel = 1
     
 #domain.polyfile="bio2d_n_coarse"
 
