@@ -9,7 +9,7 @@ heta-hw relaxation oscillator reaching a boundary row whose flux does not damp i
 against the equilibrium ghost state (h, hu, hv, h^2, 0, 0) to every open row, as for a weak Dirichlet row.
 
 * with it: the still water ahead of the bore stays at 1 within 1e-2 and errH drops; without it (OPEN_EQ=0) the mode is there;
-* a state in relaxation equilibrium sees no change: he = 0.25 agrees with and without it to 1e-3.
+* a state in relaxation equilibrium sees no change: he = 0.25 agrees with and without it to 1e-2 (4e-6 to 5e-5 measured).
 """
 import pytest
 
@@ -30,7 +30,10 @@ def test_the_precursor_mode_at_the_open_end_is_damped_at_he_0125(run):
 def test_a_coarser_mesh_is_not_changed(run):
     off = run(MODEL="gn", KIND="strong", HE=0.25, TF=2.0, OPEN_EQ=0)
     on = run(MODEL="gn", KIND="strong", HE=0.25, TF=2.0, OPEN_EQ=1)
-    assert abs(on["errH"] - off["errH"]) < 1.0e-3 * off["errH"] + 1.0e-5   # measured 0.028971 against 0.028967
+    # The he = 0.25 bore's errH itself differs by 0.7% between platforms (0.028967 on linux-64, 0.028759 on macOS arm64), and so does
+    # the size of the change: |on - off| measured 4e-6 on linux-64 (0.028971 against 0.028967) and 4.7e-5 on macOS arm64. 1e-2 relative
+    # still separates "not changed" from the he = 0.125 case above, where the term moves errH by 10% (0.0313 against 0.0345).
+    assert abs(on["errH"] - off["errH"]) < 1.0e-2 * off["errH"]
 
 
 def test_two_ranks_give_the_serial_answer_with_the_ghost_state_rows(run):
