@@ -1,11 +1,10 @@
 """The cut-cell (``useExact``) quadrature degree is one table, per order of the velocity space (C0 round 33).
 
-``DispatchTable.QUADRATURE_ORDER_EXACT`` is ``{1: 6, 2: 6}`` and ``TwoPhaseFlowProblem.FESpace`` reads it: before, the two
-repeated the literal 6 (the table's was one number for every order). Degree 7 for P2, which makes the order-4 fit of RANS2P's
-``gf_s`` exact (decided 2026-12-16, D1), is not reachable by this table alone: the kernels are instantiated for the point
-counts of ``ModelFactory.h`` and ``MixedModelFactory.h``, and a degree-7 rule (16 points on a triangle, 7 on a segment) is not
-among them (``abort()`` in ``chooseAndAllocateDiscretization``). The last test pins that, so the day the instantiations exist
-it fails and says to set the entry.
+``DispatchTable.QUADRATURE_ORDER_EXACT`` is ``{1: 6, 2: 7}`` and ``TwoPhaseFlowProblem.FESpace`` reads it: before, the two
+repeated the literal 6 (the table's was one number for every order). Degree 7 for P2 makes the order-4 fit of RANS2P's
+``gf_s`` exact (decided 2026-12-16, D1). The kernels are instantiated for the point counts of ``ModelFactory.h`` and
+``MixedModelFactory.h``; a degree-7 rule (16 points on a triangle, 7 on a segment; 3D: 31 and 12) is among them now, and the
+last test pins that: a model built with a missing instantiation aborts the process in ``chooseAndAllocateDiscretization``.
 """
 import copy
 import os
@@ -79,8 +78,8 @@ def test_a_stated_degree_other_than_the_tables_is_refused_naming_the_order(spec)
         dispatch(_exact(spec, 4), DISC)
 
 
-def test_degree_7_is_not_instantiated_by_the_kernels():
-    """The blocker of D1, measured: the table cannot say 7 while this holds (the model factory aborts the process)."""
+def test_degree_7_is_instantiated_by_the_kernels():
+    """D1: the table says 7 for P2, so the model factories must build it (a missing instantiation aborts the process)."""
     import subprocess
     import sys
     code = ("from proteus import FemTools as ft\n"
@@ -93,4 +92,4 @@ def test_degree_7_is_not_instantiated_by_the_kernels():
         return subprocess.run([sys.executable, "-c", code, str(degree)], capture_output=True, text=True,
                               timeout=600, env=dict(os.environ, OMP_NUM_THREADS="1")).returncode == 0
     assert built(table.QUADRATURE_ORDER_EXACT[1]) and built(6)
-    assert not built(7), "degree 7 is instantiated now: set QUADRATURE_ORDER_EXACT[2] to 7 (D1) and drop this test"
+    assert built(table.QUADRATURE_ORDER_EXACT[2]) and built(7), "degree 7 is not instantiated: the kernels abort in chooseAndAllocateDiscretization"
