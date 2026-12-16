@@ -7,6 +7,7 @@ cimport numpy as np
 cdef extern from "index_type.h":
     ctypedef int proteus_index_t
 from libcpp cimport bool
+from libc.math cimport sqrt
 from proteus.Profiling import logEvent
 
 INDEX_DTYPE = np.dtype('i%d' % sizeof(proteus_index_t))  # dtype of proteus_index_t (index_type.h)
@@ -15,6 +16,39 @@ from proteus cimport MeshSmoothing as ms
 from proteus import Comm
 from proteus.runtime import abort_job
 from mpi4py import MPI
+
+
+# A point lies outside a face of its element if it is behind the face by more than round-off. Nodes of a structured mesh
+# slide along the mesh diagonals, i.e. along element edges, so their distance to the face they move along is zero up to
+# round-off (measured on test/MoveMeshMonitor: 7e-17 to 3e-15 for node 782, 1e-16 for node 442) and its sign depends
+# on how the platform rounds (fused multiply-add on aarch64). The tolerance is relative to the distance from the
+# element barycenter to the face barycenter, of the order of the element's inradius.
+DEF FACE_TOL = 1e-10
+
+cdef inline bint pointBehindFace(double dot, double[:] faceBarycenter, double[:] elementBarycenter) noexcept nogil:
+    cdef double h = sqrt((faceBarycenter[0]-elementBarycenter[0])**2
+                         + (faceBarycenter[1]-elementBarycenter[1])**2
+                         + (faceBarycenter[2]-elementBarycenter[2])**2)
+    return dot < -FACE_TOL*h
+
+def pointInElement(proteus_index_t eN,
+                   double[:] coords,
+                   proteus_index_t[:,:] elementBoundariesArray,
+                   double[:,:,:] elementBoundaryNormalsArray,
+                   double[:,:] elementBoundaryBarycentersArray,
+                   double[:,:] elementBarycentersArray):
+    """True if coords is inside element eN or on its boundary up to round-off (the test of the pseudo-time stepping)."""
+    cdef proteus_index_t j
+    cdef proteus_index_t bb_i
+    cdef double dot
+    for j in range(elementBoundariesArray.shape[1]):
+        bb_i = elementBoundariesArray[eN, j]
+        dot = ((elementBoundaryBarycentersArray[bb_i, 0]-coords[0])*elementBoundaryNormalsArray[eN, j, 0]
+               + (elementBoundaryBarycentersArray[bb_i, 1]-coords[1])*elementBoundaryNormalsArray[eN, j, 1]
+               + (elementBoundaryBarycentersArray[bb_i, 2]-coords[2])*elementBoundaryNormalsArray[eN, j, 2])
+        if pointBehindFace(dot, elementBoundaryBarycentersArray[bb_i], elementBarycentersArray[eN]):
+            return False
+    return True
 
 
 cdef class cCoefficients:
@@ -493,7 +527,7 @@ cdef class cCoefficients:
                                     normal[2] = elementBoundaryNormalsArray[nearestN, j, 2]
                                     bound_bar = elementBoundaryBarycentersArray[bb_i]
                                     dot = (bound_bar[0]-coords[0])*normal[0]+(bound_bar[1]-coords[1])*normal[1]+(bound_bar[2]-coords[2])*normal[2]
-                                    if dot < 0.:
+                                    if pointBehindFace(dot, bound_bar, elementBarycentersArray[nearestN]):
                                         inside_eN = False
                                         try:
                                             raise AssertionError('did not find containing element! coords outside domain?')
@@ -694,7 +728,7 @@ cdef class cCoefficients:
                                     normal[2] = elementBoundaryNormalsArray[nearestN, ii, 2]
                                     bound_bar = elementBoundaryBarycentersArray[bb_i]
                                     dot = (bound_bar[0]-coords[0])*normal[0]+(bound_bar[1]-coords[1])*normal[1]+(bound_bar[2]-coords[2])*normal[2]
-                                    if dot < 0.:
+                                    if pointBehindFace(dot, bound_bar, elementBarycentersArray[nearestN]):
                                         inside_eN = False
                                         try:
                                             raise AssertionError('did not find containing element! coords outside domain??')

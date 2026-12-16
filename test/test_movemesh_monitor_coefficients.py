@@ -258,3 +258,36 @@ def test_recovery_interpolation_reproduces_constants_and_linear_fields():
         nodes = mesh.nodeArray[mesh.elementNodesArray[eN]]
         x = (1. - xi[0] - xi[1]) * nodes[0] + xi[0] * nodes[1] + xi[1] * nodes[2]
         npt.assert_allclose(c.getLevelSetValue(eN, xi), x[0] + 2. * x[1], atol=1e-12)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the containing-element test of the pseudo-time stepping (C50 R1: node 782 of test/MoveMeshMonitor failed it on aarch64)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _element_arrays():
+    from proteus import cMoveMeshMonitor
+    mesh = _mesh(7, 7)
+    _coeff().initializeMesh(mesh)
+    args = (np.asarray(mesh.elementBoundariesArray), np.asarray(mesh.elementBoundaryNormalsArray),
+            np.asarray(mesh.elementBoundaryBarycentersArray), np.asarray(mesh.elementBarycentersArray))
+    return cMoveMeshMonitor.pointInElement, mesh, args
+
+
+def test_a_point_on_an_element_edge_is_inside_whichever_way_round_off_goes():
+    inside, mesh, args = _element_arrays()
+    nodes = mesh.nodeArray[mesh.elementNodesArray[5]]
+    mid = 0.5 * (nodes[0] + nodes[1])                          # the midpoint of an edge
+    out = mid - mesh.elementBarycentersArray[5]
+    out[2] = 0.
+    out /= np.linalg.norm(out)                                 # roughly the outward normal of that edge
+    for shift in (0., 1e-17, 1e-15, 3e-14):
+        assert inside(5, mid + shift * out, *args), shift
+        assert inside(5, mid - shift * out, *args), shift
+    # a point behind the edge by 1e-6 of the element size is outside, and the barycenter is inside
+    assert not inside(5, mid + 1e-6 * out, *args)
+    assert inside(5, mesh.elementBarycentersArray[5].copy(), *args)
+    # the strict test (dot < 0) the pseudo-time stepping used to apply refuses the point 1e-15 beyond the edge
+    n = np.asarray(mesh.elementBoundaryNormalsArray)[5]
+    dots = [np.dot(np.asarray(mesh.elementBoundaryBarycentersArray)[mesh.elementBoundariesArray[5, j]]
+                   - (mid + 1e-15 * out), n[j]) for j in range(3)]
+    assert min(dots) < 0.
