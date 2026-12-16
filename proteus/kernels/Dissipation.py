@@ -299,6 +299,11 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             modelList), "Dissipation: invalid index for self model allowed range: [0,%s]" % len(modelList)
         # self
         self.model = modelList[self.modelIndex]
+        if self.SED_modelIndex is not None and self.VOS_modelIndex is None:
+            raise ValueError(
+                "Dissipation: SED_model={} is set but VOS_model is not. Without the solid-volume-fraction model the "
+                "closure would take this model's own dissipation as the solid fraction (and read its gradient from an "
+                "array of the wrong shape). Pass VOS_model=<index of the vos model> to Dissipation.Coefficients.".format(self.SED_modelIndex))
            
         # redistanced level set
         if self.RD_modelIndex is not None:
@@ -404,7 +409,7 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                 self.ebq_kappa.fill(self.default_kappa)
             #
         if self.VOS_modelIndex is not None:
-            self.vosModel = model[self.VOS_modelIndex ]
+            self.vosModel = modelList[self.VOS_modelIndex]
             self.q_vos = modelList[self.VOS_modelIndex].q[('u', 0)]
             self.grad_vos = modelList[self.VOS_modelIndex].q[('grad(u)', 0)]
             self.ebqe_vos = modelList[self.VOS_modelIndex].ebqe[('u', 0)]
