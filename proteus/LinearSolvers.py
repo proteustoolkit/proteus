@@ -685,6 +685,7 @@ class KSP_petsc4py(LinearSolver):
             self.petsc_L.setValuesLocalCSR(self.csr_rep[0],self.csr_rep[1],self.csr_rep[2],p4pyPETSc.InsertMode.ADD_VALUES)
         self.petsc_L.assemblyBegin()
         self.petsc_L.assemblyEnd()
+        self._clear_failed_preconditioner()
         self.ksp.setOperators(self.petsc_L,self.petsc_L)
         if self.pc_lag_newton:
             self.ksp.getPC().setReusePreconditioner(bool(newton_its))
@@ -695,6 +696,28 @@ class KSP_petsc4py(LinearSolver):
                 self.preconditioner.setUp(self.ksp,newton_its)
         self.ksp.setUp()
         self.ksp.pc.setUp()
+
+    def _clear_failed_preconditioner(self):
+        """Forget a preconditioner whose last set up failed, so the next set up is a fresh one.
+
+        A zero pivot in a factorization (ILU in serial, the block ILU of ASM / block Jacobi in parallel) is recorded in
+        the PC (``getFailedReason``) and in the factor itself, and both survive every later ``setUp`` even when the
+        matrix is good again: ``KSPSolve`` returns ``DIVERGED_PC_FAILED`` with x = inf before it does anything.
+        A Newton iterate that diverges far enough to make a zero pivot (a failed time step) therefore poisoned
+        every retry of the step, and the run ended at u = inf.  ``PCReset`` drops the factors (and the failure)
+        and keeps the type and the options; the set up that follows rebuilds them.
+
+        Only the preconditioners that rebuild themselves from the operator are reset: a field split / Schur /
+        multigrid preconditioner has index sets, python contexts and hierarchies set once at construction that a
+        reset would take away.
+        """
+        if self.preconditioner is not None and not isinstance(self.preconditioner, (petsc_LU, petsc_ASM)):
+            return
+        pc = self.ksp.getPC()
+        reason = pc.getFailedReason()
+        if reason != p4pyPETSc.PC.FailedReason.NOERROR:
+            logEvent("KSP_petsc4py: preconditioner set up failed earlier (PC failed reason %s); resetting it" % (reason,))
+            pc.reset()
 
     def solve(self,u,r=None,b=None,par_u=None,par_b=None,initialGuessIsZero=True):
         if par_b.proteus2petsc_subdomain is not None:
