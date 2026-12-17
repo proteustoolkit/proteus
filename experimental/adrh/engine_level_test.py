@@ -442,7 +442,7 @@ def mcorr_exact_porous_3d():
 
 
 def exact_functor_is_the_regularized_one():
-    print('mcorr_exact / mcorr_theta_exact with Hx, Dx the regularized values = the mcorr / mcorr_theta functors (2D and 3D)')
+    print('mcorr_exact / mcorr_theta_exact with H_phi_phic, D_phi_phic the regularized values = the mcorr / mcorr_theta functors (2D and 3D)')
     rng = np.random.default_rng(11)
     for nS in (2, 3):
         nE, nD = 30, nS + 1
@@ -464,7 +464,7 @@ def exact_functor_is_the_regularized_one():
         Dr = np.where(inside, 0.5 * (1 + np.cos(np.pi * s / eps)) / eps, 0.0)
         for plain, exact, with_theta in (('mcorr', 'mcorr_exact', False), ('mcorr_theta', 'mcorr_theta_exact', True)):
             fa = np.stack([phi, Hv] + ([th] if with_theta else []) + [h], axis=-1)
-            fb = np.stack([Hv] + ([th] if with_theta else []) + [Hr, Dr, h], axis=-1)
+            fb = np.stack([phi, Hv] + ([th] if with_theta else []) + [Hr, Dr, h], axis=-1)       # the spec's reads in order: phi is read, H_phi_phic, D_phi_phic
             Ra, Ja = adrh.generated_galerkin(plain, nS, xn, ue, qp, qw, np.ascontiguousarray(fa))
             Rb, Jb = adrh.generated_galerkin(exact, nS, xn, ue, qp, qw, np.ascontiguousarray(fb))
             check('%dD %s: residual' % (nS, exact), rel(np.asarray(Rb), np.asarray(Ra)), 1e-13)
