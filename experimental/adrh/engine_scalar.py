@@ -124,11 +124,14 @@ def make(adrh, name, tau_lag=False, reference=False):
             lag.last = np.array(lag.now, copy=True)
         out = adrh.generated_supg_lag(*args, lag.last)
         lag.now = np.asarray(out[5])
-        if reference and nS == 2 and bool(d['lag_shockCapturing']) and not porous(d):
-            # an independent numpy transcription of the lagged element residual (the viscosity is the lagged one: numDiffLast)
+        if reference and bool(d['lag_shockCapturing']):
+            # an independent numpy transcription of the lagged element residual (the viscosity is the lagged one: numDiffLast), 2D and 3D,
+            # with the porosity (fields hold the velocity only, then theta, in the porous variants)
             import supg_reference
             element = supg_reference.ncls_element if ncls else supg_reference.vof_element
-            R = element(xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'], float(d['alphaBDF']), aLast=lag.last)
+            kw = {'theta': np.asarray(d['q_porosity'])} if porous(d) else {}
+            R = element(xn, ue, qp, d['dV_ref'], np.ascontiguousarray(d['velocity'][..., :nS]), d['q_m_betaBDF'], d['q_numDiff_u_last'],
+                        float(d['alphaBDF']), aLast=lag.last, **kw)
             lag.ref_worst = max(lag.ref_worst, float(np.abs(out[0] - R).max() / max(np.abs(R).max(), 1e-300)))
             lag.ref_calls += 1
         return out, ue
