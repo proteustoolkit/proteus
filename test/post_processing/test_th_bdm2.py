@@ -51,16 +51,18 @@ def _mpiexec():
 MPIEXEC = _mpiexec()
 
 
-def _run(ranks, cwd, nd, cells, check=True, **controls):
+def _run(ranks, cwd, nd, cells, check=True, helper=HELPER, **controls):
     os.makedirs(str(cwd), exist_ok=True)
-    env = dict(os.environ, OMP_NUM_THREADS="1", ND=str(nd), CELLS=str(cells))
+    env = dict(os.environ, OMP_NUM_THREADS="1", CELLS=str(cells))
+    if nd:
+        env["ND"] = str(nd)
     env.update({k.upper(): str(v) for k, v in controls.items()})
     env.pop("PETSC_OPTIONS", None)   # the harness pins the partition itself; an option left unused makes PETSc print
     env.setdefault("FI_PROVIDER", "tcp")
     env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
     env.setdefault("PRTE_MCA_rmaps_default_mapping_policy", ":oversubscribe")
     env["PYTHONPATH"] = os.pathsep.join([p for p in sys.path if p] + [env.get("PYTHONPATH", "")]).strip(os.pathsep)
-    argv = [sys.executable, HELPER] if ranks == 1 else [MPIEXEC, "-n", str(ranks), sys.executable, HELPER]
+    argv = [sys.executable, helper] if ranks == 1 else [MPIEXEC, "-n", str(ranks), sys.executable, helper]
     out = subprocess.run(argv, capture_output=True, text=True, timeout=900, env=env, cwd=str(cwd))
     if not check:
         return out
@@ -143,3 +145,55 @@ def test_the_bdm2_dofs_survive_the_archive_bit_for_bit(tmp_path, nd, cells, stud
     assert [a["layout"] for a in r["archive"]] == ["mpio", "serial", "per-rank"], r
     for a in r["archive"]:
         assert a["dof_bits_equal"] and a["field_bits_equal"] and a["field_max_abs_difference"] == 0.0, (a, r)
+
+
+# Kovasznay flow: the physics and numerics are what ymf_run --emit-pn writes for the Taylor-Hood discretization of the
+# spec of the dispatch tests; the pressure is component 2 there, so the continuity equation is not the first component.
+KOVASZNAY = os.path.join(os.path.dirname(HERE), "dispatch", "kovasznay_vector.ymf")
+KOV_HELPER = os.path.join(HERE, "kov_bdm2_mpi.py")
+
+
+@pytest.fixture(scope="module")
+def kovasznay(tmp_path_factory):
+    pytest.importorskip("ymf.symbolic")
+    pytest.importorskip("strictyaml")
+    out = tmp_path_factory.mktemp("kovasznay")
+    code = "import sys; from proteus.cli import ymfrun; sys.exit(ymfrun.main(sys.argv[1:]))"
+    env = dict(os.environ, OMP_NUM_THREADS="1")
+    env.pop("PETSC_OPTIONS", None)
+    run = subprocess.run([sys.executable, "-c", code, KOVASZNAY, "--discretization", "taylor_hood", "--cells", "8",
+                          "--emit-pn", "--outdir", str(out)], capture_output=True, text=True, timeout=900, env=env,
+                         cwd=str(out))
+    stems = [f[:-len("_p.py")] for f in os.listdir(str(out)) if f.endswith("_p.py")]
+    if run.returncode != 0 and "unexpected keyword argument" in run.stderr:
+        pytest.skip("the installed ymf is older than the runner needs")
+    assert run.returncode == 0 and len(stems) == 1, run.stdout[-2000:] + run.stderr[-2000:]
+    return dict(kov_dir=out, kov_stem=stems[0])
+
+
+def _kov(ranks, cwd, emitted, cells, **controls):
+    return _run(ranks, cwd, None, cells, helper=KOV_HELPER, **dict(emitted, **controls))
+
+
+def test_kovasznay_balances_each_element_and_converges_at_third_order(tmp_path, kovasznay):
+    cells = (8, 16, 32)
+    runs = [_kov(1, tmp_path / str(c), kovasznay, c) for c in cells]
+    for r in runs:
+        assert r["family"] == "bdm2" and r["conserved_component"] == 2 and r["bdm_component"] == 0, r
+        assert r["max_element_flux_imbalance"] < 1e-11, r
+        assert r["max_element_flux_imbalance_galerkin"] > 1e-5, r       # the Galerkin velocity does not balance
+        assert r["normal_defect"] < 1e-12, r
+    for key in ("l2_galerkin", "l2_postprocessed"):
+        e = [r[key] for r in runs]
+        rate = np.log(e[-2] / e[-1]) / np.log(2.0)
+        assert 2.9 < rate < 3.3, (key, e, rate)
+
+
+@pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
+def test_kovasznay_on_two_ranks_gives_the_serial_errors(tmp_path, kovasznay):
+    serial = _kov(1, tmp_path / "1", kovasznay, 16)
+    parallel = _kov(2, tmp_path / "2", kovasznay, 16)
+    assert min(parallel["owned_per_rank"]) > 0 and parallel["ghost_nodes"] > 0, parallel
+    assert parallel["max_element_flux_imbalance"] < 1e-11 and parallel["normal_defect"] < 1e-12, parallel
+    for key in ("l2_galerkin", "l2_postprocessed"):
+        assert abs(serial[key] - parallel[key]) < 1e-9 * serial[key], (key, serial, parallel)
