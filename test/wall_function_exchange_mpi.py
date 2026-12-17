@@ -56,6 +56,12 @@ def model(fields):
 
 flow = model([func(fk), func(fu), func(fv)])    # u[0] = kappa, u[1], u[2] = velocity
 kap = model([func(fk)])
+# the dissipation model: no wall function of its own; its residual (kernels/Dissipation.py) starts with the exchange, and it
+# finds the wall function of the flow model by the velocity dofs it reads
+dis = model([func(fk)])
+dis.levelModelList[0].coefficients = SimpleNamespace(Closure_0_model=None, Closure_1_model=None,
+                                                     velocity_dof_u=flow.levelModelList[0].u[1].dof)
+dis.levelModelList[0].getResidual = lambda u, r: bc.exchangeWallValues(dis.levelModelList[0])
 Yplus, U0 = 30.0, [1.0, 0.0, 0.0]
 kw = bc.kWall(Y=Y, Yplus=Yplus, nu=1e-6)
 wall = bc.WallFunctions(turbModel='ke', kWall=kw, Y=Y, Yplus=Yplus, U0=U0, nu=1e-6)
@@ -83,8 +89,30 @@ X = np.asarray(sub.nodeArray)
 pts = [np.array([1.0, float(y), 0.0]) for y in sorted(set(X[np.abs(X[:, 0] - 1.0) < 1e-12][:, 1])) if 1e-9 < y < 1.0 - 1e-9]
 for x in pts:
     wall.get_u_dirichlet(x, 0.0, n)          # t = 0: the points are registered
+if os.environ.get("UNRESOLVED"):
+    # a wall point outside the mesh of every rank (a wall point and normal that do not belong to the domain): the exchange refuses
+    # on every rank, naming it, instead of falling back to a lookup that cannot find it
+    wall.get_u_dirichlet(np.array([7.0, 7.0, 0.0]), 0.0, np.array([1.0, 0.0]))
+    msg = None
+    try:
+        if comm.size() == 1:
+            wall.get_u_dirichlet(np.array([7.0, 7.0, 0.0]), 1.0, np.array([1.0, 0.0]))   # serial: the lookup itself refuses
+        else:
+            flow.levelModelList[0].getResidual(SV, None)
+    except RuntimeError as e:
+        msg = str(e)
+    json.dump({"rank": rank, "size": comm.size(), "refused": msg}, open(os.path.join(out, "result_r%d.json" % rank), "w"))
+    raise SystemExit(0)
 flow.levelModelList[0].getResidual(SV, None)   # collective: the exchange, when on
 kap.levelModelList[0].getResidual(SK, None)
+
+# The dissipation residual: kappa has moved since the kappa residual (SK -> SK2, as the dofs of the converged model are in a
+# serial run when the dissipation model solves); the dissipation wall value is of the current kappa, not of the last residual's
+SK2 = 5.0
+kap.levelModelList[0].setUnknowns(SK2)
+if not os.environ.get("NODISEXCHANGE"):
+    dis.levelModelList[0].getResidual(None, None)  # collective
+kwr.getKappa = lambda x, t, xi, el, rk: abs(SK2 * fk(yplus(x)))
 err = {"u": 0.0, "v": 0.0, "k": 0.0, "eps": 0.0}
 t = 1.0
 for x in pts:

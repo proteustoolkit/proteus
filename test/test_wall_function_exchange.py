@@ -27,7 +27,7 @@ def _mpiexec():
 MPIEXEC = _mpiexec()
 
 
-def _run(ranks, cwd, noexchange=False):
+def _run(ranks, cwd, noexchange=False, **extra):
     env = dict(os.environ, OMP_NUM_THREADS="1", OUT=str(cwd))
     env.setdefault("FI_PROVIDER", "tcp")
     env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
@@ -36,6 +36,7 @@ def _run(ranks, cwd, noexchange=False):
     env["PETSC_OPTIONS"] = "-mat_partitioning_type current"
     if noexchange:
         env["NOEXCHANGE"] = "1"
+    env.update(extra)
     argv = [sys.executable, HELPER] if ranks == 1 else [MPIEXEC, "-n", str(ranks), sys.executable, HELPER]
     out = launch_output.run(argv, cwd=cwd, env=env, timeout=900)
     results = [json.load(open(os.path.join(cwd, f))) for f in sorted(os.listdir(cwd)) if f.startswith("result_")]
@@ -55,3 +56,21 @@ def test_wall_values_match_the_exact_field(tmp_path, ranks):
 @pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
 def test_control_rank_local_lookup_differs(tmp_path):
     assert max(max(r["err"].values()) for r in _run(2, tmp_path, noexchange=True)) > 1.0e-4
+
+
+@pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
+def test_dissipation_residual_samples_the_current_iterates(tmp_path):
+    """The dissipation model's residual exchanges too: its wall value is of the kappa of now, not of the last kappa residual."""
+    for r in _run(2, tmp_path):
+        assert r["err"]["eps"] < 1.0e-9, r
+    assert max(r["err"]["eps"] for r in _run(2, tmp_path, NODISEXCHANGE="1")) > 1.0e-4
+
+
+@pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_wall_point_outside_every_mesh_is_refused(tmp_path, ranks):
+    """A wall point whose y+ point is in no element of any rank at any relaxation is refused on every rank, naming it."""
+    results = _run(ranks, tmp_path, UNRESOLVED="1")
+    assert len(results) == ranks
+    for r in results:
+        assert r["refused"] is not None and "no element" in r["refused"] and "7.0" in r["refused"], r

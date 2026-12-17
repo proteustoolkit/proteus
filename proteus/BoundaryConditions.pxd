@@ -215,5 +215,3 @@ cdef class __cppClass_WavesCharacteristics:
     cdef double __cpp_calculate_vof(self, double* x, double t)
     @cython.locals(H=double)
     cdef double __cpp_calculate_smoothing_H(self, double phi)
-
-cdef double* __x_to_cpp(double[:])
