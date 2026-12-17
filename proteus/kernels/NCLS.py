@@ -274,7 +274,6 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
                  useMetrics=0.0,
                  sc_uref=1.0,
                  sc_beta=1.0,
-                 waterline_interval=-1,
                  movingDomain=False,
                  PURE_BDF=False,
                  # PARAMETERS FOR EV
@@ -327,7 +326,6 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
         self.checkMass = checkMass
         self.sc_uref = sc_uref
         self.sc_beta = sc_beta
-        self.waterline_interval = waterline_interval
         self.nullSpace = nullSpace
         if initialize:
             self.initialize()
@@ -772,6 +770,12 @@ class LevelModel(OneLevelTransport):
 
         self.setupFieldStrides()
 
+        if self.coefficients.LUMPED_MASS_MATRIX:
+            raise ValueError("NCLS: LUMPED_MASS_MATRIX=True is refused. The lumped-mass path (explicit step with "
+                             "ExplicitLumpedMassMatrix) has no FCT limiting: NCLS has no FCTStep, so it is not the "
+                             "edge-based scheme VOF runs with LUMPED_MASS_MATRIX. Use LUMPED_MASS_MATRIX=False "
+                             "(consistent mass matrix, with or without STABILIZATION_TYPE>0). Whether and how a level "
+                             "set should be limited is studied by C54 (DESIGN_C54_conservative_level_set_study).")
         # mql. Some ASSERTS to restrict the combination of the methods
         if self.coefficients.STABILIZATION_TYPE > 0:
             assert self.timeIntegration.isSSP == True, "If STABILIZATION_TYPE>0, use RKEV timeIntegration within NCLS model"
@@ -895,8 +899,6 @@ class LevelModel(OneLevelTransport):
         if self.mesh.nodeVelocityArray is None:
             self.mesh.nodeVelocityArray = np.zeros(self.mesh.nodeArray.shape, 'd')
 
-        self.waterline_calls = 0
-        self.waterline_prints = 0
 
     # mwf these are getting called by redistancing classes,
     def calculateCoefficients(self):
@@ -1603,73 +1605,6 @@ class LevelModel(OneLevelTransport):
 
     def calculateAuxiliaryQuantitiesAfterStep(self):
         pass
-
-    def computeWaterline(self, t):
-        self.waterline_calls += 1
-        if self.coefficients.waterline_interval > 0 and self.waterline_calls % self.coefficients.waterline_interval == 0:
-            self.waterline_npoints = np.zeros((1,), 'i')
-            self.waterline_data = np.zeros((self.mesh.nExteriorElementBoundaries_global, self.nSpace_global), 'd')
-            argsDict = cArgumentsDict.ArgumentsDict()
-            argsDict["wlc"] = self.waterline_npoints
-            argsDict["waterline"] = self.waterline_data
-            argsDict["mesh_trial_ref"] = self.u[0].femSpace.elementMaps.psi
-            argsDict["mesh_grad_trial_ref"] = self.u[0].femSpace.elementMaps.grad_psi
-            argsDict["mesh_dof"] = self.mesh.nodeArray
-            argsDict["mesh_velocity_dof"] = self.mesh.nodeVelocityArray
-            argsDict["MOVING_DOMAIN"] = self.MOVING_DOMAIN
-            argsDict["mesh_l2g"] = self.mesh.elementNodesArray
-            argsDict["dV_ref"] = self.elementQuadratureWeights[('u', 0)]
-            argsDict["u_trial_ref"] = self.u[0].femSpace.psi
-            argsDict["u_grad_trial_ref"] = self.u[0].femSpace.grad_psi
-            argsDict["u_test_ref"] = self.u[0].femSpace.psi
-            argsDict["u_grad_test_ref"] = self.u[0].femSpace.grad_psi
-            argsDict["mesh_trial_trace_ref"] = self.u[0].femSpace.elementMaps.psi_trace
-            argsDict["mesh_grad_trial_trace_ref"] = self.u[0].femSpace.elementMaps.grad_psi_trace
-            argsDict["dS_ref"] = self.elementBoundaryQuadratureWeights[('u', 0)]
-            argsDict["u_trial_trace_ref"] = self.u[0].femSpace.psi_trace
-            argsDict["u_grad_trial_trace_ref"] = self.u[0].femSpace.grad_psi_trace
-            argsDict["u_test_trace_ref"] = self.u[0].femSpace.psi_trace
-            argsDict["u_grad_test_trace_ref"] = self.u[0].femSpace.grad_psi_trace
-            argsDict["normal_ref"] = self.u[0].femSpace.elementMaps.boundaryNormals
-            argsDict["boundaryJac_ref"] = self.u[0].femSpace.elementMaps.boundaryJacobians
-            argsDict["nElements_global"] = self.mesh.nElements_global
-            argsDict["useMetrics"] = self.coefficients.useMetrics
-            argsDict["alphaBDF"] = self.timeIntegration.alpha_bdf
-            argsDict["lag_shockCapturing"] = self.shockCapturing.lag
-            argsDict["shockCapturingDiffusion"] = self.shockCapturing.shockCapturingFactor
-            argsDict["sc_uref"] = self.coefficients.sc_uref
-            argsDict["sc_alpha"] = self.coefficients.sc_beta
-            argsDict["u_l2g"] = self.u[0].femSpace.dofMap.l2g
-            argsDict["r_l2g"] = self.l2g[0]['freeGlobal']
-            argsDict["elementDiameter"] = self.mesh.elementDiametersArray
-            argsDict["u_dof"] = self.u[0].dof
-            argsDict["u_dof_old"] = self.u_dof_old
-            argsDict["velocity"] = self.coefficients.q_v
-            argsDict["q_m"] = self.timeIntegration.m_tmp[0]
-            argsDict["q_u"] = self.q[('u', 0)]
-            argsDict["q_n"] = self.q[('grad(u)', 0)]
-            argsDict["q_dH"] = self.q[('dH_sge', 0, 0)]
-            argsDict["q_m_betaBDF"] = self.timeIntegration.beta_bdf[0]
-            argsDict["cfl"] = self.q[('cfl', 0)]
-            argsDict["q_numDiff_u"] = self.shockCapturing.numDiff[0]
-            argsDict["q_numDiff_u_last"] = self.shockCapturing.numDiff_last[0]
-            argsDict["offset_u"] = self.offset[0]
-            argsDict["stride_u"] = self.stride[0]
-            argsDict["nExteriorElementBoundaries_global"] = self.mesh.nExteriorElementBoundaries_global
-            argsDict["exteriorElementBoundariesArray"] = self.mesh.exteriorElementBoundariesArray
-            argsDict["elementBoundaryElementsArray"] = self.mesh.elementBoundaryElementsArray
-            argsDict["elementBoundaryLocalElementBoundariesArray"] = self.mesh.elementBoundaryLocalElementBoundariesArray
-            argsDict["elementBoundaryMaterialTypes"] = self.mesh.elementBoundaryUserFlags
-            argsDict["ebqe_velocity_ext"] = self.coefficients.ebqe_v
-            argsDict["isDOFBoundary_u"] = BoundaryKinds.kernelIsDOFBoundary(self, 0)
-            argsDict["ebqe_bc_u_ext"] = self.numericalFlux.ebqe[('u', 0)]
-            argsDict["ebqe_u"] = self.ebqe[('u', 0)]
-            self.ncls.calculateWaterline(argsDict)
-            from proteus import Comm
-            comm = Comm.get()
-            filename = os.path.join(self.coefficients.opts.dataDir,  "waterline." + str(comm.rank()) + "." + str(self.waterline_prints))
-            np.save(filename, self.waterline_data[0:self.waterline_npoints[0]])
-            self.waterline_prints += 1
 
     def updateAfterMeshMotion(self):
         pass

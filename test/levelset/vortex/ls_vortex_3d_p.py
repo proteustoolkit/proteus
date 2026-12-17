@@ -68,7 +68,6 @@ class UnitSquareVortex(NCLS.Coefficients):
     def __init__(self,useHJ=False,epsFact=1.5,checkMass=False,
                  RD_model=None,
                  useMetrics=0.0,sc_uref=1.0,sc_beta=1.0):
-        self.waterline_interval=-1
         self.epsFact=epsFact
         self.useHJ = useHJ
         self.RD_modelIndex=RD_model
@@ -199,7 +198,6 @@ if applyRedistancing:
 else:
     RD_model=None
 coefficients = UnitSquareVortex(useHJ=True,epsFact=epsFactHeaviside,checkMass=checkMass,RD_model=RD_model)
-coefficients.waterline_intervale=-1
 coefficients.variableNames=['u']
 
 #now define the Dirichlet boundary conditions

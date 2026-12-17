@@ -67,7 +67,6 @@ class UnitSquareRotation(NCLS.Coefficients):
     def __init__(self,useHJ=False,epsFact=1.5,checkMass=False,
                  RD_model=None,
                  useMetrics=0.0,sc_uref=1.0,sc_beta=1.0):
-        self.waterline_interval=-1
         self.epsFact=epsFact
         self.useHJ = useHJ
         self.RD_modelIndex=RD_model

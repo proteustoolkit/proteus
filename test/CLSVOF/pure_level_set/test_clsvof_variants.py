@@ -26,6 +26,8 @@ from . import clsvof, clsvof_n, clsvof_p, parameters
 VARIANTS = {
     "default": dict(),
     "metrics1": dict(computeMetrics=1),
+    "spinup": dict(doSpinUpStep=True),
+    "metrics2": dict(computeMetrics=2),
     "metrics3": dict(computeMetrics=3),
     "useMetrics": dict(useMetrics=1),
     "lambda": dict(lambdaFact=0.5),
@@ -80,7 +82,7 @@ def _metrics(files, kind):
     return files[name[0]].strip().split("\n")
 
 
-@pytest.mark.parametrize("name", ["metrics1", "metrics3"])
+@pytest.mark.parametrize("name", ["metrics1", "metrics2", "metrics3"])
 def test_metrics_only_write_diagnostics_the_solution_is_unchanged(run, name):
     np.testing.assert_array_equal(run(name)[0], run("default")[0])
     assert run("default")[2] == {}                         # and a default run writes no metrics file
@@ -150,9 +152,6 @@ def test_the_spin_up_system_is_the_l2_projection_of_the_initial_condition(opts, 
     np.testing.assert_allclose(M @ u, r, atol=1e-12)
 
 
-@pytest.mark.xfail(strict=True, reason="CLSVOFNewton.solve never calls spinUpStep (the only caller, solveOldMethod, "
-                                       "was deleted by C49 closeout; nothing called it): doSpinUpStep=True changes "
-                                       "nothing in a run (found by C49 R4; kernel territory: C0)")
 def test_doSpinUpStep_takes_the_spin_up_step_in_a_run(opts, tmp_path):
     from proteus.kernels import CLSVOF
     calls = []
@@ -162,7 +161,14 @@ def test_doSpinUpStep_takes_the_spin_up_step_in_a_run(opts, tmp_path):
         _run(opts, str(tmp_path), "spinup_run", doSpinUpStep=True)
     finally:
         CLSVOF.LevelModel.assembleSpinUpSystem = original
-    assert sum(calls) == 1
+    assert sum(calls) == 1                                 # once, however many steps the run takes
+
+
+def test_doSpinUpStep_starts_the_run_from_the_projected_initial_condition(run):
+    default, spun = run("default")[0], run("spinup")[0]
+    assert np.abs(spun - default).max() > 1e-3              # the L2 projection is not the nodal interpolant: another field
+    assert np.linalg.norm(spun - default) < 0.05 * np.linalg.norm(default)      # and stays close to the default
+    assert np.all(np.isfinite(spun))
 
 
 def test_use_metrics_and_lambda_factor_change_the_solution_and_keep_it_bounded(run):
@@ -175,18 +181,20 @@ def test_use_metrics_and_lambda_factor_change_the_solution_and_keep_it_bounded(r
         assert np.all(np.isfinite(u)) and u.min() > -1.0 and u.max() < 0.2
 
 
-@pytest.mark.xfail(strict=True, raises=NameError,
-                   reason="CLSVOF.py uses math.sqrt in preStep (computeMetrics=2, the per-step metrics) without "
-                          "importing math: the option cannot run (found by C49 R4; kernel territory: C0)")
-def test_metrics_2_per_step_diagnostics_run(opts, tmp_path):
-    u, _, files = _run(opts, str(tmp_path), "metrics2", computeMetrics=2)
-    assert len(_metrics(files, "metricsAtETS")) > 1
+def test_metrics_2_per_step_diagnostics_run(run):
+    u, _, files = run("metrics2")
+    lines = _metrics(files, "metricsAtETS")
+    columns = ["time", "time_step", "newton_iterations_stage1", "newton_iterations_stage2", "global_R", "global_sR",
+               "global_V_err", "global_sV_err", "global_D_err"]
+    assert lines[0].split(",") == columns
+    assert len(lines) > 7                                   # one row per time step
+    rows = np.array([[float(x) for x in l.split(",")] for l in lines[1:]])   # plain numbers: float() reads every field
+    assert rows.shape[1] == len(columns)
+    assert np.all(np.diff(rows[:, 0]) > 0) and rows[-1, 0] == pytest.approx(0.1, rel=1e-6)
+    assert np.all(rows[:, 1] > 0) and np.all(rows[:, 4] >= 0) and np.all(rows[:, 7] < 1e-6)
+    np.testing.assert_array_equal(u, run("default")[0])         # diagnostics only
 
 
-@pytest.mark.xfail(strict=True, raises=ValueError,
-                   reason="CLSVOF writes the metrics files with repr(): under numpy 2 the values are "
-                          "'np.float64(1.5e-12)' (not a number to the next reader) and the time column is "
-                          "repr(t)[:4] ('1e-0' for t = 1e-05) (found by C49 R4; kernel territory: C0)")
 def test_the_per_step_metrics_file_is_plain_csv_with_the_time_of_each_step(run):
     lines = _metrics(run("metrics1")[2], "metricsAtETS")
     assert lines[0] == "time,global_sV_err"

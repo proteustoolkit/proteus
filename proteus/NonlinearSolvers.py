@@ -1651,6 +1651,15 @@ class CLSVOFNewton(Newton):
         self.F.u_dof_old[:] = self.F.u[0].dof
 
     def solve(self,u,r=None,b=None,par_u=None,par_r=None):
+        # ******************************************** #
+        # *************** SPIN UP STEP *************** #
+        # ******************************************** #
+        # the L2 projection of the initial condition (high order with Bernstein polynomials), once
+        if self.F.coefficients.doSpinUpStep and not self.F.spinUpStepTaken:
+            logEvent("***** Spin up step for CLSVOF model *****",level=2)
+            self.F.spinUpStepTaken=True
+            self.spinUpStep(u,r,b,par_u,par_r)
+
         if self.F.coefficients.disc_ICs:
             self.spinup_for_disc_ICs(u,r,b,par_u,par_r)
             self.F.coefficients.disc_ICs=False
