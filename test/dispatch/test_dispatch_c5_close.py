@@ -243,3 +243,26 @@ def test_a_word_one_system_does_not_run_is_refused_by_name_before_anything_runs(
     assert not [f for f in os.listdir(str(folder)) if f.endswith(".h5")]       # nothing was solved
 
 
+# ---- (c) `trace` (and `only`) in an ADR problem -----------------------------------------------------------
+
+def _adr_problem_of_kovasznay():
+    from ymf.closure import load, plain
+    from ymf.symbolic import adr_problem
+    doc, _, _ = load(os.path.join(HERE, "kovasznay_vector.ymf"))
+    return adr_problem(plain(doc))
+
+
+@pytest.mark.parametrize("word, value", [
+    ("trace", {"of": "v", "via": "other", "at": "previous_step"}),
+    ("only", "inflow"),
+])
+def test_an_adr_problem_carrying_a_word_its_readers_do_not_take_is_refused_by_name(word, value):
+    from proteus.ADRProblem import physics
+    problem = _adr_problem_of_kovasznay()
+    physics(problem, "kovasznay")                                   # as ymf gives it: builds
+    problem = copy.deepcopy(problem)
+    problem["dirichlet"][0][word] = value
+    with pytest.raises(ValueError, match=r"dirichlet condition on .*\(%s: .*it was not run" % word):
+        physics(problem, "kovasznay")
+
+
