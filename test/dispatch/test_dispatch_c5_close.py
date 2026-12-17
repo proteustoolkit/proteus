@@ -302,3 +302,14 @@ def test_a_weak_condition_on_a_model_no_family_covers_says_where_it_waits():
         dispatch(doc, ENTRY)
 
 
+# ---- (e) the sdist.yml comment on ymf -----------------------------------------------------------------------
+
+def test_the_sdist_comment_on_ymf_names_no_version_that_can_go_stale():
+    """The workflow's comment said ``ymf >=0.3.1`` while the environment files' floor moved on (0.3.4, 0.3.5, ...):
+    it points at the files' ``ymf >=`` entry instead, and says nothing about a number."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    text = open(os.path.join(root, ".github", "workflows", "sdist.yml"), encoding="utf-8").read()
+    comment = [l for l in text.splitlines() if l.lstrip().startswith("#") and "ymf" in l and "PyPI" in l]
+    assert comment, "the comment on where ymf comes from is gone"
+    assert not [l for l in comment if re.search(r"ymf\s*>=?\s*[0-9]", l)], comment
+    assert "environment files" in " ".join(comment)
