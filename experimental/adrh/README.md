@@ -1058,3 +1058,24 @@ relative (`q_numDiff_u` of the not-lagged start-up calls, which are tiny numbers
   (scatter into the CSR arrays, point data) costs what the C++ kernels save on VOF and loses on NCLS/RDLS/MCorr, as in 2D; the two wall times differ by the run-to-run noise of a shared machine (the engine run
   was the lighter one), not by the kernels.
 * he = 0.1 (8 ranks, 30 steps): VOF 1.2e-12, NCLS 6.5e-13, RDLS 6.5e-13, MCorr 9.2e-11 (4.1e-15 absolute); 88 / 118 / 94 / 64 calls all answered; kernel-call time VOF 5.2 vs 4.5, NCLS 5.9 vs 6.1, RDLS 3.3 vs 3.8, MCorr 1.8 vs 1.7 s of 184 vs 173 s.
+
+## Close-out of C19: the generated-kernel tails (row B2, wave closeout, 2026-12-17)
+
+* **3D `_sglag` porosity variants** (`vof_theta_sglag_3d`, `vof_theta_unlagged_sglag_3d`). `supg_reference.py` (the independent numpy transcription of the lagged scalar SUPG
+  element) is now dimension-generic and carries the porosity; `engine_scalar.py`'s `ENGINE_LAG_REFERENCE=1` check runs in 3D and with a porosity. `generator_test.py`
+  `vof_porosity_reference`: 2D 6.8e-16, 3D 9.1e-16 against the transcription (theta varying, `aLast != a`); `aLast = a` bitwise the unlagged functor; Jacobian vs central differences 3.5e-10.
+  In the run (`damBreakLevelSet3D`, he 0.2, T 0.2, porosity 0.7 to 1.0, `ENGINE_TAU_LAG=1`): 42 (1 rank) / 44 per rank (4 ranks) lagged element residuals vs the transcription 1.9e-14 / 2.9e-14.
+  There are still no 3D NCLS `_sglag` variants (a lagged NCLS call in 3D stays proteus's).
+* **RANS2P porosity** (`porous_flow_{proteus,unlagged,alias,sc_alias}_2d`, `porous_flow_proteus_3d`; `make_inputs.py write_porous_flows`: the flow variants on the porous spec, theta read
+  `via: driver`, proteus's `q_porosity` and `ebqe_porosity_ext`). ymf writes the pressure force of a porous momentum row, theta grad p, as a Hamiltonian and the continuity row as
+  div(theta v): `generate.py` takes a Hamiltonian linear in the gradients in a momentum equation (`T.H`, `T.dH`; `evaluate` now also gets the gradients `gU`), `vms.h` adds it to the
+  weak form and to the ASGS operator A, and divides the density out of the non-conservative rewrite by the continuity coefficient (theta; 1 without a porosity: every old functor is unchanged to
+  rounding, `flow_proteus` vs `porous_flow_proteus` at theta = 1 1.4e-14). One convention is proteus's, not the spec's: the pressure Dirichlet face term is `n (p_bc - p)` without the porosity
+  (`vms_faces.h` divides `dH` by theta there). `vms_test.py` 5: residual 3.3e-16, Jacobian 2.3e-16, faces 5.1e-15 / 3.8e-14 against the hand-written `rans2p.h` (theta 0.5 to 1 at the points and faces), 3D 8e-17 / 1.2e-16.
+  `engine_kernel.py` answers a call with a porosity by the porous functor (the refusal and the `q_porosity == 1` assert are gone).
+* **A 3D RANS2P fixture** (`rans2p3d_damBreak_he0.4.npz`, `vof_capture.py he=0.4 T=0.05 model=rans2p case=3d`: proteus's first RANS2P Newton iteration of `damBreakLevelSet3D`, 988 tetrahedra,
+  1.7 MB; `rans2p3d_test.py`, ctest `gen_rans2p3d_test`). The hand-written `rans2p.h` reproduces proteus's 3D kernel (residual and Jacobian, elements and faces) to 1.9e-16 / 2.8e-16, boundary flux 0,
+  the engine's residual at proteus's next iterate 1.2e-14; the generated `flow_proteus_gz_3d` (the 3D deck's gravity is along z: `make_inputs.redimension(vertical_z=True)`) to 3.6e-16 / 2.7e-16 / 4.6e-14.
+* **CI**: `adrh.yml` gets a `generator` job (ymf at `ADRH_YMF_REF`, default v0.3.8: `regenerate.sh`, then `git diff --exit-code` on `generated.h` and `generator/inputs`); the generator's
+  tests are the ctest entries `proto_generator_test` and `gen_engine_level_test` of the kernels job.
+* **Not done**: `phi_solid` in the generated level-set kernels, RDLS elliptic redistancing and `freezeLevelSet != 1` (see HANDOFF_2026-12-17_c19-close-done.md).

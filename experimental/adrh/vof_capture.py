@@ -85,6 +85,13 @@ KEEP_RANS2P = ('mesh_dof', 'mesh_l2g', 'x_ref', 'dV_ref', 'p_l2g', 'vel_l2g', 'e
                'ebqe_bc_flux_u_diff_ext', 'ebqe_bc_flux_v_diff_ext', 'particle_epsFact',
                'use_ball_as_particle', 'normalize_pressure')
 OUTPUTS_R_RANS2P = ('globalResidual', 'q_velocity', 'q_numDiff_u', 'q_cfl', 'ebqe_velocity', 'flux', 'isActiveElement')
+# the 3D kernel (RANS2P.h, damBreakLevelSet3D: P1 tetrahedra, p u v w): the same arguments with the third velocity component
+KEEP_RANS2P_3D = KEEP_RANS2P + ('w_dof', 'offset_w', 'stride_w', 'q_mom_w_acc_beta_bdf', 'q_numDiff_w_last', 'forcez', 'isDOFBoundary_w',
+                                'isAdvectiveFluxBoundary_w', 'isDiffusiveFluxBoundary_w', 'ebqe_bc_w_ext', 'ebqe_bc_flux_mom_w_adv_ext',
+                                'ebqe_bc_flux_w_diff_ext', 'sdInfo_u_w_rowptr', 'sdInfo_u_w_colind', 'sdInfo_v_w_rowptr', 'sdInfo_v_w_colind',
+                                'sdInfo_w_u_rowptr', 'sdInfo_w_u_colind', 'sdInfo_w_v_rowptr', 'sdInfo_w_v_colind', 'sdInfo_w_w_rowptr',
+                                'sdInfo_w_w_colind', 'u_old_dof', 'v_old_dof', 'w_old_dof', 'p_old_dof', 'q_velocity_sge', 'mesh_velocity_dof')
+OUTPUTS_R_RANS2P_3D = OUTPUTS_R_RANS2P + ('q_mom_w_acc', 'q_mass_adv', 'q_rho')
 KEEP_ALL = object()
 #with a solid (MCorr's cut-cell path): the interior-face data its ghost penalty uses
 KEEP_MCORR_SOLID = KEEP_MCORR + ('ghost_penalty_constant', 'elementBoundaryElementsArray', 'elementBoundariesArray',
@@ -110,6 +117,8 @@ def main(argv):
         assert model == 'mcorr' and solid is None, 'exact= is for model=mcorr without a solid'
     keep, outputs_r = {'ncls': (KEEP_NCLS, OUTPUTS_R_NCLS), 'rdls': (KEEP_RDLS, OUTPUTS_R_RDLS),
                        'mcorr': (KEEP_MCORR, OUTPUTS_R_MCORR), 'rans2p': (KEEP_RANS2P, OUTPUTS_R_RANS2P)}.get(model, (KEEP, OUTPUTS_R))
+    if model == 'rans2p' and three_d:
+        keep, outputs_r = KEEP_RANS2P_3D, OUTPUTS_R_RANS2P_3D       # the 3D RANS2P fixture (the engine plan's E2)
     if solid is not None:
         assert model == 'mcorr', 'solid= is for model=mcorr'
         keep = KEEP_MCORR_SOLID
@@ -219,9 +228,11 @@ def main(argv):
             return
         if state['phase'] == 'jacobian':
             fixture['u_next'] = np.array(seen['u_dof'], copy=True)
-            if model == 'rans2p':  # all three components of the next Newton iterate
+            if model == 'rans2p':  # all components of the next Newton iterate
                 fixture['p_next'] = np.array(seen['p_dof'], copy=True)
                 fixture['v_next'] = np.array(seen['v_dof'], copy=True)
+                if three_d:
+                    fixture['w_next'] = np.array(seen['w_dof'], copy=True)
             residual(argsDict, *extra)
             fixture['out_residual_next'] = np.array(seen['globalResidual'], copy=True)
             if model == 'mcorr':  # MCorr starts from u = 0, so its point outputs say something only at the next iterate
