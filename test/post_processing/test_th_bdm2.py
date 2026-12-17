@@ -122,3 +122,24 @@ def test_two_ranks_give_the_serial_elements(tmp_path, nd, cells, study):
     assert np.abs(a[:, :nd] - b[:, :nd]).max() < 1e-12      # the same elements, in the same order
     assert np.abs(a[:, nd + 3:] - b[:, nd + 3:]).max() < 1e-9   # the same post-processed velocity at the quadrature points
     assert abs(serial["l2_postprocessed"] - parallel["l2_postprocessed"]) < 1e-10 * serial["l2_postprocessed"]
+
+
+@pytest.mark.parametrize("nd,cells,study", CASES, ids=IDS)
+def test_the_velocity_is_a_field_of_the_bdm2_space(tmp_path, nd, cells, study):
+    r = _run(1, tmp_path, nd, cells)
+    assert r["family"] == "bdm2", r
+    per = 3 if nd == 2 else 6            # P2 face functions per face, and as many interior dofs per element
+    assert r["hdiv_nDOF"] == per * (r["nFaces"] + r["nElements"]), r
+    assert r["normal_defect"] < 1e-12, r      # the normal flux is single valued: both sides of a face agree
+    assert r["field_difference"] < 1e-12, r   # the space reproduces the post-processed P2 field
+    assert r["div_hdiv_space_difference"] < 1e-11, r
+
+
+@pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("nd,cells,study", CASES, ids=IDS)
+def test_the_bdm2_dofs_survive_the_archive_bit_for_bit(tmp_path, nd, cells, study, ranks):
+    r = _run(ranks, tmp_path, nd, cells, archive=tmp_path / "archive")
+    assert [a["layout"] for a in r["archive"]] == ["mpio", "serial", "per-rank"], r
+    for a in r["archive"]:
+        assert a["dof_bits_equal"] and a["field_bits_equal"] and a["field_max_abs_difference"] == 0.0, (a, r)

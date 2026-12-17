@@ -124,6 +124,7 @@ if flux != "none":
         # the field in the FemTools space of the algorithm: one dof per (face, P2 face function) and the interior ones
         fn = vpp.velocityFunction(0)
         result["family"] = vpp.hdivFamily
+        result["nFaces"] = int(mesh.nElementBoundaries_global)   # the subdomain mesh: all faces when serial
         result["hdiv_nDOF"] = int(fn.femSpace.dofMap.nDOF_all_processes)
         result["normal_defect"] = biggest(fn.normalDefect)
         space, dm = fn.femSpace, fn.femSpace.dofMap

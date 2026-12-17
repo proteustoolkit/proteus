@@ -228,8 +228,8 @@ class VelocityPostProcessingAlgorithmBase(object):
         self.velocityWriter = Archiver.XdmfWriter()
     def computeGeometricInfo(self):
         pass
-    #: the H(div) space of FemTools that holds the velocity of this algorithm: 'rt0', 'bdm1', or None (BDM2,
-    #: point values)
+    #: the H(div) space of FemTools that holds the velocity of this algorithm: 'rt0', 'bdm1', 'bdm2', or None
+    #: (point values)
     hdivFamily = None
     #: archive the dofs of ``velocityFunction`` with the velocity values (``archiveVelocityValues``)
     archiveHdivDOFs = True
@@ -255,11 +255,12 @@ class VelocityPostProcessingAlgorithmBase(object):
         return h.digest()
     def velocityFunction(self,ci):
         """The post-processed velocity of component ci as a :class:`FemTools.FiniteElementFunction` of the
-        H(div) space of the algorithm (RT0: one dof per face; BDM1: nd per face, ``Hdiv_AffineOnSimplex``),
+        H(div) space of the algorithm (RT0: one dof per face; BDM1: nd per face; BDM2: 3 (2D) or 6 (3D) per face and the
+        interior moments; ``Hdiv_AffineOnSimplex``),
         built from the element-wise velocity of the last ``postprocess`` on first use, so a run that never asks
         pays nothing. Evaluate it with ``f.femSpace.evaluate(f.dof,xi)``; ``f.known`` marks the dofs an owned
         element gave a value to (all of them in serial; on a rank the faces seen only from ghost elements are 0).
-        Returns None if the algorithm has no H(div) representation (BDM2, point values) or the mesh is not a
+        Returns None if the algorithm has no H(div) representation (point values) or the mesh is not a
         simplex mesh.
 
         The space (its dof map holds the face normals and signs of the mesh geometry it was built on) is kept
@@ -282,8 +283,13 @@ class VelocityPostProcessingAlgorithmBase(object):
                 self._hdivSpaceMesh = geometry
             space = self._hdivSpace
             owned = numpy.arange(getattr(self.vt.mesh,'nElements_owned',self.vt.mesh.nElements_global))
-            samples = self.evaluateElementVelocityField(numpy.ascontiguousarray(space.dofMap.elementDofPoints),ci)
-            dof,defect,known = space.dofsFromElementValues(samples,elements=owned)
+            if space.referenceFiniteElement.localFunctionSpace.space.n_interior_dofs > 0:
+                #BDM2: the interior dofs are moments of the field (against the reference test fields), not point values
+                dof,defect,known = space.interpolate(lambda x: self.evaluateElementVelocityField(numpy.ascontiguousarray(x),ci),
+                                                     elements=owned,returnDefect=True)
+            else:
+                samples = self.evaluateElementVelocityField(numpy.ascontiguousarray(space.dofMap.elementDofPoints),ci)
+                dof,defect,known = space.dofsFromElementValues(samples,elements=owned)
             f = FemTools.FiniteElementFunction(space,dof=dof,dim_dof=1,name="velocity_%d" % ci,isVector=False)
             f.known = known
             #: largest disagreement of the two elements of a face about its dof (0 for a single valued normal)
@@ -1314,7 +1320,7 @@ class VPP_PWL_BDM2(VPP_PWL_RT0):
     The boundary conditions are handled as in the other Larson-Niklasson variants (``fluxElementBoundaries``,
     ``omitFluxBoundaryNodes``).
     """
-    hdivFamily = None
+    hdivFamily = 'bdm2'
     def __init__(self,vectorTransport=None,vtComponents=[0]):
         VPP_PWL_RT0.__init__(self,vectorTransport=vectorTransport,vtComponents=vtComponents)
         self.postProcessingType = 'pwl-bdm2'
