@@ -323,6 +323,8 @@ class NS_base(object):  # (HasTraits):
         #the models whose last frame is due the solver state, which waits for the end of the system step
         #(EVERY_MODEL_STEP: the frame is written in the middle of it)
         self._stateDeferred = set()
+        #the models --state-mode dofs has said it leaves nothing out of
+        self._dofsModeNoted = set()
         #state bytes over dof bytes, per model, estimated once (_stateToFrameRatio)
         self._stateRatio = {}
         #the run's wall-clock budget (--wall-limit), None without one; wallLimitStop: the run stopped at a step
@@ -1746,6 +1748,12 @@ class NS_base(object):  # (HasTraits):
         ar = self.ar[index]
         if ar.inline or ar.dataItemFormat != "HDF":
             return
+        if self.stateMode == "dofs" and model.name not in self._dofsModeNoted:
+            self._dofsModeNoted.add(model.name)
+            if not _CoupledFields(self, model.levelModelList[-1]).rebuilt():
+                logEvent("Archive: --state-mode dofs leaves nothing out of the solver state of model %s (kernel %s is not "
+                         "in _CoupledFields._REBUILT_BY_MODULE: no deck measured it): its state is the full state"
+                         % (model.name, type(model.levelModelList[-1].coefficients).__module__), level=0)
         base = self._solver_state_group_path(model)
         items = []
         states, hints = [], {}
