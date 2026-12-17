@@ -790,6 +790,7 @@ class NS_base(object):  # (HasTraits):
                 #may change them, and a continue hot start puts them back (restoreArchivedDofs)
                 self._archivedDofs[index] = [[lm.u[cj].dof.copy() for cj in range(lm.coefficients.nc)]
                                              for lm in m.levelModelList]
+                self._restoreHdivVelocity(m, index, tCount)
                 self.tCount = tCount
             elif p.initialConditions is not None:
                 logEvent("Setting initial conditions for "+p.name)
@@ -2049,6 +2050,56 @@ class NS_base(object):  # (HasTraits):
         if self.comm.isMaster():
             import warnings
             warnings.warn(message, RuntimeWarning, stacklevel=2)
+
+    def _restoreHdivVelocity(self, model, index, tCount):
+        """Hot start: the post-processed velocity of ``model``'s algorithms that has an H(div) representation
+        (``velocityPostProcessor.vpp_algorithms``, RT0/BDM1) is the archived field of frame ``tCount``, a
+        ``FiniteElementFunction`` on the H(div) space of this run's mesh with the archived dofs
+        (``Archiver.readHdivField(space=...)``, bit for bit), so that ``velocityFunction(ci)`` answers it at the
+        restart instant, before the first post-processing recomputes it from the solution (which is what a frame without
+        the H(div) dofs, a run without ``--writeVelocityPostProcessor`` or a field of another partition leaves it to).
+        The field is put into the algorithm's cache by ``setVelocityFunction`` when it has one; a PostProcessingTools
+        without it is given the field through the attributes ``velocityFunction`` reads (the request to its owner)."""
+        from . import FemTools
+        ar = self.ar[index]
+        hdf = getattr(ar, "hdfFile", None)
+        if hdf is None or not getattr(ar, "writesDatasets", False):
+            return
+        for lm in model.levelModelList[-1:]:
+            for alg in getattr(getattr(lm, "velocityPostProcessor", None), "vpp_algorithms", []):
+                family = getattr(alg, "hdivFamily", None)
+                if family is None or not getattr(alg, "archiveHdivDOFs", False) or \
+                        lm.mesh.nNodes_element != lm.nSpace_global + 1:
+                    continue
+                rank = None if ar.global_sync else ar.rank
+                for ci in alg.vtComponents:
+                    name = "velocity_vpp_%s_hdiv_%s" % (ci, family)
+                    dataset = ("%s_t%d" % (name, tCount)) if rank is None else ("%s_p%d_t%d" % (name, rank, tCount))
+                    found = int(dataset in hdf)
+                    if not self.comm.globalMin(found):
+                        logEvent("Hot start: frame %d has no H(div) velocity %s on every rank (written with "
+                                 "--writeVelocityPostProcessor?): the velocity is recomputed from the solution"
+                                 % (tCount, name), level=1)
+                        continue
+                    if not hasattr(alg, "_hdivSpace") or getattr(alg, "_hdivSpaceMesh", None) != alg._meshDigest(lm.mesh):
+                        alg._hdivSpace = FemTools.Hdiv_AffineOnSimplex(lm.mesh, lm.nSpace_global, family)
+                        alg._hdivSpaceMesh = alg._meshDigest(lm.mesh)
+                    try:
+                        f = Archiver.readHdivField(hdf, name, tCount, family, rank=rank, space=alg._hdivSpace)
+                        failure = None
+                    except ValueError as e:
+                        failure = str(e)
+                    if self.comm.globalMax(int(failure is not None)):
+                        logEvent("Hot start: the H(div) velocity %s of frame %d is not read (%s): it is recomputed "
+                                 "from the solution" % (name, tCount, failure or "another rank refused it"), level=0)
+                        continue
+                    f.name = "velocity_%d" % ci
+                    if hasattr(alg, "setVelocityFunction"):
+                        alg.setVelocityFunction(ci, f)
+                    else:
+                        if not hasattr(alg, "_hdivVelocity"):
+                            alg._hdivVelocity = {}
+                        alg._hdivVelocity[ci] = f
 
     def restoreArchivedDofs(self, model, index):
         """Continue hot start: put back the dofs read from the archive, the ones the archived step ended with.
