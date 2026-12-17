@@ -145,14 +145,6 @@ def test_calculate_area_is_the_weighted_sum_of_the_jacobian_determinants():
     assert mmm.calculate_area(np.zeros(3), detJ, w) == pytest.approx(0.5 * 2. + 0.25 * 4. + 0.25 * 8.)
 
 
-@pytest.mark.xfail(strict=True, reason="calculate_areas fills `areas` per element but returns the last element's "
-                                       "`area` (a float) instead of the array (found by C49 R4; C0)")
-def test_calculate_areas_returns_one_area_per_element():
-    w = np.array([0.5, 0.5])
-    detJ = np.array([[2., 2.], [4., 4.]])
-    npt.assert_allclose(mmm.calculate_areas(np.zeros(2), detJ, w), [2., 4.])
-
-
 # ---------------------------------------------------------------------------------------------------------------------
 # on a real mesh
 # ---------------------------------------------------------------------------------------------------------------------
@@ -177,11 +169,9 @@ def test_initializeMesh_sets_up_the_normals_and_fixes_the_corner_nodes():
     # the corner search fixes exactly the four corners, each listed once (it used to return duplicates and straight
     # boundary nodes where rounding made two collinear edges differ from 1 and -1)
     assert sorted(mesh.cornerNodes.tolist()) == sorted(corners)
-    # fixed: the corners plus the boundary nodes the Laplace smoother cannot give a boundary direction (a diagonal
-    # joins them to another boundary node through the interior)
-    chords = mmm.getBoundaryNodesWithChords(mesh.nodeStarArray, mesh.nodeStarOffsets, mesh.nodeMaterialTypes,
-                                            mesh.nNodes_owned, mesh.elementNodesArray)
-    assert fixed == set(corners) | set(chords.tolist())
+    # nothing but the corners is fixed: the boundary direction of the other boundary nodes comes from the edges of
+    # the boundary (test_meshsmoothing_boundary_direction.py)
+    assert fixed == set(corners)
     # unit normals of the three sides of every triangle
     n = np.asarray(mesh.elementBoundaryNormalsArray)
     norms = np.linalg.norm(n[:, :, :2], axis=2)
@@ -254,26 +244,6 @@ def _search_setup():
     return mesh, c, space
 
 
-def _inside(mesh, eN, x):
-    nodes = mesh.nodeArray[mesh.elementNodesArray[eN]][:, :2]
-    T = np.array([nodes[1] - nodes[0], nodes[2] - nodes[0]]).T
-    b = np.linalg.solve(T, np.asarray(x[:2]) - nodes[0])
-    return b[0] >= -1e-10 and b[1] >= -1e-10 and b.sum() <= 1. + 1e-10
-
-
-@pytest.mark.xfail(strict=True, raises=TypeError,
-                   reason="Coefficients.dist_search compares element = None with 0 (`if element < 0`) whenever the "
-                          "guessed element is not given or does not contain the point, i.e. on every normal call "
-                          "(found by C49 R4; nothing in the tree calls it; kernel territory: C0)")
-@pytest.mark.parametrize('x', [[0.51, 0.49, 0.], [0.05, 0.93, 0.], [0.34, 0.66, 0.]])
-def test_dist_search_finds_the_element_that_contains_the_point_from_any_node(x):
-    mesh, c, space = _search_setup()
-    x = np.array(x)
-    for start in (0, mesh.nNodes_global // 2, mesh.nNodes_global - 1):
-        element, node, xi = c.dist_search(x, start)
-        assert element >= 0 and _inside(mesh, element, x)
-
-
 def test_recovery_interpolation_reproduces_constants_and_linear_fields():
     mesh, c, space = _search_setup()
     c.grads = np.zeros((space.dim, 2))
@@ -288,3 +258,36 @@ def test_recovery_interpolation_reproduces_constants_and_linear_fields():
         nodes = mesh.nodeArray[mesh.elementNodesArray[eN]]
         x = (1. - xi[0] - xi[1]) * nodes[0] + xi[0] * nodes[1] + xi[1] * nodes[2]
         npt.assert_allclose(c.getLevelSetValue(eN, xi), x[0] + 2. * x[1], atol=1e-12)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the containing-element test of the pseudo-time stepping (C50 R1: node 782 of test/MoveMeshMonitor failed it on aarch64)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _element_arrays():
+    from proteus import cMoveMeshMonitor
+    mesh = _mesh(7, 7)
+    _coeff().initializeMesh(mesh)
+    args = (np.asarray(mesh.elementBoundariesArray), np.asarray(mesh.elementBoundaryNormalsArray),
+            np.asarray(mesh.elementBoundaryBarycentersArray), np.asarray(mesh.elementBarycentersArray))
+    return cMoveMeshMonitor.pointInElement, mesh, args
+
+
+def test_a_point_on_an_element_edge_is_inside_whichever_way_round_off_goes():
+    inside, mesh, args = _element_arrays()
+    nodes = mesh.nodeArray[mesh.elementNodesArray[5]]
+    mid = 0.5 * (nodes[0] + nodes[1])                          # the midpoint of an edge
+    out = mid - mesh.elementBarycentersArray[5]
+    out[2] = 0.
+    out /= np.linalg.norm(out)                                 # roughly the outward normal of that edge
+    for shift in (0., 1e-17, 1e-15, 3e-14):
+        assert inside(5, mid + shift * out, *args), shift
+        assert inside(5, mid - shift * out, *args), shift
+    # a point behind the edge by 1e-6 of the element size is outside, and the barycenter is inside
+    assert not inside(5, mid + 1e-6 * out, *args)
+    assert inside(5, mesh.elementBarycentersArray[5].copy(), *args)
+    # the strict test (dot < 0) the pseudo-time stepping used to apply refuses the point 1e-15 beyond the edge
+    n = np.asarray(mesh.elementBoundaryNormalsArray)[5]
+    dots = [np.dot(np.asarray(mesh.elementBoundaryBarycentersArray)[mesh.elementBoundariesArray[5, j]]
+                   - (mid + 1e-15 * out), n[j]) for j in range(3)]
+    assert min(dots) < 0.

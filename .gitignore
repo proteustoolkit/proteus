@@ -75,7 +75,6 @@ proteus/cMoveMeshMonitor.cpp
 proteus/kernels/cNCLS3P.cpp
 proteus/kernels/cPres.cpp
 proteus/kernels/cPresInc.cpp
-proteus/kernels/cPresInit.cpp
 proteus/kernels/cRANS3PF.cpp
 proteus/kernels/cRANS3PSed.cpp
 proteus/kernels/cVOF3P.cpp

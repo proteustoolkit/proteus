@@ -21,7 +21,10 @@ def smoothNodesLaplace(double[:,:] nodeArray_,
                        bool simultaneous=False,
                        bool smoothBoundaries=True,
                        int[:] fixedNodesBoolArray=None,
-                       double alpha=0.):
+                       double alpha=0.,
+                       proteus_index_t[:] nodeElementOffsets=None,
+                       proteus_index_t[:] nodeElementsArray=None,
+                       proteus_index_t[:,:] elementNodesArray=None):
     """
     Laplace Smoothing:
     Mesh nodes are displaced to the centroid of neighbouring nodes
@@ -53,7 +56,15 @@ def smoothNodesLaplace(double[:,:] nodeArray_,
         fixedNodesBoolArray[node] = 0 -> node is not fixed
     alpha: double
         penalty term related to original position of nodes (0 <= alpha <= 1)
+    nodeElementOffsets, nodeElementsArray, elementNodesArray: int[:], int[:], int[:,:]
+        the node-element star and the element-node table of the mesh; required when nd == 2 and smoothBoundaries
+        (the direction in which a boundary node slides comes from the edges of the boundary, which are the edges
+        of exactly one triangle)
     """
+    if nd == 2 and smoothBoundaries and (nodeElementOffsets is None or nodeElementsArray is None
+                                          or elementNodesArray is None):
+        raise ValueError("smoothNodesLaplace with nd == 2 and smoothBoundaries needs nodeElementOffsets, "
+                         "nodeElementsArray and elementNodesArray to find the boundary edges")
     cySmoothNodesLaplace(nodeArray_=nodeArray_,
                          nodeStarOffsets=nodeStarOffsets,
                          nodeStarArray=nodeStarArray,
@@ -63,7 +74,10 @@ def smoothNodesLaplace(double[:,:] nodeArray_,
                          simultaneous=simultaneous,
                          smoothBoundaries=smoothBoundaries,
                          fixedNodesBoolArray=fixedNodesBoolArray,
-                         alpha=alpha)
+                         alpha=alpha,
+                         nodeElementOffsets=nodeElementOffsets,
+                         nodeElementsArray=nodeElementsArray,
+                         elementNodesArray=elementNodesArray)
 
 def smoothNodesCentroid(double[:,:] nodeArray_,
                         proteus_index_t[:] nodeElementOffsets,
@@ -549,17 +563,6 @@ def updateElementBarycenters(double[:,:] elementBarycentersArray_,
                                nodeArray=nodeArray,
                                nElements=nElements)
 
-def getCornerNodesTriangle(double[:,:] nodeArray,
-                           proteus_index_t[:] nodeStarArray,
-                           proteus_index_t[:] nodeStarOffsets,
-                           int[:] nodeMaterialTypes,
-                           proteus_index_t nNodes):
-    return cyGetCornerNodesTriangle(nodeArray=nodeArray,
-                                    nodeStarArray=nodeStarArray,
-                                    nodeStarOffsets=nodeStarOffsets,
-                                    nodeMaterialTypes=nodeMaterialTypes,
-                                    nNodes=nNodes)
-
 def getNonOwnedNodeValues(args_,
                           proteus_index_t nNodes_owned,
                           proteus_index_t nNodes_global,
@@ -752,7 +755,10 @@ cdef void cySmoothNodesLaplace(double[:,:] nodeArray_,
                                bool simultaneous=False,
                                bool smoothBoundaries=True,
                                int[:] fixedNodesBoolArray=None,
-                               double alpha=0.):
+                               double alpha=0.,
+                               proteus_index_t[:] nodeElementOffsets=None,
+                               proteus_index_t[:] nodeElementsArray=None,
+                               proteus_index_t[:,:] elementNodesArray=None):
     cdef double[:,:] nodeArray0
     if simultaneous or alpha!= 0:
         nodeArray0 = nodeArray_.copy()
@@ -803,7 +809,10 @@ cdef void cySmoothNodesLaplace(double[:,:] nodeArray_,
                                                     nodeArray=nodeArray_,
                                                     nodeStarOffsets=nodeStarOffsets,
                                                     nodeStarArray=nodeStarArray,
-                                                    nodeMaterialTypes=nodeMaterialTypes)
+                                                    nodeMaterialTypes=nodeMaterialTypes,
+                                                    nodeElementOffsets=nodeElementOffsets,
+                                                    nodeElementsArray=nodeElementsArray,
+                                                    elementNodesArray=elementNodesArray)
                 if nd == 3:
                     cyFindBoundaryDirectionTetra(dir_=fixed_dir,
                                                  node=node,
@@ -1503,50 +1512,6 @@ cdef void cyUpdateElementBarycenters(double[:,:] elementBarycentersArray_,
         elementBarycentersArray_[eN, 1] = elementBarycentersArray_[eN, 1]/(iN+1)
         elementBarycentersArray_[eN, 2] = elementBarycentersArray_[eN, 2]/(iN+1)
 
-cdef np.ndarray cyGetCornerNodesTriangle(double[:,:] nodeArray,
-                                         proteus_index_t[:] nodeStarArray,
-                                         proteus_index_t[:] nodeStarOffsets,
-                                         int[:] nodeMaterialTypes,
-                                         proteus_index_t nNodes):
-    cdef np.ndarray cornerNodesArray = np.array([], dtype=np.int32)
-    cdef double[3] vec
-    cdef double[3] vec2
-    cdef double vec_dist
-    cdef double dot
-    cdef proteus_index_t node
-    cdef proteus_index_t nOffset
-    for node in range(nNodes):
-        if nodeMaterialTypes[node] != 0:
-            vec[0] = 0.
-            vec[1] = 0.
-            vec[2] = 0.
-            for nOffset in range(nodeStarOffsets[node],
-                                 nodeStarOffsets[node+1]):
-                if nodeMaterialTypes[nodeStarArray[nOffset]] != 0:
-                    if vec[0] == 0. and vec[1] == 0. and vec[2] == 0.:
-                        # initialize first vector
-                        vec[0] = nodeArray[node, 0]-nodeArray[nodeStarArray[nOffset], 0]
-                        vec[1] = nodeArray[node, 1]-nodeArray[nodeStarArray[nOffset], 1]
-                        vec[2] = nodeArray[node, 2]-nodeArray[nodeStarArray[nOffset], 2]
-                        vec_dist = sqrt(vec[0]**2+vec[1]**2+vec[2]**2)
-                        vec[0] = vec[0]/vec_dist
-                        vec[1] = vec[1]/vec_dist
-                        vec[2] = vec[2]/vec_dist
-                    else:
-                        vec2[0] = nodeArray[node, 0]-nodeArray[nodeStarArray[nOffset], 0]
-                        vec2[1] = nodeArray[node, 1]-nodeArray[nodeStarArray[nOffset], 1]
-                        vec2[2] = nodeArray[node, 2]-nodeArray[nodeStarArray[nOffset], 2]
-                        vec_dist = sqrt(vec2[0]**2+vec2[1]**2+vec2[2]**2)
-                        vec2[0] = vec2[0]/vec_dist
-                        vec2[1] = vec2[1]/vec_dist
-                        vec2[2] = vec2[2]/vec_dist
-                        dot = vec[0]*vec2[0]+vec[1]*vec2[1]+vec[2]*vec2[2]
-                        if dot == 1. or dot == -1.:
-                            dot = 1
-                        else:
-                            cornerNodesArray = np.append(cornerNodesArray, node)
-    return cornerNodesArray
-
 cdef proteus_index_t[:] cyCheckOwnedVariable(proteus_index_t variable_nb_local,
                                  int rank,
                                  proteus_index_t nVariables_owned,
@@ -1587,15 +1552,38 @@ cdef void cyFindBoundaryDirectionTriangle(
     proteus_index_t[:] nodeStarOffsets,
     proteus_index_t[:] nodeStarArray,
     int[:] nodeMaterialTypes,
+    proteus_index_t[:] nodeElementOffsets,
+    proteus_index_t[:] nodeElementsArray,
+    proteus_index_t[:,:] elementNodesArray,
 ):
+    """
+    Direction (components in [0, 1]) in which the boundary node `node` may slide: along its last boundary edge.
+    A neighbour with a non-zero material type is on a boundary edge only if the edge is shared by exactly one
+    triangle; a diagonal joining two boundary nodes through the interior (next to the corner of a structured mesh)
+    is a chord and gives no direction.
+    """
     cdef double dir_dist
     cdef proteus_index_t nOffset
+    cdef proteus_index_t eOffset
+    cdef proteus_index_t neighbour
+    cdef proteus_index_t eN
+    cdef int nShared
+    cdef int i
     for nOffset in range(nodeStarOffsets[node],
                             nodeStarOffsets[node+1]):
-        if nodeMaterialTypes[nodeStarArray[nOffset]] != 0:
-            dir_[0] = nodeArray[node, 0]-nodeArray[nodeStarArray[nOffset], 0]
-            dir_[1] = nodeArray[node, 1]-nodeArray[nodeStarArray[nOffset], 1]
-            dir_[2] = nodeArray[node, 2]-nodeArray[nodeStarArray[nOffset], 2]
+        neighbour = nodeStarArray[nOffset]
+        if nodeMaterialTypes[neighbour] != 0:
+            nShared = 0
+            for eOffset in range(nodeElementOffsets[node], nodeElementOffsets[node+1]):
+                eN = nodeElementsArray[eOffset]
+                for i in range(3):
+                    if elementNodesArray[eN, i] == neighbour:
+                        nShared += 1
+            if nShared != 1:
+                continue
+            dir_[0] = nodeArray[node, 0]-nodeArray[neighbour, 0]
+            dir_[1] = nodeArray[node, 1]-nodeArray[neighbour, 1]
+            dir_[2] = nodeArray[node, 2]-nodeArray[neighbour, 2]
             dir_dist = sqrt(dir_[0]**2+dir_[1]**2+dir_[2]**2)
             dir_[0] = abs(dir_[0])/dir_dist
             dir_[1] = abs(dir_[1])/dir_dist

@@ -387,13 +387,6 @@ EXTENSIONS_TO_BUILD = [
         extra_compile_args=PROTEUS_OPT+['-std=c++20'],
         language='c++'),
     Extension(
-        'kernels.cPresInit',
-        sources = ['proteus/kernels/PresInit.cpp'],
-        depends=['proteus/kernels/PresInit.h', 'proteus/ArgumentsDict.h', 'proteus/pyarray.h', 'proteus/ModelFactory.h', 'proteus/CompKernel.h'],
-        include_dirs=get_pybind_include_dirs(),
-        extra_compile_args=PROTEUS_OPT+['-std=c++20'],
-        language='c++'),
-    Extension(
         'kernels.cPresInc',
         sources = ['proteus/kernels/PresInc.cpp'],
         depends = ['proteus/kernels/PresInc.h', 'proteus/kernels/PresInc.h', 'proteus/ModelFactory.h', 'proteus/CompKernel.h'],
