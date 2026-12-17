@@ -702,7 +702,7 @@ def _run(args, prog, mesh_only, comm):
     from ymf import closure
     from ymf.cli import archive2xmf
     from ymf.archive import is_archive_text
-    from ymf.symbolic import adr_problem
+    from ymf.symbolic import SymbolicError, adr_problem
 
     with open(args.input, encoding="utf-8") as f:
         input_is_archive = is_archive_text(f.read())
@@ -806,7 +806,16 @@ def _run(args, prog, mesh_only, comm):
     if not others:
         return _finish(args, comm, archive, doc, outputs, new, refused, outdir)
 
-    problem = adr_problem(doc)
+    try:
+        problem = adr_problem(doc)
+    except SymbolicError as e:
+        # a word one ADR system does not run (``only``, ``trace``, a vector's normal or tangential part): said as
+        # every other refusal is, before anything runs, not as a traceback
+        print("\n%s: %s cannot close, so nothing was run:\n  %s: %s" % (
+            prog, "this discretization" if len(others) == 1 else "these discretizations", ", ".join(others), e),
+            file=sys.stderr)
+        print("Choose the branches with --discretization that can run.", file=sys.stderr)
+        return 2
     print("unknowns: %s" % ", ".join("%s (%s)" % (n, ", ".join(c))
                                     for n, c in problem["unknowns"].items()))
     selected = others

@@ -207,3 +207,39 @@ def test_a_state_on_part_of_the_top_runs_on_one_and_two_ranks_alike(tmp_path):
                 name, float(numpy.abs(serial[name] - parallel[name]).max()))
 
 
+# ---- (b) `only` / `trace` in one system: a refusal naming the word, not a traceback ---------------------------
+
+_WHOLE = '''      - region: "outer"
+        variable: v
+        type: dirichlet
+        formula: "(1 - exp(λx) cos(2πy), λ/(2π) exp(λx) sin(2πy))"
+'''
+
+
+def _outer_velocity(extra):
+    """A velocity condition on the whole boundary with ``extra`` words; a trace is the condition's value, so a
+    condition with one has no formula."""
+    value = "" if "trace" in extra else ', formula: "(1 - exp(λx) cos(2πy), λ/(2π) exp(λx) sin(2πy))"'
+    return '      - {region: "outer", variable: v, type: dirichlet, %s%s}\n' % (extra, value)
+
+
+@pytest.mark.parametrize("word, extra", [
+    ("only", "only: inflow"),
+    ("trace", "trace: {via: other, at: previous_step}"),
+])
+def test_a_word_one_system_does_not_run_is_refused_by_name_before_anything_runs(tmp_path, word, extra):
+    folder = tmp_path / word
+    folder.mkdir()
+    base = open(os.path.join(HERE, "kovasznay_vector.ymf"), encoding="utf-8").read()
+    assert _WHOLE in base
+    spec = folder / (word + ".ymf")
+    spec.write_text(base.replace(_WHOLE, _outer_velocity(extra)), encoding="utf-8")
+    ran = _run([sys.executable, "-m", "proteus.cli", "run", str(spec), "--discretization", "taylor_hood", "--cells", "8",
+                "--outdir", str(folder)], folder, 1)
+    assert ran.returncode == 2, ran.stdout[-2000:] + ran.stderr[-2000:]
+    assert "Traceback" not in ran.stderr, ran.stderr[-3000:]
+    assert "cannot close, so nothing was run" in ran.stderr
+    assert word in ran.stderr
+    assert not [f for f in os.listdir(str(folder)) if f.endswith(".h5")]       # nothing was solved
+
+
