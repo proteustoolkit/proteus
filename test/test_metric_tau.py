@@ -173,3 +173,57 @@ def test_a_run_with_the_equilateral_metric_has_the_taus_of_the_equilateral_metri
             tau_v = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
             assert sge.tau[0][e, k] == pytest.approx(tau_v, rel=1e-12)
     assert not numpy.allclose(sge.tau[0], models["reference"].stabilization.tau[0], rtol=1e-3)
+
+
+# --- the element-size tau of NavierStokesASGS_velocity_pressure (oldTau=True), recorded and probed (C51 close-out (c)) ---------
+
+def test_the_element_size_record_states_the_kernels_taus():
+    record = ADRProblem.stabilization_record("supg/pspg", tau="element_size")
+    assert record["tau"] == "element_size" and record["constants"] == {"hFactor": 1.0}
+    assert record["tau_formulas"] == {"tau_v": "1/(4 mu/h**2 + 2 nrm_a/h + abs(A0))",
+                                      "tau_p": "4 mu + 2 nrm_a h + abs(A0) h**2"}
+    assert record["terms"] == ADRProblem.stabilization_record("supg/pspg")["terms"]
+    assert not {"vGv", "GdG", "trG", "epsilon"} & set(record["symbols"])
+    assert ADRProblem.stabilization_record("supg/pspg", tau="metric") == ADRProblem.stabilization_record("supg/pspg")
+    with pytest.raises(ValueError, match="no element metric"):
+        ADRProblem.stabilization_record("supg/pspg", "equilateral", "element_size")
+    with pytest.raises(ValueError, match="SUPG/PSPG only"):
+        ADRProblem.stabilization_record("supg", tau="element_size")
+    with pytest.raises(ValueError, match="tau 'cubic'"):
+        ADRProblem.stabilization_record("supg/pspg", tau="cubic")
+
+
+def test_the_element_size_taus_of_a_run_are_the_recorded_formulas(tmp_path):
+    """``numerics(tau="element_size")`` installs ``oldTau=True``; its tau_v and tau_p at every quadrature point of the 4-cell
+    channel's last iterate (32 x 6 points; skewed 1 x 0.25 elements, a time term, ρ = 1) are the recorded formulas', and are
+    not the metric tau's."""
+    import os
+    import tempfile
+    ymf = pytest.importorskip("ymf.symbolic")
+    from ymf.closure import load
+    import test_weak_closure
+    from proteus import DispatchWeak
+    os.chdir(tmp_path)
+    path = os.path.join(tempfile.mkdtemp(), "channel.ymf")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(test_weak_closure.POISEUILLE % "")
+    doc, _, _ = load(path)
+    problem = ymf.adr_problem(doc)
+    spaces = {"v_0": ("CG", 1), "v_1": ("CG", 1), "p": ("CG", 1)}
+    model = ADRProblem.run(problem, spaces, 4, stabilization="supg/pspg", tau="element_size")[1]
+    metric_model = ADRProblem.run(problem, spaces, 4, stabilization="supg/pspg")[1]
+    sge, q = model.stabilization, model.q
+    assert sge.oldTau and not metric_model.stabilization.oldTau
+    record = ADRProblem.stabilization_record("supg/pspg", tau="element_size")
+    checked = 0
+    for e in range(q["dV"].shape[0]):
+        h = record["constants"]["hFactor"] * model.mesh.elementDiametersArray[e]
+        for k in range(q["dV"].shape[1]):
+            a = q[("dm", 1, 1)][e, k] * q[("f", 0)][e, k]
+            values = dict(record["constants"], mu=q[("a", 1, 1)][e, k][1], h=h, A0=abs(q[("dmt", 1, 1)][e, k]),
+                          nrm_a=float(numpy.linalg.norm(a)))
+            assert sge.tau[0][e, k] == pytest.approx(DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values), rel=1e-12)
+            assert sge.tau[1][e, k] == pytest.approx(DispatchWeak.evaluate(record["tau_formulas"]["tau_p"], **values), rel=1e-12)
+            checked += 1
+    assert checked == 32 * 6
+    assert not numpy.allclose(sge.tau[0], metric_model.stabilization.tau[0], rtol=1e-3)

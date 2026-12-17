@@ -257,16 +257,17 @@ def _dirichlet_text(problem):
                else "penalty/h (the constant is the numerical flux's own)"))
 
 
-def weak_form(problem, space, residuals, formulation, versions, metric="reference"):
+def weak_form(problem, space, residuals, formulation, versions, metric="reference", tau="metric"):
     """The weak form entry for one formulation, as the spec's schema has it. ``metric`` is the element metric of the
-    stabilization's taus (``reference``, or ``equilateral``: see ``ADRProblem.stabilization_record``)."""
+    stabilization's taus (``reference``, or ``equilateral``: see ``ADRProblem.stabilization_record``); ``tau`` is ``metric`` or,
+    for SUPG/PSPG, ``element_size``."""
     tests = _tests(problem, space)
     bilinear, linear = _lines(space, residuals, tests)
     supg = formulation["method"] in ("SUPG", "SUPG/PSPG")
     pspg = formulation["method"] == "SUPG/PSPG"
     saddle = "q" in tests.values()
     from proteus.ADRProblem import stabilization_record
-    stabilization = stabilization_record(formulation["method"], metric)
+    stabilization = stabilization_record(formulation["method"], metric, tau)
     if supg:
         bilinear.append("stabilization: " + " ".join(stabilization["terms"].values()))
     trial, test = _spaces(problem, space, saddle and not pspg)
@@ -313,7 +314,7 @@ def formulation_of(method):
         method, ", ".join(spelled for _, spelled, _ in FORMULATIONS)))
 
 
-def derive(doc, problem, stabilization="none", versions=None, metric="reference"):
+def derive(doc, problem, stabilization="none", versions=None, metric="reference", tau="metric"):
     """The weak form Proteus solves ``problem`` with under ``stabilization``: the entry ``pro weak`` writes for it.
 
     ``doc`` is the composed document (or archive) ``problem`` was read from (``ymf.symbolic.adr_problem``); the
@@ -323,7 +324,7 @@ def derive(doc, problem, stabilization="none", versions=None, metric="reference"
     """
     from ymf.symbolic import strong_form_equations
     space, residuals = strong_form_equations(doc)
-    return weak_form(problem, space, residuals, formulation_of(stabilization), versions or _versions(), metric)
+    return weak_form(problem, space, residuals, formulation_of(stabilization), versions or _versions(), metric, tau)
 
 
 #: the keys of a weak form's ``stabilization`` block that a comparison with an input weak form reads
