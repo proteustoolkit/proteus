@@ -65,7 +65,10 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               # row E (wave 12-11): MCorr useExact (the Heaviside of the iterate H_phi_phic and its Jacobian coefficient D_phi_phic per-point inputs; phi is read too), with and
               # without the porosity, 2D and 3D; the 3D porosity inputs of VOF (lagged and not) and MCorr
               'mcorr_exact_2d', 'mcorr_exact_3d', 'mcorr_theta_exact_2d', 'mcorr_theta_exact_3d',
-              'mcorr_theta_3d', 'vof_theta_3d', 'vof_theta_unlagged_3d']
+              'mcorr_theta_3d', 'vof_theta_3d', 'vof_theta_unlagged_3d',
+              # close-out: the 3D lag variants of the porous VOF, the porous flow (RANS2P porosity), the 3D deck's gravity (rans2p3d_test.py)
+              'vof_theta_sglag_3d', 'vof_theta_unlagged_sglag_3d', 'porous_flow_proteus_2d', 'porous_flow_unlagged_2d', 'porous_flow_alias_2d',
+              'porous_flow_sc_alias_2d', 'porous_flow_proteus_3d', 'flow_proteus_gz_3d']
 
 
 def say(*a):
@@ -461,8 +464,6 @@ def vof_porosity(nd=2):
     compare('vof_theta with theta = 1 is vof: R, J, numDiff, cfl', gen.generated_supg('vof_theta', *args(fv(one)))[:4], plain, 0.0)
     compare('vof_theta_unlagged with theta = 1 is vof_unlagged', gen.generated_supg('vof_theta_unlagged', *args(fv(one)))[:4],
             gen.generated_supg('vof_unlagged', *args(np.ascontiguousarray(d['v'])))[:4], 0.0)
-    if nd == 3:
-        return                     # the subgrid lag (`_sglag`) is generated in 2D only, as vof_sglag is
     unl = gen.generated_supg('vof_theta', *args(fv(th)))
     a = d['v'] * th[..., None]
     lag = gen.generated_supg_lag('vof_theta_sglag', *args(fv(th)), np.ascontiguousarray(a))
@@ -486,6 +487,33 @@ def vof_porosity(nd=2):
     eJ = np.abs(np.asarray(Jl) - fd).max() / np.abs(fd).max()
     say('  %-70s %.2e' % ('vof_theta_sglag: Jacobian vs central differences (theta varying)', eJ))
     check('vof_theta_sglag: the Jacobian is exact', eJ < 1e-8)
+
+
+def vof_porosity_reference():
+    """The porosity and the subgrid lag together, 2D and 3D, against the independent numpy transcription (supg_reference.py, with theta):
+    `vof_theta_sglag` with tau's aLast = theta v of another velocity; the shock-capturing viscosity lagged (the residual is then
+    a function of the state alone). C19 close-out: the 3D variants vof_theta_sglag_3d, vof_theta_unlagged_sglag_3d."""
+    import supg_reference as ref
+    for nd in (2, 3):
+        rng = np.random.default_rng(71 + nd)
+        d = random_case(rng, nd)
+        nE, nQ = d['v'].shape[:2]
+        th = rng.uniform(0.4, 1.0, (nE, nQ))
+        fv = np.ascontiguousarray(np.concatenate([d['v'], th[..., None]], axis=-1))
+        prev = np.ascontiguousarray(d['v'] * th[..., None] * rng.uniform(0.5, 1.5, d['v'].shape))
+        args = (d['nd'], d['xn'], d['u'], d['qp'], d['qw'], fv, d['beta'], d['nl'], d['h'], ALPHA, False)
+        out = gen.generated_supg_lag('vof_theta_sglag', *args, prev)
+        R = ref.vof_element(d['xn'], d['u'], d['qp'], d['qw'], d['v'], d['beta'], d['nl'], ALPHA, aLast=prev, theta=th)
+        worst = np.abs(out[0] - R).max() / np.abs(R).max()
+        say('  %-70s %.2e' % ('vof_theta_sglag %dD: R vs the numpy transcription (theta varying, aLast != a)' % nd, worst))
+        check('vof_theta_sglag %dD = the transcription' % nd, worst < 1e-12)
+        un = gen.generated_supg_lag('vof_theta_unlagged_sglag', *args, prev)
+        unl = gen.generated_supg('vof_theta_unlagged', *args)
+        lagged_a = gen.generated_supg_lag('vof_theta_unlagged_sglag', *args, np.ascontiguousarray(d['v'] * th[..., None]))
+        compare('vof_theta_unlagged_sglag %dD with aLast = a is vof_theta_unlagged: R, J, numDiff, cfl' % nd, lagged_a[:4], unl[:4], 0.0)
+        dR = np.abs(un[0] - unl[0]).max() / np.abs(unl[0]).max()
+        say('  %-70s %.2e' % ('vof_theta_unlagged_sglag %dD: another aLast vs unlagged (must differ)' % nd, dR))
+        check('vof_theta_unlagged_sglag %dD: tau reads aLast' % nd, dR > 1e-6)
 
 
 def mcorr_porosity(nd):
@@ -853,8 +881,8 @@ def refusals():
     refused_flow('an inertia form it does not know', lambda s: s.update(inertia_form='skew_symmetric'), ['inertia form'])
     refused_flow('a continuity row that is not div v', lambda s: s['adr']['equations'][2]['advection']['f'].reverse(),
                  ['continuity row'])
-    refused_flow('a Hamiltonian in a momentum equation', lambda s: s['adr']['equations'][0].update(
-        hamiltonian={'H': 'v_0', 'dH': {'v_0': ['1', '0']}, 'depends_on': {'v_0': 'linear'}}), ['Hamiltonian in the equation of v_0'])
+    refused_flow('a Hamiltonian in a momentum equation that is not linear in the gradients', lambda s: s['adr']['equations'][0].update(
+        hamiltonian={'H': 'v_0', 'dH': {'v_0': ['1', '0']}, 'depends_on': {'v_0': 'nonlinear'}}), ['Hamiltonian in the equation of v_0'])
     refused_flow('a time term that depends on another unknown', lambda s: s['adr']['equations'][0]['mass']['dm'].update(
         {'v_1': '1'}), ['depends on v_1'])
 
@@ -888,6 +916,7 @@ def main(argv):
     vof_porosity()
     say('3b6. the porosity in 3D (row E of wave 12-11): vof_theta and mcorr_theta')
     vof_porosity(3)
+    vof_porosity_reference()
     mcorr_porosity(2)
     mcorr_porosity(3)
     say('3c. slots: h per point, dr, diffusion, d(dH)/d(grad u)')

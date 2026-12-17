@@ -31,8 +31,10 @@ def write(name, spec):
         fh.write("\n")
 
 
-def redimension(doc, dim, depth=0.6):
-    """The same spec in ``dim`` = 3: one more axis of the box (depth), a 0 for it in the vector coefficient with the gravity role."""
+def redimension(doc, dim, depth=0.6, vertical_z=False):
+    """The same spec in ``dim`` = 3: one more axis of the box (depth), a 0 for it in the vector coefficient with the gravity role.
+    ``vertical_z``: the new axis is the lateral one and the old second axis stays (the 2D vertical is the third: a 3D deck's gravity is
+    (0, 0, -g), damBreakLevelSet3D's), so the 0 goes second."""
     doc = copy.deepcopy(doc)
     form = doc["model"]["strong_form"]
     if dim == 3:
@@ -41,7 +43,11 @@ def redimension(doc, dim, depth=0.6):
         form["domain"] = "%s × [0, %g]%s" % (domain[:cut], depth, domain[cut:])
         for entry in form["coefficients"].values():
             if isinstance(entry, dict) and entry.get("role") == "gravity":
-                entry["formula"] = entry["formula"].rstrip(") ") + ", 0)"
+                if vertical_z:
+                    first, rest = entry["formula"].strip("() ").split(",", 1)
+                    entry["formula"] = "(%s, 0,%s)" % (first, rest)
+                else:
+                    entry["formula"] = entry["formula"].rstrip(") ") + ", 0)"
     return doc
 
 
@@ -253,6 +259,22 @@ def write_flows(base, dims=(2,)):
             write("%s_%dd" % (name, dim), kernel_input(split, sub, kernel, inertia=kw.get("inertia")))
 
 
+#: the porous flow (C19 close-out, RANS2P porosity): the flow variants of FLOWS on the porous spec with the porosity read `via: driver` (proteus's
+#: q_porosity, as the porous VOF and MCorr read it): the 2D lag variants the engine picks from (engine_kernel.lags) and the 3D one
+POROUS_FLOWS = {"porous_flow_proteus": ("PorousFlowProteus", "flow_proteus", (2, 3)), "porous_flow_unlagged": ("PorousFlowUnlagged", "flow_unlagged", (2,)),
+                "porous_flow_alias": ("PorousFlowAlias", "flow_alias", (2,)), "porous_flow_sc_alias": ("PorousFlowScAlias", "flow_sc_alias", (2,))}
+
+
+def write_porous_flows(porous):
+    base = driver_porosity(porous, ("flow",))
+    for name, (kernel, plain, dims) in POROUS_FLOWS.items():
+        kw = FLOWS[plain][1]
+        for dim in dims:
+            split = split_problem(redimension(flow_variant(base, **kw), dim), DISCRETIZATION)
+            sub = next(s for s in split["subproblems"] if s["name"] == "flow")
+            write("%s_%dd" % (name, dim), kernel_input(split, sub, kernel, inertia=kw.get("inertia")))
+
+
 def main(fixtures, only=None):
     base = load_ymf(os.path.join(fixtures, SPECS[0][0]))
     for name, equation in CONSTRUCTED.items():
@@ -302,7 +324,9 @@ def main(fixtures, only=None):
             write("%s_%dd" % (name, dim), kernel_input(split, sub, "MCorr" + tag + "Exact"))
     split = split_problem(without_flow(redimension(porous3, 3)), DISCRETIZATION)
     write("mcorr_theta_3d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCorrTheta"))
-    for suffix, make in (("", lambda d, n: d), ("_unlagged", shock_unlagged)):       # the 3D deck's calls: shock capturing lagged / not yet
+    # the 3D deck's calls: shock capturing lagged / not yet, and with tau's subgrid lag (`_sglag`: C19 close-out, the 3D variants of the 2D four)
+    for suffix, make in (("", lambda d, n: d), ("_unlagged", shock_unlagged), ("_sglag", subgrid_lagged),
+                         ("_unlagged_sglag", lambda d, n: subgrid_lagged(shock_unlagged(d, n), n))):
         split = split_problem(without_flow(redimension(make(porous3, "vof"), 3)), DISCRETIZATION)
         write("vof_theta%s_3d" % suffix, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "vof"),
                                                        "VofTheta" + suffix.title().replace("_", "")))
@@ -320,6 +344,11 @@ def main(fixtures, only=None):
     if only == "variants":
         return
     write_flows(base, (2, 3))
+    # the 3D deck's gravity is along z (damBreakLevelSet3D): the 3D RANS2P fixture's functor (rans2p3d_test.py)
+    split = split_problem(redimension(flow_variant(base, **FLOWS["flow_proteus"][1]), 3, vertical_z=True), DISCRETIZATION)
+    write("flow_proteus_gz_3d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "flow"), "FlowProteusGz",
+                                              inertia="nonconservative_inertia"))
+    write_porous_flows(load_ymf(os.path.join(fixtures, SPECS[1][0])))
     for name, prefix, dims in SPECS:
         doc = load_ymf(os.path.join(fixtures, name))
         for dim in dims:

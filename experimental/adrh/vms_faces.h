@@ -96,7 +96,7 @@ namespace adrh
           }
         }
       FlowTerms<S, nc, nS> T;
-      C.template evaluate<S>(f, G.x, U, T);
+      C.template evaluate<S>(f, G.x, U, gU, T);
       auto isDOF = [&](int kk) { return f[F::isDOF + kk] == 1.0; };
       auto isDiffFlux = [&](int kk) { return f[F::isDiffFlux + kk] == 1.0; };
       auto bcu = [&](int kk) { return isDOF(kk) ? S(f[F::bc + kk]) : U[Co::vel[kk]]; };
@@ -105,7 +105,8 @@ namespace adrh
       // the convective matrix of the subgrid linearization at the iterate (vms.h's A): the normal speed and the pressure's coefficient
       const int c0 = Co::vel[0];
       S s;
-      for (int I = 0; I < nS; ++I) s = s + (T.df[c0][c0][I] - T.dm[c0] * U[c0] * T.df[pr][c0][I]) * n[I];
+      const double inv_cp = 1.0 / T.df[pr][c0][0].v;       // the porosity of the continuity flux (1 without one)
+      for (int I = 0; I < nS; ++I) s = s + (T.df[c0][c0][I] - T.dm[c0] * U[c0] * T.df[pr][c0][I] * inv_cp) * n[I];
       // the advective fluxes: the mass flux of the constraint, then each momentum row
       S flux_mass;
       for (int I = 0; I < nS; ++I) flux_mass = flux_mass + T.f[pr][I] * n[I];
@@ -119,6 +120,8 @@ namespace adrh
       const double cp = T.df[pr][c0][0].v;       // the porosity: the continuity flux's coefficient
       flux[q] = flux_mass.v;
       for (int kk = 0; kk < nS; ++kk) vel[q * nS + kk] = vI[kk] / cp;
+      // the pressure Dirichlet term is n (p_bc - p), proteus's (RANS2P2D.h exteriorNumericalAdvectiveFlux): the pressure force of a porous
+      // momentum row is a Hamiltonian theta grad p, whose face term proteus writes without theta (dH / theta: inv_cp)
       S flux_mom[nS];
       for (int kk = 0; kk < nS; ++kk)
       {
@@ -128,7 +131,7 @@ namespace adrh
         if (dofP)
         {
           S pc;
-          for (int I = 0; I < nS; ++I) pc = pc + (T.df[c][pr][I] - T.dm[c] * U[c] * T.df[pr][pr][I]) * n[I];
+          for (int I = 0; I < nS; ++I) pc = pc + (T.df[c][pr][I] - T.dm[c] * U[c] * T.df[pr][pr][I] * inv_cp + T.dH[c][pr][I] * inv_cp) * n[I];
           fm = fm + pc * (bc_p - U[pr]);
         }
         if (f[F::isAdvFlux + kk] == 1.0) fm = S(f[F::bc_flux_adv + kk]);

@@ -73,6 +73,12 @@ template <int nS> using FlowUnlagged = adrh::generated::FlowUnlaggedCoefficients
 template <int nS> using FlowAlias = adrh::generated::FlowAliasCoefficients<nS>;          // subgrid velocity and shock-capturing viscosity not lagged
 template <int nS> using FlowScAlias = adrh::generated::FlowScAliasCoefficients<nS>;    // subgrid velocity lagged, shock-capturing viscosity not
 // the weak Dirichlet words the generated faces read: form nonsymmetric (adjoint sign -1); form incomplete and a stated penalty
+// the porous flow (C19 close-out): the same with the porosity a per-point read of the driver (proteus's q_porosity; ymf's `via: driver`)
+template <int nS> using PorousFlowProteus = adrh::generated::PorousFlowProteusCoefficients<nS>;
+template <int nS> using PorousFlowUnlagged = adrh::generated::PorousFlowUnlaggedCoefficients<nS>;
+template <int nS> using PorousFlowAlias = adrh::generated::PorousFlowAliasCoefficients<nS>;
+template <int nS> using PorousFlowScAlias = adrh::generated::PorousFlowScAliasCoefficients<nS>;
+template <int nS> using FlowProteusGz = adrh::generated::FlowProteusGzCoefficients<nS>;     // gravity along z (3D deck)
 template <int nS> using FlowNonsym = adrh::generated::FlowNonsymCoefficients<nS>;
 template <int nS> using FlowIncomplete = adrh::generated::FlowIncompleteCoefficients<nS>;
 #else
@@ -978,6 +984,11 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       if (kernel == "flow_sc_alias") return run(FlowScAlias<nS>{});
       if (kernel == "flow_nonsym") return run(FlowNonsym<nS>{});
       if (kernel == "flow_incomplete") return run(FlowIncomplete<nS>{});
+      if (kernel == "flow_proteus_gz") return run(FlowProteusGz<nS>{});
+      if (kernel == "porous_flow_proteus") return run(PorousFlowProteus<nS>{});
+      if (kernel == "porous_flow_unlagged") return run(PorousFlowUnlagged<nS>{});
+      if (kernel == "porous_flow_alias") return run(PorousFlowAlias<nS>{});
+      if (kernel == "porous_flow_sc_alias") return run(PorousFlowScAlias<nS>{});
       throw std::invalid_argument("no generated flow kernel " + kernel);
     });
   });
@@ -1026,6 +1037,11 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       if (kernel == "flow_sc_alias") return run(FlowScAlias<nS>{});
       if (kernel == "flow_nonsym") return run(FlowNonsym<nS>{});
       if (kernel == "flow_incomplete") return run(FlowIncomplete<nS>{});
+      if (kernel == "flow_proteus_gz") return run(FlowProteusGz<nS>{});
+      if (kernel == "porous_flow_proteus") return run(PorousFlowProteus<nS>{});
+      if (kernel == "porous_flow_unlagged") return run(PorousFlowUnlagged<nS>{});
+      if (kernel == "porous_flow_alias") return run(PorousFlowAlias<nS>{});
+      if (kernel == "porous_flow_sc_alias") return run(PorousFlowScAlias<nS>{});
       throw std::invalid_argument("no generated flow kernel " + kernel);
     });
   });
