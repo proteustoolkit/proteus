@@ -313,3 +313,60 @@ def test_the_sdist_comment_on_ymf_names_no_version_that_can_go_stale():
     assert comment, "the comment on where ymf comes from is gone"
     assert not [l for l in comment if re.search(r"ymf\s*>=?\s*[0-9]", l)], comment
     assert "environment files" in " ".join(comment)
+
+
+# ---- (f) `stabilization.advecting_velocity` (D13b): read, applied where a kernel implements it, refused otherwise ---
+
+def _ymf_has_advecting_velocity():
+    from ymf import vocabulary
+    return hasattr(vocabulary, "ADVECTING_VELOCITY")
+
+
+needs_word = pytest.mark.skipif(not _ymf_has_advecting_velocity(),
+                                reason="this ymf has no stabilization.advecting_velocity (ymf after 0.3.8)")
+
+
+def _flow_states(word):
+    def mutate(doc):
+        entry = next(d for d in doc["solution_paths"]["discretizations"] if d["name"] == ENTRY)
+        flow = next(s for s in entry["subproblems"] if s["name"] == "flow")
+        flow["stabilization"] = {"method": "ASGS"} if word is None else {"method": "ASGS", "advecting_velocity": word}
+    return mutate
+
+
+def _dispatch_flow(word):
+    from ymf.closure import load, plain
+    from proteus.Dispatch import dispatch
+    doc, _, _ = load(os.path.join(HERE, "dambreak_short.ymf"))
+    doc = plain(doc)
+    _flow_states(word)(doc)
+    return dispatch(doc, ENTRY)
+
+
+@needs_word
+def test_rans2p_takes_the_lagged_divergence_free_advecting_velocity_and_nothing_else():
+    from proteus.Dispatch import DispatchError
+    flow = next(m for m in _dispatch_flow("lagged_divergence_free") if m.subproblem == "flow")
+    assert flow.module == "proteus.kernels.RANS2P" and flow.sources["advecting_velocity"] == "spec"
+    assert "advecting_velocity" not in next(m for m in _dispatch_flow(None) if m.subproblem == "flow").sources
+    for word in ("current", "lagged"):
+        with pytest.raises(DispatchError, match=r"flow: stabilization.advecting_velocity is %s, and rans2p_nonconservative "
+                                                r"\(RANS2P\) implements lagged_divergence_free" % word):
+            _dispatch_flow(word)
+
+
+@needs_word
+def test_the_adr_systems_velocity_pressure_supg_takes_current_and_refuses_the_lagged_words():
+    from ymf.closure import load, plain
+    from proteus.cli.ymfrun import blockers
+    from ymf.symbolic import adr_problem
+    doc, _, _ = load(os.path.join(HERE, "kovasznay_vector.ymf"))
+    doc = plain(doc)
+    problem = adr_problem(doc)
+    entry = next(d for d in doc["solution_paths"]["discretizations"] if d["name"] == "taylor_hood")
+    entry["stabilization"] = {"method": "ASGS", "advecting_velocity": "current"}
+    assert not [b for b in blockers(doc, problem, entry) if "advecting_velocity" in b]
+    for word in ("lagged", "lagged_divergence_free"):
+        entry["stabilization"] = {"method": "ASGS", "advecting_velocity": word}
+        (reason,) = blockers(doc, problem, entry)
+        assert "stabilization.advecting_velocity is %s" % word in reason and "implements current" in reason

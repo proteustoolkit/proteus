@@ -578,6 +578,10 @@ def blockers(doc, problem, entry, stale_ok=False):
         # branch's name
         return ["%s: its weak form needs %s stabilization, which Proteus does not "
                 "wire up yet (have %s)" % (name, method, ", ".join(STABILIZATIONS))]
+    from proteus.Dispatch import advecting_velocity_blocker
+    stated = advecting_velocity_blocker(entry)
+    if stated:
+        return stated
     spaces = element_spaces(problem, entry.get("finite_element") or {})
     solver = entry.get("solver") or {}
     try:
