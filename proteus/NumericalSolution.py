@@ -320,6 +320,9 @@ class NS_base(object):  # (HasTraits):
         self._stateReadTimes = {}
         #the frame (tCount) whose solver state each model last wrote
         self._stateFrame = {}
+        #the models whose last frame is due the solver state, which waits for the end of the system step
+        #(EVERY_MODEL_STEP: the frame is written in the middle of it)
+        self._stateDeferred = set()
         #state bytes over dof bytes, per model, estimated once (_stateToFrameRatio)
         self._stateRatio = {}
         #the run's wall-clock budget (--wall-limit), None without one; wallLimitStop: the run stopped at a step
@@ -1221,10 +1224,13 @@ class NS_base(object):  # (HasTraits):
                         if self.archiveFlag == ArchiveFlags.EVERY_MODEL_STEP:
                             self.tCount+=1
                             for index,model in enumerate(self.modelList):
-                                self.archiveSolution(model,index,self.systemStepController.t_system)
+                                # the frame now, its solver state at the end of the system step: the system step
+                                # controller has not yet taken the step into its history and chosen the next one
+                                self.archiveSolution(model,index,self.systemStepController.t_system,deferState=True)
                 #end system split operator sequence
                 if systemStepFailed:
                     self._systemStepFailed = True
+                    self._stateDeferred.clear()
                     logEvent("System Step Failed")
                     #go ahead and update as if the time step had succeeded
                     self.postStep(model)
@@ -1250,6 +1256,8 @@ class NS_base(object):  # (HasTraits):
                 for model in self.modelList:
                     for av in self.auxiliaryVariables[model.name]:
                         av.calculate()
+                if self.archiveFlag == ArchiveFlags.EVERY_MODEL_STEP:
+                    self._archiveDeferredStates()
                 if self.archiveFlag == ArchiveFlags.EVERY_SEQUENCE_STEP:
                     self.tCount+=1
                     for index,model in enumerate(self.modelList):
@@ -2363,17 +2371,25 @@ class NS_base(object):  # (HasTraits):
         return bool(final or checkpoint or (self.stateEvery > 0 and tCount > 0 and tCount % self.stateEvery == 0))
 
     ##save model's solution values to archive
-    def archiveSolution(self,model,index,t=None,checkpoint=False):
+    def archiveSolution(self,model,index,t=None,checkpoint=False,deferState=False):
         """Write the frame of ``model`` at ``t``: the solution, and the solver state when this frame is due it
         (``_solverStateDue``: the final step, a ``checkpoint``, every ``--state-every`` frames). A hot start from
-        a frame that carries no state restarts from its solution. Collective."""
+        a frame that carries no state restarts from its solution. Collective.
+
+        ``deferState``: a frame written in the middle of a system step (``EVERY_MODEL_STEP``) does not write the
+        state it is due: the state of the system is the one the step leaves, after the step controller has taken
+        the step into its history and chosen the next one, and ``_archiveDeferredStates`` writes it then, for the
+        last such frame (the earlier ones of an iterated split operator carry the solution only)."""
         import time
         started = time.time()
         if t is None:
             t = self.systemStepController.t_system
-        stateTime = self._archiveSolution(model, index, t, self._solverStateDue(self.tCount,
-                                                                                 final=self._atFinalStep(t),
-                                                                                 checkpoint=checkpoint or self.wallLimitStop))
+        due = self._solverStateDue(self.tCount, final=self._atFinalStep(t),
+                                   checkpoint=checkpoint or self.wallLimitStop)
+        if deferState:
+            (self._stateDeferred.add if due else self._stateDeferred.discard)(model.name)
+            due = False
+        stateTime = self._archiveSolution(model, index, t, due)
         frameTime = time.time() - started - (stateTime or 0.0)
         self._frameTimes[model.name] = max(self._frameTimes.get(model.name, 0.0), frameTime)
         samples = self._frameSamples.setdefault(model.name, [])
@@ -2387,6 +2403,24 @@ class NS_base(object):  # (HasTraits):
         logEvent("Archive: frame %d of model %s at t=%g written in %.3g s%s" % (
             self.tCount, model.name, t, frameTime,
             "" if stateTime is None else ", solver state in %.3g s" % stateTime), level=1)
+
+    def _archiveDeferredStates(self):
+        """The solver state of the frames ``archiveSolution(deferState=True)`` held back, written at the end of the
+        system step into the frame just written (it is stamped with ``tCount``, the frame it belongs to). Collective."""
+        import time
+        for index, model in enumerate(self.modelList):
+            if model.name not in self._stateDeferred or self.archiveFlag == ArchiveFlags.UNDEFINED:
+                continue
+            started = time.time()
+            self.archiveSolverState(model, index, self.tCount)
+            stateTime = time.time() - started
+            self._stateTimes[model.name] = max(self._stateTimes.get(model.name, 0.0), stateTime)
+            self._stateFrame[model.name] = self.tCount
+            if self.wallClock is not None:
+                self.wallClock.archiving(stateTime)
+            logEvent("Archive: solver state of frame %d of model %s written in %.3g s (at the end of the system "
+                     "step)" % (self.tCount, model.name, stateTime), level=1)
+        self._stateDeferred.clear()
 
     def _archiveSolution(self,model,index,t,withState):
         """archiveSolution's writes; returns the seconds the solver state took, None when it was not written.
