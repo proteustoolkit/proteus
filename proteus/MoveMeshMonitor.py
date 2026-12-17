@@ -182,18 +182,6 @@ class Coefficients(TransportCoefficients.PoissonEquationCoefficients):
                                                        elementNodesArray=self.mesh.elementNodesArray)
         for cn in self.mesh.cornerNodes:
             self.mesh.fixedNodesBoolArray[cn] = 1
-        # MeshSmoothing.cyFindBoundaryDirectionTriangle takes the direction of a boundary node from the last
-        # neighbour with a non-zero material type, whether or not the edge to it is on the boundary: where a
-        # diagonal joins two boundary nodes through the interior (next to the corner of a structured mesh) the
-        # node would be slid off its wall. Such nodes stay fixed, as they were when the corner search returned
-        # them by mistake.
-        if self.nd == 2:
-            for node in getBoundaryNodesWithChords(self.mesh.nodeStarArray,
-                                                   self.mesh.nodeStarOffsets,
-                                                   self.mesh.nodeMaterialTypes,
-                                                   self.mesh.nNodes_owned,
-                                                   self.mesh.elementNodesArray):
-                self.mesh.fixedNodesBoolArray[node] = 1
         if self.fixedNodeMaterialTypes is not None:
             for node in range(len(self.mesh.nodeMaterialTypes)):
                 if self.fixedNodeMaterialTypes[self.mesh.nodeMaterialTypes[node]] == 1:
@@ -389,80 +377,6 @@ class Coefficients(TransportCoefficients.PoissonEquationCoefficients):
         f = 1./(self.evaluateFunAtX(x)*self.C)-1./area
         return f
 
-    def dist_search(self, x, node, eN=-1):
-        """
-        search element containing containing coords x starting with a guessed
-        nearest node
-
-        Parameters
-        ----------
-        x: array_like
-            coordinates
-        node: int
-            first guess of the nearest node
-        """
-        femSpace = self.model.u[0].femSpace
-        checkedElements=[]
-        patchBoundaryNodes=set()
-
-        nearest_node = node
-        min_dist = np.sqrt(np.sum((x-self.mesh.nodeArray[node])**2))
-        found_node = False
-        element = None
-        xx = np.zeros(3)
-        xx[0] = x[0]
-        xx[1] = x[1]
-        xx[2] = x[2]
-        x = xx
-        if eN >= 0:
-            xi = femSpace.elementMaps.getInverseValue(eN, x)
-            # query whether xi lies within the reference element
-            if femSpace.elementMaps.referenceElement.onElement(xi):
-                element = eN
-        if element < 0:
-            while found_node is False:
-                nearest_node0 = nearest_node
-                for nOffset in range(femSpace.mesh.nodeStarOffsets[nearest_node0],
-                                     femSpace.mesh.nodeStarOffsets[nearest_node0+1]):
-                    node = self.mesh.nodeStarArray[nOffset]
-                    node_coords = self.mesh.nodeArray[node]
-                    dist = np.sqrt(np.sum((node_coords-x)**2))
-                    if dist < min_dist:
-                        min_dist = dist
-                        nearest_node = node
-                if nearest_node0 == nearest_node:
-                    found_node = True
-            # now find element containing x around nearest_node
-            for eOffset in range(self.mesh.nodeElementOffsets[nearest_node],
-                                 self.mesh.nodeElementOffsets[nearest_node+1]):
-                eN = self.mesh.nodeElementsArray[eOffset]
-                checkedElements.append(eN)
-                # union of set
-                nodes = self.mesh.nodeStarArray[femSpace.mesh.nodeStarOffsets[nearest_node]:femSpace.mesh.nodeStarOffsets[nearest_node+1]]
-                patchBoundaryNodes|=set(nodes)
-                # evaluate the inverse map for element eN (global to local)
-                xi = femSpace.elementMaps.getInverseValue(eN, x)
-                # query whether xi lies within the reference element
-                if femSpace.elementMaps.referenceElement.onElement(xi):
-                    element = eN
-            if element < 0:
-                # extra loop if case coords is in neighbour element
-                for node in patchBoundaryNodes:
-                    for eOffset in range(self.mesh.nodeElementOffsets[node],
-                                         self.mesh.nodeElementOffsets[node+1]):
-                        eN = self.mesh.nodeElementsArray[eOffset]
-            #            patchBoundaryNodes|=set(femSpace.mesh.elementNodesArray[eN])
-                        if eN not in checkedElements:
-                            checkedElements.append(eN)
-                            # evaluate the inverse map for element eN
-                            xi = femSpace.elementMaps.getInverseValue(eN, x)
-                            # query whether xi lies within the reference element
-                            if femSpace.elementMaps.referenceElement.onElement(xi):
-                                element = eN
-        if element is None:
-            element = -1
-        return element, nearest_node, xi
-
     def evaluateFunAtX(self, x, ls_phi=None, debug=False):
         """
         reaction term
@@ -620,39 +534,6 @@ def getCornerNodesTriangle(nodeArray, nodeStarArray, nodeStarOffsets, nodeMateri
                 break
     return np.array(corners, dtype=np.int32)
 
-
-def getBoundaryNodesWithChords(nodeStarArray, nodeStarOffsets, nodeMaterialTypes, nNodes, elementNodesArray):
-    """
-    Nodes of non-zero material type that have a neighbour of non-zero
-    material type through an edge that is not on the boundary (a triangle
-    edge shared by two elements, a chord).
-    """
-    edgeCount = {}
-    for tri in np.asarray(elementNodesArray):
-        for i in range(3):
-            edge = (min(tri[i], tri[(i+1) % 3]), max(tri[i], tri[(i+1) % 3]))
-            edgeCount[edge] = edgeCount.get(edge, 0)+1
-    nodes = []
-    for node in range(nNodes):
-        if nodeMaterialTypes[node] == 0:
-            continue
-        for nOffset in range(nodeStarOffsets[node], nodeStarOffsets[node+1]):
-            neighbour = nodeStarArray[nOffset]
-            if nodeMaterialTypes[neighbour] != 0 and edgeCount[(min(node, neighbour), max(node, neighbour))] != 1:
-                nodes.append(node)
-                break
-    return np.array(nodes, dtype=np.int32)
-
-
-def calculate_areas(x, detJ, weights):
-        N_k = len(weights)
-        areas = np.zeros(len(x))
-        for e in range(len(x)):
-            area = 0
-            for k in range(N_k):
-                area += detJ[e, k]*weights[k]
-            areas[e] = area
-        return area
 
 def calculate_area(x, detJ, weights):
         N_k = len(weights)

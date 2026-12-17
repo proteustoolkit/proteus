@@ -41,9 +41,16 @@ SPACES = {
 }
 
 #: element quadrature order from the highest polynomial order of the discretization's spaces (TwoPhaseFlow's
-#: FESpace.setFESpace and SWFlow's FESpace); cut-cell integration (``useExact``) uses 6 whatever the order
+#: FESpace.setFESpace and SWFlow's FESpace); cut-cell integration (``useExact``) has its own rule per order, which
+#: TwoPhaseFlowProblem.FESpace reads from this table too (one source: the two paths used to repeat the literal 6).
+#: C0 round 33 (D1, decided by cekees 2026-12-16): the P2 entry is 7, the lowest degree at which the order-4 fit of
+#: RANS2P's ``gf_s`` is exact for P2 velocity blocks (``test_gf_surface_degree.py``). Degree 7 is a 16-point triangle rule
+#: with 7 boundary points (3D: 31 and 12); the kernels are instantiated only for the (element, boundary) point counts listed
+#: in ``ModelFactory.h`` and ``MixedModelFactory.h``, which now include 16/7 (2D) and 31/12 (3D). Drop an instantiation and a
+#: model built with degree 7 calls ``abort()`` in ``chooseAndAllocateDiscretization``
+#: (``test_degree_7_is_instantiated_by_the_kernels`` fails first).
 QUADRATURE_ORDER = {1: 3, 2: 5}
-QUADRATURE_ORDER_EXACT = 6
+QUADRATURE_ORDER_EXACT = {1: 6, 2: 7}
 
 #: element size scaling of the stabilization by velocity order (FESpace.hFactor)
 H_FACTOR = {1: 1.0, 2: 0.5}
@@ -296,6 +303,12 @@ CELLS = [
             "from_sign_width": ["epsFact"],
             # weak Dirichlet condition phi = phi* near the zero level set of what the transport left
             "attributes": {"weakDirichletConditions": {0: "{module}.setZeroLSweakDirichletBCsSimple"}},
+            # the words of ymf 0.3.8 (C42 round 10) this cell implements (Dispatch._words); a cell without the key refuses them.
+            # pin: the dofs within epsFact h of zero keep their starting value (setZeroLSweakDirichletBCsSimple, which
+            # reads Coefficients.epsFact, so ``within`` can only be the sign's own width); background_diffusion: RDLS.h adds
+            # the viscosity backgroundDiffusionFactor h_e where |phi| > 2 epsFact h
+            "pin": {"width": "epsFact", "attribute": "weakDirichletConditions"},
+            "background_diffusion": {"factor": "backgroundDiffusionFactor", "width": "epsFact", "beyond_multiple": 2.0},
         },
         "numerics": {
             "fixed": {"numericalFluxType": "proteus.NumericalFlux.DoNothing",

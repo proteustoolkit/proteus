@@ -74,6 +74,15 @@
   "shock_capturing": {
    "factor": 0.9,
    "lagged": false
+  },
+  "background_diffusion": {
+   "factor": 0.01,
+   "of": "φs",
+   "beyond": "1.5*h",
+   "coefficient": "0.01*h_e*numpy.select([numpy.less(1.5*h, numpy.absolute(φs)),True], [1,0], default=numpy.nan)",
+   "mesh_symbols": [
+    "h_e"
+   ]
   }
  },
  "regularized": {

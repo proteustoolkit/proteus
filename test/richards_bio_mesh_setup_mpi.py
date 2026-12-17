@@ -1,11 +1,15 @@
 #!/usr/bin/env python
-"""Build the bio2d FCT deck's mesh and models (NS_base.__init__, no time stepping) and print RESULT {json}; run by test_richards_bio_decks_parallel.py."""
+"""Build a bio deck's (bio2d FCT, WRR_draft 2d/3d) mesh and models (NS_base.__init__, no time stepping) and print RESULT {json}; run by test_richards_bio_decks_parallel.py."""
 import json, os, sys
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "richards", os.environ.get("DECK", "bio2d_FCT").replace(":", "/")))
+DECK_DIR = os.path.join(HERE, "richards", os.environ.get("DECK", "bio2d_FCT").replace(":", "/"))
+sys.path.insert(0, DECK_DIR)
 from proteus import Comm, NumericalSolution, default_s, defaults, runtime
-import bio2d_convergence_p as p
-import bio2d_convergence_n as n
+import importlib
+# the deck's own p / n modules (bio2d_convergence_{p,n}, Bioswales3d_{p,n}, ...)
+_stem = [f[:-5] for f in os.listdir(DECK_DIR) if f.endswith("_p.py")][0]
+p = importlib.import_module(_stem + "_p")
+n = importlib.import_module(_stem + "_n")
 from mpi4py import MPI
 p.name = "bio"
 system = defaults.System_base(); system.name = "bio"; system.sList = [default_s]; system.tnList = [0.0, 1.0e-8]

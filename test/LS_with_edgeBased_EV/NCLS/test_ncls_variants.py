@@ -116,10 +116,8 @@ def test_every_variant_changes_the_answer(run):
             assert np.abs(run(a)[1] - run(b)[1]).max() > 1e-5, (a, b)
 
 
-@pytest.mark.xfail(strict=True, raises=AttributeError,
-                   reason="NCLS asserts that LUMPED_MASS_MATRIX needs levelNonlinearSolver=ExplicitLumpedMassMatrix and "
-                          "STABILIZATION_TYPE 2, but that solver calls model.FCTStep(), which NCLS.LevelModel does not "
-                          "have: the lumped-mass option cannot run (found by C49 R4; kernel territory: C0)")
-def test_lumped_mass_matrix_with_its_explicit_solver_runs(opts, tmp_path, monkeypatch):
-    x, u, m = _run(opts, tmp_path, monkeypatch, "ncls_lumped", STABILIZATION_TYPE=2, SSPOrder=2, lumped=True)
-    assert np.all(np.isfinite(u))
+def test_lumped_mass_matrix_is_refused_at_construction_with_its_reason(opts, tmp_path, monkeypatch):
+    # the lumped-mass path has no FCT limiting (NCLS has no FCTStep): refused, not run; C54 studies the design
+    with pytest.raises(ValueError, match="no FCT limiting") as err:
+        _run(opts, tmp_path, monkeypatch, "ncls_lumped", STABILIZATION_TYPE=2, SSPOrder=2, lumped=True)
+    assert "C54" in str(err.value) and "LUMPED_MASS_MATRIX" in str(err.value)

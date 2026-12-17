@@ -73,6 +73,8 @@ namespace proteus
 			  return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,4,4>,CompKernelTemplate_v<3,4,4,4>,3,15,4,4,4,4,4,7>());
 			else if (nQuadraturePoints_elementIn == 24 && nQuadraturePoints_elementBoundaryIn == 12)
 			  return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,4,4>,CompKernelTemplate_v<3,4,4,4>,3,24,4,4,4,4,4,12>());
+			else if (nQuadraturePoints_elementIn == 31 && nQuadraturePoints_elementBoundaryIn == 12)
+			  return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,4,4>,CompKernelTemplate_v<3,4,4,4>,3,31,4,4,4,4,4,12>());
 			else
 			  {
 			    NO_INSTANCE;
@@ -87,6 +89,8 @@ namespace proteus
 			/*   return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,4,4>,CompKernelTemplate_v<3,4,10,10>,3,4,4,4,4,10,10,3>()); */
 			else if (nQuadraturePoints_elementIn == 15 && nQuadraturePoints_elementBoundaryIn == 7)
 			  return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,4,4>,CompKernelTemplate_v<3,4,10,10>,3,15,4,4,4,10,10,7>());
+			else if (nQuadraturePoints_elementIn == 31 && nQuadraturePoints_elementBoundaryIn == 12)
+			  return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,4,4>,CompKernelTemplate_v<3,4,10,10>,3,31,4,4,4,10,10,12>());
 			else
 			  {
 			    NO_INSTANCE;
@@ -243,10 +247,10 @@ namespace proteus
 		    /*   { */
 		    /*     return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,10,10>,CompKernelTemplate_v<3,4,10,10>,3,24,4,10,10,10,10,12>()); */
 		    /*   } */
-		    /* else if (nQuadraturePoints_elementIn == 31 && nQuadraturePoints_elementBoundaryIn == 12) */
-		    /*   { */
-		    /*     return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,10,10>,CompKernelTemplate_v<3,4,10,10>,3,31,4,10,10,10,10,12>()); */
-		    /*   } */
+		    else if (nQuadraturePoints_elementIn == 31 && nQuadraturePoints_elementBoundaryIn == 12)
+		      {
+		        return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<3,4,10,10>,CompKernelTemplate_v<3,4,10,10>,3,31,4,10,10,10,10,12>());
+		      }
 		    else
 		      {
 			NO_INSTANCE;
@@ -386,6 +390,16 @@ namespace proteus
 				abort();
 			      }
 			  }
+			else if (nQuadraturePoints_elementIn == 16)
+			  {
+			    if (nQuadraturePoints_elementBoundaryIn == 7)
+			      return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<2,3,3,3>,CompKernelTemplate_v<2,3,3,3>,2,16,3,3,3,3,3,7>());
+			    else
+			      {
+				NO_INSTANCE;
+				abort();
+			      }
+			  }
 			else
 			  {
 			    NO_INSTANCE;
@@ -449,6 +463,16 @@ namespace proteus
 			  {
 			    if (nQuadraturePoints_elementBoundaryIn == 6)
 			      return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<2,3,3,3>,CompKernelTemplate_v<2,3,6,6>,2,12,3,3,3,6,6,6>());
+			    else
+			      {
+				NO_INSTANCE;
+				abort();
+			      }
+			  }
+			else if (nQuadraturePoints_elementIn == 16)
+			  {
+			    if (nQuadraturePoints_elementBoundaryIn == 7)
+			      return static_cast<Model_Base*>(new ModelTemplate<CompKernelTemplate<2,3,3,3>,CompKernelTemplate_v<2,3,6,6>,2,16,3,3,3,6,6,7>());
 			    else
 			      {
 				NO_INSTANCE;

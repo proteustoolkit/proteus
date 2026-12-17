@@ -147,3 +147,39 @@ def test_an_event_logged_while_the_log_is_closed_goes_to_the_next_log(tmp_path, 
     Profiling.closeLog()
     assert "between runs" in (tmp_path / "second.log").read_text()
     assert "between runs" not in (tmp_path / "third.log").read_text()   # written once
+
+
+def test_a_physics_module_imported_by_an_earlier_numerics_module_is_no_new_run(tmp_path):
+    """r29: ``b_n`` imports ``a_p``; loading ``a_p`` afterwards used to start a new run (the files executed a
+    second time, two copies of what a deck's helpers build), because the import had put ``a_p`` in the set."""
+    write(tmp_path, "shared", """
+        executions = []
+        executions.append(1)
+    """)
+    for x in "ab":
+        write(tmp_path, x + "_p", """
+            import shared
+            from proteus.default_p import *
+            class Coefficients(object):
+                def __init__(self):
+                    self.stencil = [set([0])]
+            coefficients = Coefficients()
+            name = None
+        """)
+    write(tmp_path, "a_n", """
+        from proteus.default_n import *
+    """)
+    write(tmp_path, "b_n", """
+        import a_p as physics          # a deck line that names the other model's physics
+        import shared
+        from proteus.default_n import *
+        shared_seen = shared
+    """)
+    defaults._new_model_set()
+    pb = defaults.load_physics("b_p", str(tmp_path))
+    nb = defaults.load_numerics("b_n", str(tmp_path))           # imports a_p
+    pa = defaults.load_physics("a_p", str(tmp_path))            # asked for for the first time: same run
+    defaults.load_numerics("a_n", str(tmp_path))
+    assert nb.shared_seen.executions == [1]                     # executed once, not again by a new run
+    assert str(tmp_path / "b_p.py") in defaults._model_set.modules       # the run was not restarted
+    assert pb.coefficients is not pa.coefficients

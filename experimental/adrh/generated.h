@@ -2547,9 +2547,9 @@ namespace generated
   template <>
   struct MCorrExactCoefficients<2> : DenseMasks
   {
-    // per-point inputs fld[]: χh, Hx, Dx, h
+    // per-point inputs fld[]: φ, χh, H_φ_φc, D_φ_φc, h
     static constexpr bool available = true;
-    static constexpr int nc = 1, nSpace = 2, nFields = 4;
+    static constexpr int nc = 1, nSpace = 2, nFields = 5;
     static constexpr bool has_mass = false, has_advection = false, has_diffusion = true, has_hamiltonian = false, has_reaction = true;
     static constexpr bool da_nz(int, int, int) { return false; }
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
@@ -2563,21 +2563,21 @@ namespace generated
     {
       const double *fld = fq;
       (void)fld; (void)X; (void)u; (void)gu;
-      T.r[0] = (fld[1] - fld[0]);
-      T.dr[0][0] = fld[2];
+      T.r[0] = ((-fld[1]) + fld[2]);
+      T.dr[0][0] = fld[3];
       T.phi[0] = u[0];
       T.dphi[0][0] = 1.0;
-      T.a[0][0][0][0] = (10.0 * fld[3]);
-      T.a[0][0][1][1] = (10.0 * fld[3]);
+      T.a[0][0][0][0] = (10.0 * fld[4]);
+      T.a[0][0][1][1] = (10.0 * fld[4]);
     }
   };
 
   template <>
   struct MCorrExactCoefficients<3> : DenseMasks
   {
-    // per-point inputs fld[]: χh, Hx, Dx, h
+    // per-point inputs fld[]: φ, χh, H_φ_φc, D_φ_φc, h
     static constexpr bool available = true;
-    static constexpr int nc = 1, nSpace = 3, nFields = 4;
+    static constexpr int nc = 1, nSpace = 3, nFields = 5;
     static constexpr bool has_mass = false, has_advection = false, has_diffusion = true, has_hamiltonian = false, has_reaction = true;
     static constexpr bool da_nz(int, int, int) { return false; }
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
@@ -2591,13 +2591,13 @@ namespace generated
     {
       const double *fld = fq;
       (void)fld; (void)X; (void)u; (void)gu;
-      T.r[0] = (fld[1] - fld[0]);
-      T.dr[0][0] = fld[2];
+      T.r[0] = ((-fld[1]) + fld[2]);
+      T.dr[0][0] = fld[3];
       T.phi[0] = u[0];
       T.dphi[0][0] = 1.0;
-      T.a[0][0][0][0] = (10.0 * fld[3]);
-      T.a[0][0][1][1] = (10.0 * fld[3]);
-      T.a[0][0][2][2] = (10.0 * fld[3]);
+      T.a[0][0][0][0] = (10.0 * fld[4]);
+      T.a[0][0][1][1] = (10.0 * fld[4]);
+      T.a[0][0][2][2] = (10.0 * fld[4]);
     }
   };
 
@@ -2606,9 +2606,9 @@ namespace generated
   template <>
   struct MCorrThetaExactCoefficients<2> : DenseMasks
   {
-    // per-point inputs fld[]: χh, θ, Hx, Dx, h
+    // per-point inputs fld[]: φ, χh, θ, H_φ_φc, D_φ_φc, h
     static constexpr bool available = true;
-    static constexpr int nc = 1, nSpace = 2, nFields = 5;
+    static constexpr int nc = 1, nSpace = 2, nFields = 6;
     static constexpr bool has_mass = false, has_advection = false, has_diffusion = true, has_hamiltonian = false, has_reaction = true;
     static constexpr bool da_nz(int, int, int) { return false; }
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
@@ -2622,21 +2622,21 @@ namespace generated
     {
       const double *fld = fq;
       (void)fld; (void)X; (void)u; (void)gu;
-      T.r[0] = ((fld[2] - fld[0]) * fld[1]);
-      T.dr[0][0] = (fld[3] * fld[1]);
+      T.r[0] = (((-fld[1]) + fld[3]) * fld[2]);
+      T.dr[0][0] = (fld[4] * fld[2]);
       T.phi[0] = u[0];
       T.dphi[0][0] = 1.0;
-      T.a[0][0][0][0] = (10.0 * fld[4]);
-      T.a[0][0][1][1] = (10.0 * fld[4]);
+      T.a[0][0][0][0] = (10.0 * fld[5]);
+      T.a[0][0][1][1] = (10.0 * fld[5]);
     }
   };
 
   template <>
   struct MCorrThetaExactCoefficients<3> : DenseMasks
   {
-    // per-point inputs fld[]: χh, θ, Hx, Dx, h
+    // per-point inputs fld[]: φ, χh, θ, H_φ_φc, D_φ_φc, h
     static constexpr bool available = true;
-    static constexpr int nc = 1, nSpace = 3, nFields = 5;
+    static constexpr int nc = 1, nSpace = 3, nFields = 6;
     static constexpr bool has_mass = false, has_advection = false, has_diffusion = true, has_hamiltonian = false, has_reaction = true;
     static constexpr bool da_nz(int, int, int) { return false; }
     const double *fields = nullptr;   // the whole mesh's point inputs (nE, nQ, nFields)
@@ -2650,13 +2650,13 @@ namespace generated
     {
       const double *fld = fq;
       (void)fld; (void)X; (void)u; (void)gu;
-      T.r[0] = ((fld[2] - fld[0]) * fld[1]);
-      T.dr[0][0] = (fld[3] * fld[1]);
+      T.r[0] = (((-fld[1]) + fld[3]) * fld[2]);
+      T.dr[0][0] = (fld[4] * fld[2]);
       T.phi[0] = u[0];
       T.dphi[0][0] = 1.0;
-      T.a[0][0][0][0] = (10.0 * fld[4]);
-      T.a[0][0][1][1] = (10.0 * fld[4]);
-      T.a[0][0][2][2] = (10.0 * fld[4]);
+      T.a[0][0][0][0] = (10.0 * fld[5]);
+      T.a[0][0][1][1] = (10.0 * fld[5]);
+      T.a[0][0][2][2] = (10.0 * fld[5]);
     }
   };
 

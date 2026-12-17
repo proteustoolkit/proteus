@@ -232,8 +232,6 @@ class Coefficients(proteus.TransportCoefficients.TC_base):
             logEvent("Phase 0 mass (consistent) after mass correction (LS) %21.16e" % (self.massCorrModel.calculateMass(self.lsModel.q[('m', 0)]),), level=2)
         copyInstructions = {}
 
-        # get the waterline on the obstacle if option set in NCLS (boundary==7)
-        self.lsModel.computeWaterline(t)
         return copyInstructions
 
     def postAdaptStep(self):

@@ -67,6 +67,7 @@ class _ModelSet(object):
 
     def __init__(self):
         self.modules = {}   # absolute file name -> module
+        self.loaded = set()  # file names of the modules a loader was asked for (not merely imported)
         self.physics = []   # [module, physics object, {key: value as snapshotted}]
 
 
@@ -92,8 +93,10 @@ def _load_module(name, path):
     """
     path = os.path.abspath(path)
     model_set = _model_set
-    if _module_file(path, name) in model_set.modules:
-        model_set = _new_model_set()          # loaded again: a new run
+    if _module_file(path, name) in model_set.loaded:
+        model_set = _new_model_set()          # asked for again: a new run
+        # (a module only *imported* by an earlier numerics module, a physics module of another model, say, is
+        # no new run: the loader asked for it now for the first time and takes the module the import made)
     local = set(f[:-3] for f in os.listdir(path) if f.endswith(".py"))
     saved = dict((n, sys.modules.pop(n)) for n in local if n in sys.modules)
     for n in local:
@@ -102,6 +105,7 @@ def _load_module(name, path):
             sys.modules[n] = module
     sys.path.insert(0, path)
     importlib.invalidate_caches()
+    model_set.loaded.add(_module_file(path, name))
     try:
         module = importlib.import_module(name)
     finally:

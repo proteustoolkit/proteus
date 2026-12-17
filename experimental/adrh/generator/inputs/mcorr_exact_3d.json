@@ -33,18 +33,25 @@
      }
     },
     "reaction": {
-     "r": "(Hx - χh)",
+     "r": "-χh + H_φ_φc",
      "dr": {
-      "φc": "Dx"
+      "φc": "D_φ_φc"
      },
      "depends_on": {
-      "φc": "nonlinear"
+      "φc": "linear"
      }
     }
    }
   ]
  },
  "reads": {
+  "φ": {
+   "at": "current_step",
+   "via": "rdls",
+   "components": [
+    "φ"
+   ]
+  },
   "χh": {
    "at": "current_step",
    "via": "vof",
@@ -52,26 +59,29 @@
     "χh"
    ]
   },
-  "Hx": {
+  "H_φ_φc": {
    "at": "current_step",
    "via": "driver",
+   "of": "φc + φ",
    "components": [
-    "Hx"
+    "H_φ_φc"
    ]
   },
-  "Dx": {
+  "D_φ_φc": {
    "at": "current_step",
    "via": "driver",
+   "of": "φc + φ",
    "components": [
-    "Dx"
-   ]
+    "D_φ_φc"
+   ],
+   "derivative_of": "H_φ_φc"
   }
  },
  "regularized": {
   "heaviside": {
    "by": "exact_cut_cells",
-   "of": "φ + φc",
-   "derivative": "surface_dirac"
+   "derivative": "surface_dirac",
+   "of": "φc + φ"
   }
  },
  "unknowns": {

@@ -5,6 +5,7 @@ from proteus.Archiver import ArchiveFlags
 from proteus.Profiling import logEvent
 from proteus.TwoPhaseFlow.utils import Parameters
 from proteus.defaults import System_base
+from proteus.DispatchTable import QUADRATURE_ORDER_EXACT
 import collections
 import sys
 
@@ -356,14 +357,14 @@ class FESpace:
         ###################
         if max(self.velSpaceOrder,self.pSpaceOrder)==1:
             if useExact:
-                quadOrder=6
+                quadOrder=QUADRATURE_ORDER_EXACT[1]
             else:
                 quadOrder=3
             self.elementQuadrature = ft.SimplexGaussQuadrature(nd, quadOrder)
             self.elementBoundaryQuadrature = ft.SimplexGaussQuadrature(nd - 1, quadOrder)
         else:
             if useExact:
-                quadOrder=6
+                quadOrder=QUADRATURE_ORDER_EXACT[2]
             else:
                 quadOrder=5
             self.elementQuadrature = ft.SimplexGaussQuadrature(nd, quadOrder)
