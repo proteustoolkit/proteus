@@ -1,0 +1,44 @@
+# curl curl u + u = f on the unit cube with a nonzero tangential trace u x n = g x n, imposed strong
+# (C0 round 35: proteus.HcurlProblem / proteus.HcurlBoundary). `pro run` solves it with the lowest-order
+# Nedelec space and writes curl_curl_3d_strong.hcurl.json: u and curl u converge at rate 1 in L2.
+model:
+  name: "curl-curl, tangential trace strong, 3D"
+  strong_form:
+    provenance: human_specified
+    unknowns:
+      - name: u
+        rank: 1
+    equation_formulation: "curl-curl with a mass term, H(curl)"
+    equations:
+      - "curl(curl(u)) + u = f  in Ω"
+    domain: "Ω = [0, 1] × [0, 1] × [0, 1]"
+    boundary_regions:
+      - name: "wall"
+        where: "∂Ω"
+    boundary_conditions:
+      - region: "wall"
+        variable: u
+        type: dirichlet
+        component: tangential
+        imposed: strong
+        formula: "(x^2*sin(pi*y)*cos(pi*z) + y*z + sin(pi*y)*cos(pi*z) + 1, -x + y*z*sin(pi*z)*cos(pi*x) + sin(pi*z)*cos(pi*x) + 2, x*y*sin(pi*x)*cos(pi*y) + x*z + 2*sin(pi*x)*cos(pi*y))"
+    coefficients:
+      f: "(x^2*sin(pi*y)*cos(pi*z) + 2*pi^2*x^2*sin(pi*y)*cos(pi*z) + y*z - pi*z*sin(pi*x)*sin(pi*z) + sin(pi*y)*cos(pi*z) + 2*pi^2*sin(pi*y)*cos(pi*z) + 2, 2*pi*x*cos(pi*y)*cos(pi*z) - x + y*z*sin(pi*z)*cos(pi*x) + 2*pi^2*y*z*sin(pi*z)*cos(pi*x) - 2*pi*y*cos(pi*x)*cos(pi*z) + sin(pi*z)*cos(pi*x) + 2*pi^2*sin(pi*z)*cos(pi*x) + 2, x*y*sin(pi*x)*cos(pi*y) + 2*pi^2*x*y*sin(pi*x)*cos(pi*y) + x*z + 2*pi*x*sin(pi*x)*sin(pi*y) - 2*pi*x*sin(pi*y)*sin(pi*z) - 2*pi*y*cos(pi*x)*cos(pi*y) + pi*z*cos(pi*x)*cos(pi*z) + 2*sin(pi*x)*cos(pi*y) + 4*pi^2*sin(pi*x)*cos(pi*y) + sin(pi*z)*cos(pi*x))"
+
+solution_paths:
+  analytical:
+    - name: "manufactured"
+      provenance: human_specified
+      method: "closed_form"
+      solution:
+        formula: |-
+          u = (x^2*sin(pi*y)*cos(pi*z) + y*z + sin(pi*y)*cos(pi*z) + 1, -x + y*z*sin(pi*z)*cos(pi*x) + sin(pi*z)*cos(pi*x) + 2, x*y*sin(pi*x)*cos(pi*y) + x*z + 2*sin(pi*x)*cos(pi*y))
+  discretizations:
+    - name: "N1curl_0"
+      provenance: human_specified
+      finite_element:
+        fields: {family: N1curl, order: 0}
+      mesh: {cells: [3, 6, 12]}
+      solver:
+        type: linear
+        linear_solver: direct

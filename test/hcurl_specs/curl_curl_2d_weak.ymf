@@ -1,0 +1,46 @@
+# curl curl u + u = f on the unit square with a nonzero tangential trace u x n = g x n, imposed weak
+# (C0 round 35: proteus.HcurlProblem / proteus.HcurlBoundary). `pro run` solves it with the lowest-order
+# Nedelec space and writes curl_curl_2d_weak.hcurl.json: u and curl u converge at rate 1 in L2.
+model:
+  name: "curl-curl, tangential trace weak, 2D"
+  strong_form:
+    provenance: human_specified
+    unknowns:
+      - name: u
+        rank: 1
+    equation_formulation: "curl-curl with a mass term, H(curl)"
+    equations:
+      - "curl(curl(u)) + u = f  in Ω"
+    domain: "Ω = [0, 1] × [0, 1]"
+    boundary_regions:
+      - name: "wall"
+        where: "∂Ω"
+    boundary_conditions:
+      - region: "wall"
+        variable: u
+        type: dirichlet
+        component: tangential
+        imposed: weak
+        penalty: 1000.0
+        form: symmetric
+        formula: "(x*y + (x^2 + 1)*sin(pi*y) + 1, -y^2 + (x*y + 1)*sin(pi*x) + 2)"
+    coefficients:
+      f: "(x^2*sin(pi*y) + pi^2*x^2*sin(pi*y) + x*y + pi*x*cos(pi*x) + sin(pi*x) + sin(pi*y) + pi^2*sin(pi*y) + 1, x*y*sin(pi*x) + pi^2*x*y*sin(pi*x) + 2*pi*x*cos(pi*y) - y^2 - 2*pi*y*cos(pi*x) + sin(pi*x) + pi^2*sin(pi*x) + 3)"
+
+solution_paths:
+  analytical:
+    - name: "manufactured"
+      provenance: human_specified
+      method: "closed_form"
+      solution:
+        formula: |-
+          u = (x*y + (x^2 + 1)*sin(pi*y) + 1, -y^2 + (x*y + 1)*sin(pi*x) + 2)
+  discretizations:
+    - name: "N1curl_0"
+      provenance: human_specified
+      finite_element:
+        fields: {family: N1curl, order: 0}
+      mesh: {cells: [4, 8, 16, 32]}
+      solver:
+        type: linear
+        linear_solver: direct
