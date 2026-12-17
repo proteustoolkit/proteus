@@ -555,7 +555,7 @@ SUPG = {"lag": False, "CI": 36.0 * 36.0}
 ASGS = dict(SubgridError.METRIC_TAU, lag=False)
 
 
-def stabilization_record(stabilization):
+def stabilization_record(stabilization, metric="reference"):
     """What a weak form states of the stabilization ``numerics()`` installs: plain data, in ymf's weak-form
     ``stabilization`` words (ymf.stabilization.weak_check).
 
@@ -570,15 +570,20 @@ def stabilization_record(stabilization):
     to 4 digits; test_weak_stabilization_terms checks the terms at every quadrature point). Both
     taus are the metric forms of ``SubgridError.metric_asgs_taus`` (the generator's template's: ``G = J⁻ᵀ J⁻¹``, ``ASGS``'s
     constants); the lag is ``numerics()``'s ``lag=False``.
+
+    ``metric`` is the element metric of the taus (``SubgridError.METRICS``). The default ``reference`` is the right
+    simplex's ``G = J⁻ᵀ J⁻¹`` and leaves the record as it always was; ``equilateral`` adds ``"metric": "equilateral"`` and
+    says in ``symbols`` that ``G`` is that of the unit-edge equilateral simplex, ``J⁻¹`` replaced by ``R J⁻¹``.
     """
     stabilization = (stabilization or "none").lower()
+    SubgridError.check_metric(metric)
     if stabilization == "none":
         return {"method": "none", "shock_capturing": "none"}
     if stabilization == "supg":
-        return _supg_record()
+        return _with_metric(_supg_record(), metric)
     if stabilization != "supg/pspg":
         raise ValueError("stabilization %r is not wired up (have %s)" % (stabilization, ", ".join(STABILIZATIONS)))
-    return {
+    return _with_metric({
         "method": "ASGS", "tau": "metric", "lagged": ASGS["lag"], "shock_capturing": "none",
         "tau_formulas": {"tau_v": "1/sqrt(Ct A0**2 + vGv + 1e-12 + Cd mu**2 GdG)",
                          "tau_p": "1/(epsilon trG tau_v)"},
@@ -600,7 +605,24 @@ def stabilization_record(stabilization):
         },
         "terms": {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ (v·∇)w + μ Δw + ∇q) dx + Σ_K ∫K τ_v ρ v·((∇w) R_m) dx",
                   "pressure": "+ Σ_K ∫K τ_p (∇·v) (∇·w) dx"},
-    }
+    }, metric)
+
+
+#: how the symbols' G reads under ``metric: equilateral`` (``stabilization_record``)
+_EQUILATERAL_G = ("G = J⁻ᵀ J⁻¹ of the map from the unit-edge equilateral simplex: J⁻¹ is replaced by R J⁻¹, R the matrix "
+                  "whose columns are the edge vectors of that simplex (metric: equilateral; a vertex numbering of the "
+                  "element does not change G)")
+
+
+def _with_metric(record, metric):
+    """``record`` with the element metric it states: untouched for ``reference``, else ``metric`` and the symbols' ``G``."""
+    if metric == "reference":
+        return record
+    record = dict(record, metric=metric, symbols=dict(record["symbols"]))
+    for key in ("vGv",):
+        record["symbols"][key] = record["symbols"][key].replace(
+            "G the element metric (G = J⁻ᵀ J⁻¹ of the reference map)", "G the element metric (" + _EQUILATERAL_G + ")")
+    return record
 
 
 def _supg_record():
@@ -1068,7 +1090,7 @@ def periodic_partners(nodes, axes, lower, upper, tol):
 def numerics(problem, spaces, cells, time=None, quadrature_order=None,
              stabilization="none", coefficients=None, levels=1,
              tolerance=None, max_iterations=None, h=None,
-             linear_solver=None, petsc_options=None):
+             linear_solver=None, petsc_options=None, metric="reference"):
     """The discrete problem.
 
     ``spaces`` maps each scalar component to a (family, order) pair;
@@ -1162,10 +1184,11 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
         if names[0] != pressure or names[1:1 + dim] != velocity:
             raise ValueError("SUPG/PSPG needs the pressure first, then the velocity "
                              "(reorder the problem); got %s" % names)
-        n.subgridError = SubgridError.NavierStokesASGS_velocity_pressure(coefficients, dim, lag=ASGS["lag"], oldTau=False)
+        n.subgridError = SubgridError.NavierStokesASGS_velocity_pressure(coefficients, dim, lag=ASGS["lag"], oldTau=False,
+                                                                     metric=metric)
     elif stabilization == "supg":
         from proteus import SubgridError
-        n.subgridError = SubgridError.AdvectionDiffusionReaction_ASGS(coefficients, dim, lag=SUPG["lag"])
+        n.subgridError = SubgridError.AdvectionDiffusionReaction_ASGS(coefficients, dim, lag=SUPG["lag"], metric=metric)
     if time is None:
         n.timeIntegration = TimeIntegration.NoIntegration
     else:
@@ -1215,6 +1238,12 @@ def numerics(problem, spaces, cells, time=None, quadrature_order=None,
     # while it builds and runs the solvers, then puts the database back
     n.petscOptions = options
     return n
+
+
+def _metric_argument(metric):
+    """``, metric='equilateral'`` for the files :func:`emit_pn` writes; nothing for the default metric (the files of
+    every earlier version are unchanged)."""
+    return "" if metric == "reference" else ", metric=%r" % metric
 
 
 def _name(obj):
@@ -1373,7 +1402,7 @@ def _refuse_positions_on_untagged_walls(problem):
 
 def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
           levels=1, tolerance=None, max_iterations=None, h=None,
-          linear_solver=None, petsc_options=None, mesh=None, quadrature=None):
+          linear_solver=None, petsc_options=None, mesh=None, quadrature=None, metric="reference"):
     """The problem as solved, its physics and numerics, and the system settings.
 
     Returns ``(problem, p, n, system)``: the problem (reordered pressure
@@ -1413,7 +1442,7 @@ def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
     n = numerics(problem, spaces, cells, time, quadrature_order=quadrature, stabilization=stabilization,
                  coefficients=p.coefficients, levels=levels,
                  tolerance=tolerance, max_iterations=max_iterations, h=h,
-                 linear_solver=linear_solver, petsc_options=petsc_options)
+                 linear_solver=linear_solver, petsc_options=petsc_options, metric=metric)
     if p.domain is not None:
         # the region's own mesh options: generated by triangle or tetgen
         # from <name>.poly (see write_poly), then refined levels-1 times;
@@ -1468,7 +1497,7 @@ def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
 
 def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
         opts=None, levels=1, tolerance=None, max_iterations=None, h=None,
-        linear_solver=None, petsc_options=None, mesh=None, quadrature=None):
+        linear_solver=None, petsc_options=None, mesh=None, quadrature=None, metric="reference"):
     """Solve; return (NS_base, the finest level model, L2 errors at the end).
 
     ``time`` is None for a steady solve, or ``{"dt": ...}`` to step through
@@ -1488,7 +1517,7 @@ def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
     runtime.start(log=None)
     problem, p, n, system = setup(problem, spaces, cells, time, name, stabilization,
                                   levels, tolerance, max_iterations, h,
-                                  linear_solver, petsc_options, mesh, quadrature)
+                                  linear_solver, petsc_options, mesh, quadrature, metric)
     if mesh is None:
         write_poly(p)
     so = defaults.System_base(name=name, pnList=[(p, n)], sList=[default_s])
@@ -1605,7 +1634,7 @@ def _function(dim, code):
 
 def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
             levels=1, tolerance=None, max_iterations=None, directory=".", header=None,
-            h=None, linear_solver=None, petsc_options=None, quadrature=None):
+            h=None, linear_solver=None, petsc_options=None, quadrature=None, metric="reference"):
     """Write the problem as a classic Proteus ``<name>_p.py``, ``_n.py`` and ``_so.py``.
 
     The files say in Python exactly what :func:`run` builds in memory: the
@@ -1624,7 +1653,7 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
     from proteus import SubgridError
     problem, p, n, system = setup(problem, spaces, cells, time, name, stabilization,
                                   levels, tolerance, max_iterations, h,
-                                  linear_solver, petsc_options, quadrature=quadrature)
+                                  linear_solver, petsc_options, quadrature=quadrature, metric=metric)
     keep = keeps_dirichlet_dofs(n, spaces)
     c = p.coefficients
     adr = problem["adr"]
@@ -1902,10 +1931,11 @@ def emit_pn(problem, spaces, cells, time=None, name="adr", stabilization="none",
     if n.subgridError is not None:
         if isinstance(n.subgridError, SubgridError.AdvectionDiffusionReaction_ASGS):
             N.append("subgridError = SubgridError.AdvectionDiffusionReaction_ASGS("
-                     "coefficients, nd, lag=%r)" % SUPG["lag"])
+                     "coefficients, nd, lag=%r%s)" % (SUPG["lag"], _metric_argument(n.subgridError.metric)))
         elif isinstance(n.subgridError, SubgridError.NavierStokesASGS_velocity_pressure):
             N.append("subgridError = SubgridError.NavierStokesASGS_velocity_pressure("
-                     "coefficients, nd, lag=%r, oldTau=%r)" % (ASGS["lag"], n.subgridError.oldTau))
+                     "coefficients, nd, lag=%r, oldTau=%r%s)" % (ASGS["lag"], n.subgridError.oldTau,
+                                                                _metric_argument(n.subgridError.metric)))
         else:
             raise ValueError("emit_pn does not know how to write %s" % type(n.subgridError).__name__)
     if n.timeIntegration is TimeIntegration.NoIntegration:

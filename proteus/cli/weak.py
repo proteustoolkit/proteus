@@ -257,15 +257,16 @@ def _dirichlet_text(problem):
                else "penalty/h (the constant is the numerical flux's own)"))
 
 
-def weak_form(problem, space, residuals, formulation, versions):
-    """The weak form entry for one formulation, as the spec's schema has it."""
+def weak_form(problem, space, residuals, formulation, versions, metric="reference"):
+    """The weak form entry for one formulation, as the spec's schema has it. ``metric`` is the element metric of the
+    stabilization's taus (``reference``, or ``equilateral``: see ``ADRProblem.stabilization_record``)."""
     tests = _tests(problem, space)
     bilinear, linear = _lines(space, residuals, tests)
     supg = formulation["method"] in ("SUPG", "SUPG/PSPG")
     pspg = formulation["method"] == "SUPG/PSPG"
     saddle = "q" in tests.values()
     from proteus.ADRProblem import stabilization_record
-    stabilization = stabilization_record(formulation["method"])
+    stabilization = stabilization_record(formulation["method"], metric)
     if supg:
         bilinear.append("stabilization: " + " ".join(stabilization["terms"].values()))
     trial, test = _spaces(problem, space, saddle and not pspg)
@@ -312,7 +313,7 @@ def formulation_of(method):
         method, ", ".join(spelled for _, spelled, _ in FORMULATIONS)))
 
 
-def derive(doc, problem, stabilization="none", versions=None):
+def derive(doc, problem, stabilization="none", versions=None, metric="reference"):
     """The weak form Proteus solves ``problem`` with under ``stabilization``: the entry ``pro weak`` writes for it.
 
     ``doc`` is the composed document (or archive) ``problem`` was read from (``ymf.symbolic.adr_problem``); the
@@ -322,11 +323,11 @@ def derive(doc, problem, stabilization="none", versions=None):
     """
     from ymf.symbolic import strong_form_equations
     space, residuals = strong_form_equations(doc)
-    return weak_form(problem, space, residuals, formulation_of(stabilization), versions or _versions())
+    return weak_form(problem, space, residuals, formulation_of(stabilization), versions or _versions(), metric)
 
 
 #: the keys of a weak form's ``stabilization`` block that a comparison with an input weak form reads
-_STATED = ("tau", "lagged", "shock_capturing", "tau_formulas", "constants", "terms")
+_STATED = ("tau", "lagged", "metric", "shock_capturing", "tau_formulas", "constants", "terms")
 
 
 def agreement(derived, given):
@@ -357,7 +358,7 @@ def agreement(derived, given):
         for key in _STATED:
             if key not in block:
                 continue
-            stated, solved_value = block[key], mine.get(key)
+            stated, solved_value = block[key], mine.get(key, "reference" if key == "metric" else None)
             if isinstance(stated, dict) and isinstance(solved_value, dict):
                 # a map (constants, tau formulas, terms): each entry the input names must be the one solved; it
                 # need not name them all
