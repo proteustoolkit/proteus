@@ -266,3 +266,39 @@ def test_an_adr_problem_carrying_a_word_its_readers_do_not_take_is_refused_by_na
         physics(problem, "kovasznay")
 
 
+# ---- (d) every weak kind in the apps dispatched or refused by name ----------------------------------------------
+
+def test_a_weak_shallow_water_wall_is_the_schemes_own_flux_and_takes_no_penalty_or_form():
+    from proteus.DispatchRun import RealizeError
+    split = _split_of("transcritical_bump.ymf", "convex_limited")
+    conditions = split["subproblems"][0]["boundary_conditions"]
+    wall = {"region": "all", "variable": "q", "type": "neumann", "components": ["q_0", "q_1"], "where": None,
+            "value": {"q_0": "0.0", "q_1": "0.0"}}
+    state = conditions[1]
+    # a wall stated weak is what SWFlow's boundary flux is (dispatched, as the strong wall is)
+    boundary = _boundary_of([state, dict(wall, kind="weak")], split)
+    assert boundary["name"] == _boundary_of([state, dict(wall, kind="strong")], split)["name"]
+    # but a penalty or a form is a Nitsche constant it has no place for
+    for word, value in (("penalty", 100.0), ("form", "symmetric")):
+        with pytest.raises(RealizeError, match=r"imposed weakly with a stated %s \(%s: .*\): SWFlow's wall and outflow "
+                                               r"fluxes have no %s" % (word, word, word)):
+            _boundary_of([state, dict(wall, kind="weak", **{word: value})], split)
+
+
+def test_a_weak_condition_on_a_model_no_family_covers_says_where_it_waits():
+    """Richards and TADR models are no family of the dispatch: a weak kind of theirs is refused by name, with the
+    place it waits for (the engine plan's ADR family)."""
+    from ymf.closure import load, plain
+    from proteus.Dispatch import DispatchError, dispatch
+    doc, _, _ = load(os.path.join(HERE, "dambreak_short.ymf"))
+    doc = plain(doc)
+    doc["model"]["physical_model"] = {"processes": ["variably_saturated_flow"], "assumptions": ["richards"]}
+    with pytest.raises(DispatchError) as plain_refusal:
+        dispatch(doc, ENTRY)
+    assert "matches no family" in str(plain_refusal.value) and "imposes weakly" not in str(plain_refusal.value)
+    doc["model"]["strong_form"]["boundary_conditions"] = [
+        {"region": "top", "variable": "p", "type": "dirichlet", "value": 0.0, "imposed": "weak"}]
+    with pytest.raises(DispatchError, match=r"top \(p, dirichlet\).*Richards or a transport \(TADR\).*engine plan"):
+        dispatch(doc, ENTRY)
+
+

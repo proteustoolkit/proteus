@@ -180,13 +180,24 @@ def family_of(doc):
         raise DispatchError(str(error))
     if found is None:
         physical = _Model(doc).physical
+        weak = _states_weak_conditions(doc)
         known = "; ".join("%s (%s)" % (name, ", ".join("%s %s" % (key, "+".join(v)) for key, v in needs.items()
                                                        if key in ("processes", "assumptions")))
                           for name, needs in vocab.FAMILIES.items())
         raise DispatchError(
             "the model's physical_model (processes %s, assumptions %s) matches no family; ymf knows %s"
-            % (sorted(physical.get("processes") or []), sorted(physical.get("assumptions") or []), known))
+            % (sorted(physical.get("processes") or []), sorted(physical.get("assumptions") or []), known)
+            + ("; the conditions it imposes weakly (%s) are not dispatched for a Richards or a transport (TADR) model "
+               "either: a weak kind there waits for the ADR family of the engine plan" % weak if weak else ""))
     return found
+
+
+def _states_weak_conditions(doc):
+    """``"on top (p, dirichlet), ..."``: the boundary conditions the model states imposed weakly (``imposed: weak``), or
+    ``""`` when it states none."""
+    strong = (doc.get("model") or {}).get("strong_form") or {}
+    return ", ".join("%s (%s, %s)" % (c.get("region"), c.get("variable"), c.get("type"))
+                     for c in strong.get("boundary_conditions") or [] if c.get("imposed") == "weak")
 
 
 def role_of(sub, doc, family):

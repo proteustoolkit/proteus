@@ -1272,6 +1272,14 @@ def shallow_water_boundary(split):
             raise RealizeError("SWFlow imposes a state strongly (at the boundary nodes); the state of %s is %s"
                                % (c["variable"], c["kind"]))
     for c in treatment:
+        # a wall or an outflow is SWFlow's boundary flux (weak by construction, whatever kind the spec states): it
+        # takes no Nitsche penalty and no form, which are a weak Dirichlet condition's words
+        for word in ("penalty", "form"):
+            if c.get(word) is not None and c.get("kind") == "weak":
+                raise RealizeError("the boundary treatment of %s is imposed weakly with a stated %s (%s: %r): SWFlow's "
+                                   "wall and outflow fluxes have no %s to set; leave it out"
+                                   % (c["variable"], word, word, c[word], word))
+    for c in treatment:
         if c.get("where") is not None or c.get("part") is not None:
             raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary (∂Ω): "
                                "a wall or an outflow holds on the boundary less the parts a state is stated on "
