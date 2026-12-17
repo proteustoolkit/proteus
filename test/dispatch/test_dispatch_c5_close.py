@@ -1,0 +1,209 @@
+"""C5 close-out (wave "closeout", row A2): what dispatch and ``pro run`` take of a boundary, and what they refuse by name.
+
+(a) a state on part of a two-phase tank side, (b) ``only`` / ``trace`` in one system, (c) ``trace`` in an ADR problem,
+(d) every weak boundary kind of the apps dispatched or refused by name, (e) the ``ymf`` comment of ``sdist.yml``,
+(f) ``advecting_velocity`` (the last section).
+"""
+import copy
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+import numpy
+import pytest
+
+pytest.importorskip("ymf")
+
+h5py = pytest.importorskip("h5py")
+strictyaml = pytest.importorskip("strictyaml")
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+DECKS = os.path.join(os.path.dirname(HERE), "TwoPhaseFlow")
+
+
+def _mpiexec():
+    beside = os.path.join(os.path.dirname(sys.executable), "mpiexec")
+    return beside if os.path.exists(beside) else shutil.which("mpiexec")
+
+
+MPIEXEC = _mpiexec()
+
+
+def _run(command, cwd, ranks):
+    env = dict(os.environ, OMP_NUM_THREADS="1", PETSC_OPTIONS="-mat_partitioning_type current")
+    env.setdefault("FI_PROVIDER", "tcp")
+    env.setdefault("OMPI_MCA_rmaps_base_oversubscribe", "1")
+    env.setdefault("PRTE_MCA_rmaps_default_mapping_policy", ":oversubscribe")
+    if ranks > 1:
+        command = [MPIEXEC, "-n", str(ranks)] + command
+    return subprocess.run(command, cwd=str(cwd), capture_output=True, text=True, timeout=900, env=env)
+
+
+def _arrays(path):
+    """{dataset: array} of an archive (the solution and mesh arrays; text datasets are left out)."""
+    out = {}
+    with h5py.File(str(path), "r") as f:
+        def visit(key, item):
+            if isinstance(item, h5py.Dataset):
+                value = item[()]
+                if isinstance(value, numpy.ndarray) and value.dtype.kind in "iuf":
+                    out[key] = value
+        f.visititems(visit)
+    return out
+
+
+def _split_of(name, entry, mutate=None):
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    doc, _, _ = load(os.path.join(HERE, name))
+    doc = plain(doc)
+    if mutate:
+        mutate(doc)
+    return split_problem(doc, entry)
+
+
+def _stored_split(tmp_path):
+    """ymf's split of the stored-mesh dam break (MESH_PREFIX replaced), for the realizer's data-only parts."""
+    from ymf.closure import load, plain
+    from ymf.symbolic.split import split_problem
+    for name in os.listdir(HERE):
+        if name.endswith(".ymf"):
+            shutil.copy(os.path.join(HERE, name), str(tmp_path / name))
+    spec = tmp_path / "dambreak_short_stored.ymf"
+    spec.write_text(spec.read_text().replace("MESH_PREFIX", os.path.join(DECKS, "meshDambreak")))
+    doc, _, _ = load(str(spec))
+    return None, split_problem(plain(doc), ENTRY)
+
+
+def _boundary_of(conditions, split):
+    """shallow_water_boundary of the transcritical bump's split with its boundary conditions replaced."""
+    from proteus.DispatchRun import shallow_water_boundary
+    split = copy.deepcopy(split)
+    split["subproblems"][0]["boundary_conditions"] = conditions
+    return shallow_water_boundary(split)
+
+
+PARTIAL = "dambreak_short_partial_top.ymf"
+ENTRY = "level_set_five"
+
+
+def _tank_of(split, tmp_path, he=0.2576):
+    from proteus import Comm
+    from proteus.DispatchRun import _tank
+    return _tank(split, he, "partial", str(tmp_path), Comm.get())
+
+
+# ---- (a) a state on part of a two-phase tank side ------------------------------------------------------------
+
+def test_a_state_on_part_of_a_tank_side_cuts_the_side_where_the_conditions_change():
+    from proteus.DispatchRun import tank_sides
+    sides = tank_sides(_split_of(PARTIAL, ENTRY))
+    assert sorted(sides) == ["x+", "x-", "y+", "y+#1", "y-"]
+    assert sides["y+"][:2] == ("walls", "setFreeSlip") and sides["y+#1"][:2] == ("top", "setAtmosphere")
+    assert sides.cuts == {"y+": [1.0]}                       # at 1.0, not 0.9999999999999999: the cut is tidied
+    assert sides.extent == {"y+": (0.0, 1.0), "y+#1": (1.0, 3.22)}
+    assert all(sides[s][:2] == ("walls", "setFreeSlip") for s in ("x+", "x-", "y-"))
+
+
+def test_a_part_stated_on_a_condition_cuts_the_side_the_same_way():
+    """The part is the condition's, the region the whole top: the same two stretches as when the regions are."""
+    from proteus.DispatchRun import tank_sides
+
+    def by_part(doc):
+        strong = doc["model"]["strong_form"]
+        strong["boundary_regions"] = [
+            {"name": "walls", "where": "x = 0 or x = 3.22 or y = 0"}, {"name": "top", "where": "y = 1.8"}]
+        strong["boundary_sets"] = [{"region": "walls", "set": "free_slip"}, {"region": "top", "set": "atmosphere"}]
+    split = _split_of("dambreak_short.ymf", ENTRY, by_part)
+    whole = tank_sides(split)
+    assert sorted(whole) == ["x+", "x-", "y+", "y-"]          # the whole top is the atmosphere
+    changed = copy.deepcopy(split)
+    for sub in changed["subproblems"]:
+        for c in sub.get("boundary_conditions") or []:
+            if c["region"] == "top":
+                c["part"] = "x >= 1.0"
+    # the part leaves x < 1.0 of the top with no condition: refused by its stretch, not cut into a side nothing holds on
+    from proteus.DispatchRun import RealizeError
+    with pytest.raises(RealizeError, match=r"side y\+ from 0 to 1 of the tank is in no boundary region"):
+        tank_sides(changed)
+
+
+def test_the_cut_tank_has_a_boundary_tag_and_a_setter_for_each_stretch(tmp_path):
+    domain, record = _tank_of(_split_of(PARTIAL, ENTRY), tmp_path)
+    vertices = numpy.array(domain.vertices)
+    assert any(numpy.allclose(v, [1.0, 1.8]) for v in vertices)
+    flags = {}                                      # the tag of the segment between each pair of points on the top
+    for (a, b), flag in zip(domain.segments, domain.segmentFlags):
+        pa, pb = vertices[a], vertices[b]
+        if pa[1] == pb[1] == 1.8:
+            flags[(min(pa[0], pb[0]), max(pa[0], pb[0]))] = int(flag)
+    assert sorted(flags) == [(0.0, 1.0), (1.0, 3.22)] and len(set(flags.values())) == 2
+    types = {span: domain.BCbyFlag[flag].BC_type for span, flag in flags.items()}
+    assert types == {(0.0, 1.0): "FreeSlip", (1.0, 3.22): "Atmosphere"}
+    assert record["y+#1"]["extent"] == [1.0, 3.22] and record["y+#1"]["setter"] == "setAtmosphere"
+    # the new stretch has the orientation of its side (outward normal +y): setAtmosphere sets the diffusive flux of the
+    # normal's component v, and not u's
+    open_top = domain.BCbyFlag[flags[(1.0, 3.22)]]
+    assert open_top.v_diffusive.uOfXT is not None and open_top.u_diffusive.uOfXT is None
+
+
+def test_a_part_of_a_face_of_a_3d_tank_is_refused_by_name():
+    from proteus.DispatchRun import RealizeError, tank_sides
+
+    def top_part(doc):
+        strong = doc["model"]["strong_form"]
+        strong["boundary_regions"][0]["where"] = "x = 0 or x = 3.22 or y = 0 or y = 1 or z = 0"
+        strong["boundary_regions"][1]["where"] = "z = 1.8 and x >= 1.0"
+    with pytest.raises(RealizeError, match="side z\\+ of the tank is in .*part of a face of a 3-D tank is not realized"):
+        tank_sides(_split_of("dambreak3d_short.ymf", ENTRY, top_part))
+
+
+def test_a_part_of_a_stored_meshs_side_is_refused_by_name(tmp_path):
+    """A stored mesh has the tags it was made with, one per side of the tank: it cannot be cut."""
+    from proteus.DispatchRun import RealizeError, tank_sides
+    _, split = _stored_split(tmp_path)
+    split = copy.deepcopy(split)
+    tops = [c for sub in split["subproblems"] for c in sub.get("boundary_conditions") or [] if c["region"] == "top"]
+    assert tops
+    for c in tops:
+        c["part"] = "x >= 1.0"
+    with pytest.raises(RealizeError, match=r"\(part: 'x >= 1.0'\): a region named by mesh tags is a stored mesh's"):
+        tank_sides(split)
+
+
+def _run_partial(folder, ranks):
+    folder.mkdir()
+    for name in os.listdir(HERE):
+        if name.endswith(".ymf"):
+            (folder / name).write_text(open(os.path.join(HERE, name)).read())
+    ran = _run([sys.executable, "-m", "proteus.cli", "run", str(folder / PARTIAL), "--outdir", str(folder)],
+               folder, ranks)
+    assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
+    (archive,) = [f for f in os.listdir(str(folder)) if f.endswith(".h5")]
+    (record,) = [f for f in os.listdir(str(folder)) if f.endswith(".archive.ymf")]
+    return _arrays(folder / archive), (folder / record).read_text()
+
+
+@pytest.mark.skipif(MPIEXEC is None, reason="mpiexec not available")
+def test_a_state_on_part_of_the_top_runs_on_one_and_two_ranks_alike(tmp_path):
+    serial, record = _run_partial(tmp_path / "one", 1)
+    parallel, _ = _run_partial(tmp_path / "two", 2)
+    assert "y+#1" in record and "extent" in record            # the run's record says the top was cut
+    assert float(numpy.abs(serial["velocity_t4"]).max()) > 0.1             # the water moved
+    for found in (serial, parallel):
+        # the two stretches of the top are the mesh's two boundary tags: 3 (the tank's y+) left of the cut, 6 right of it
+        x, y = found["nodesSpatial_Domain0"][:, 0], found["nodesSpatial_Domain0"][:, 1]
+        types = found["nodeMaterialTypes_t0"]
+        assert set(types[(y == 1.8) & (x < 0.99)]) == {3} and set(types[(y == 1.8) & (x > 1.01) & (x < 3.2)]) == {6}
+    both = sorted(set(serial) & set(parallel))                              # (a parallel archive has a cell map more)
+    assert {k for k in serial if k not in both} == set() and {k for k in parallel if k not in both} <= {
+        "CellMapInputSpatial_Domain0"}
+    assert numpy.array_equal(serial["nodesSpatial_Domain0"], parallel["nodesSpatial_Domain0"])
+    for name in both:
+        if serial[name].dtype.kind == "f":
+            assert numpy.allclose(serial[name], parallel[name], rtol=1e-8, atol=1e-10), (
+                name, float(numpy.abs(serial[name] - parallel[name]).max()))
+
+
