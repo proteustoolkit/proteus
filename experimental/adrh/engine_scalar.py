@@ -64,12 +64,70 @@ def make(adrh, name, tau_lag=False, reference=False):
                 pass
         return None
 
+    def solid_on(d):
+        """VOF's call has a solid: its level set is not above 0 (points, faces) or 1e-8 (nodes) anywhere, or useExact_s switched the cut-cell
+        path on (VOF.h: gf_s.useExact). NCLS reads none."""
+        if ncls:
+            return False
+        return (int(d.get('useExact', 0)) != 0 or not (d['phi_solid'] > 0).all() or not (d['ebqe_phi_s'] > 0).all()
+                or not (d['phi_solid_nodes'] > 1.0e-8).all())
+
+    solid_cache = {}
+
+    def solid_case(d):
+        """(icase (nE), H_s (nE, nQ), H_s at the exterior faces' points (nExt, nQf)) as VOF.h computes them: gf_s the moment fit of degree 2 on the
+        element's nodal phi_solid_nodes, H(0, phi_solid) at the points and H(0, ebqe_phi_s) at the face points (calculate(.., xb_ref_calc, true)).
+        The faces of an inactive element carry 0: VOF.h adds the boundary flux only for an active element."""
+        key = (id(d['phi_solid_nodes']), id(d['phi_solid']), id(d['ebqe_phi_s']))
+        same = (solid_cache.get('key') == key and np.array_equal(solid_cache['a'], d['phi_solid_nodes']) and np.array_equal(solid_cache['b'], d['phi_solid'])
+                and np.array_equal(solid_cache['c'], d['ebqe_phi_s']))
+        if not same:
+            l2g = d['mesh_l2g']
+            nS = l2g.shape[1] - 1
+            nodes = d['mesh_dof']
+            icase, Hs = adrh.mcorr_solid_case(nS, np.ascontiguousarray(nodes[l2g]), np.ascontiguousarray(d['phi_solid_nodes']), l2g,
+                                              np.ascontiguousarray(d['x_ref'], dtype=np.float64), np.ascontiguousarray(d['phi_solid']),
+                                              int(d['useExact']), 2)
+            icase = np.asarray(icase)
+            nExt = int(d['nExteriorElementBoundaries_global'])
+            ebN = d['exteriorElementBoundariesArray'][:nExt]
+            eN = d['elementBoundaryElementsArray'][ebN, 0]
+            k = d['elementBoundaryLocalElementBoundariesArray'][ebN, 0]
+            xb = np.zeros((nExt, d['u_trial_trace_ref'].shape[1], 3))
+            xb[..., :nS] = d['u_trial_trace_ref'][k][..., 1:]          # xb_ref_calc: the face points in reference coordinates
+            Hf = np.asarray(adrh.solid_faces(nS, np.ascontiguousarray(nodes[l2g[eN]]), np.ascontiguousarray(d['phi_solid_nodes'][l2g[eN]]), xb,
+                                             np.ascontiguousarray(np.asarray(d['ebqe_phi_s'])[:nExt]), int(d['useExact'])))
+            Hf = Hf * ((icase[eN] == 0) | (icase[eN] == 1))[:, None]
+            solid_cache.update(key=key, a=np.array(d['phi_solid_nodes'], copy=True), b=np.array(d['phi_solid'], copy=True),
+                               c=np.array(d['ebqe_phi_s'], copy=True), icase=icase, Hs=np.asarray(Hs), Hf=Hf)
+        return solid_cache['icase'], solid_cache['Hs'], solid_cache['Hf']
+
+    def ghost(d, ue_xn=None):
+        """The ghost penalty on the solid's cut faces (VOF.h's cutfem_boundaries loop, gamma = ghost_penalty_constant): faces, Rf (nF, 2, nD),
+        Jf (nF, 2, nD, 2, nD)."""
+        l2g = d['mesh_l2g']
+        nS = l2g.shape[1] - 1
+        return adrh.mcorr_ghost(nS, d['mesh_dof'][l2g], d['u_dof'][l2g], np.ascontiguousarray(d['phi_solid_nodes']), l2g,
+                                np.ascontiguousarray(solid_case(d)[0], dtype=np.int32), d['elementBoundariesArray'], d['elementBoundaryElementsArray'],
+                                d['elementBoundaryLocalElementBoundariesArray'], d['elementBoundaryDiameter'], float(d['ghost_penalty_constant']))
+
     def supported(d):
         """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
         if functor(d) is None:
             return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
-        if not ncls and (not (d['phi_solid'] > 0).all() or not (d['ebqe_phi_s'] > 0).all() or int(d.get('useExact', 0)) != 0):
-            return False, 'a solid in the domain, or useExact: the cut-cell path of VOF.h is proteus\'s'
+        if solid_on(d):
+            # VOF.h's cut-cell path (C19 close-out, item a): H_s per point as a factor of the element's and the face's integrands, the ghost
+            # penalty on the cut faces, the active marks. The solid is the engine's with useExact (the moment fit of degree 2): without it
+            # every element is fluid and H_s is a regularized Heaviside at eps = 0, which is proteus's.
+            if int(d.get('useExact', 0)) == 0:
+                return False, 'a solid without useExact_s: the regularized H_s at eps = 0 is proteus\'s'
+            if d['x_ref'].shape[0] not in (3, 4, 5, 6, 7):
+                return False, 'a solid with %d points per element: no moment-fit instance for it' % d['x_ref'].shape[0]
+            if d['u_trial_trace_ref'].shape[1] not in (1, 2, 3, 4, 6):
+                return False, 'a solid with %d points per face: no moment-fit instance for it' % d['u_trial_trace_ref'].shape[1]
+            for k in ('elementBoundaryDiameter', 'ghost_penalty_constant', 'elementBoundariesArray', 'elementBoundaryLocalElementBoundariesArray'):
+                if k not in d:
+                    return False, 'a solid: the ghost penalty needs %s' % k
         return True, ''
 
     def check_configuration(d):
@@ -86,7 +144,7 @@ def make(adrh, name, tau_lag=False, reference=False):
         if ncls:
             assert int(d['PURE_BDF']) == 0
         else:
-            assert supported(d)[0], 'a solid or useExact reached the engine: supported() must have refused it'
+            assert supported(d)[0], 'a solid or useExact reached the engine: supported() must have refused it'     # (solid: item a, below)
 
     def point_volumes(d):
         """|det J| dV_ref at every point: the Jacobian of the affine map of the simplex (nS = 2: triangle, 3: tetrahedron)."""
@@ -119,14 +177,15 @@ def make(adrh, name, tau_lag=False, reference=False):
         # static mesh: proteus's history term is beta * dV_last / dV with dV_last the same dV
         args = (functor(d), nS, xn, ue, qp, d['dV_ref'], fields, d['q_m_betaBDF'], d['q_numDiff_u_last'], d['elementDiameter'],
                 float(d['alphaBDF']), False)
+        hs = solid_case(d)[1] if solid_on(d) else None          # VOF.h's H_s, a factor of every integrand of the point
         if not tau_lag:
-            return adrh.generated_supg(*args), ue
+            return adrh.generated_supg(*args, hs=hs), ue
         if lag.last is None:         # before the first step there is no previous level: its own a (one extra call, once)
-            lag.now = np.array(adrh.generated_supg_lag(*args, np.zeros(fields.shape[:2] + (nS,)) + 1.0)[5], copy=True)
+            lag.now = np.array(adrh.generated_supg_lag(*args, np.zeros(fields.shape[:2] + (nS,)) + 1.0, hs=hs)[5], copy=True)
             lag.last = np.array(lag.now, copy=True)
-        out = adrh.generated_supg_lag(*args, lag.last)
+        out = adrh.generated_supg_lag(*args, lag.last, hs=hs)
         lag.now = np.asarray(out[5])
-        if reference and bool(d['lag_shockCapturing']):
+        if reference and bool(d['lag_shockCapturing']) and hs is None:
             # an independent numpy transcription of the lagged element residual (the viscosity is the lagged one: numDiffLast), 2D and 3D,
             # with the porosity (fields hold the velocity only, then theta, in the porous variants)
             import supg_reference
@@ -154,7 +213,8 @@ def make(adrh, name, tau_lag=False, reference=False):
         gF = d['ebqe_bc_flux_u_ext'] if not ncls else np.zeros_like(g)
         rd = d['ebqe_rd_u_ext'] if ncls else np.zeros_like(g)
         xnf, uef = d['mesh_dof'][l2g[eN]], d['u_dof'][l2g[eN]]
-        return (eN, ebN) + tuple(adrh.generated_faces(functor(d), nS, xnf, uef, k, xi, d['dS_ref'], v, isD, g, isF, gF, rd))
+        hf = np.ascontiguousarray(solid_case(d)[2]) if solid_on(d) else None
+        return (eN, ebN) + tuple(adrh.generated_faces(functor(d), nS, xnf, uef, k, xi, d['dS_ref'], v, isD, g, isF, gF, rd, hs=hf))
 
     def grad_p1(d):
         """grad u per element (P1), the value proteus stores at every point of the element in q_n (ncls_test.grad_p1)."""
@@ -176,6 +236,9 @@ def make(adrh, name, tau_lag=False, reference=False):
         np.add.at(r, d['r_l2g'].ravel(), R.ravel())
         eN, ebN, Rf, Jf, a, b = faces(d)
         np.add.at(r, d['r_l2g'][eN].ravel(), Rf.ravel())
+        if solid_on(d):
+            gf, Rg, _ = ghost(d)
+            np.add.at(r, d['r_l2g'][d['elementBoundaryElementsArray'][gf]].ravel(), Rg.ravel())
         uq = ue @ np.asarray(d['u_trial_ref']).T                       # u at the points (nE, nQ)
         d['q_u'][:] = uq.reshape(d['q_u'].shape)
         d['q_m'][:] = (uq * np.asarray(d['q_porosity']).reshape(uq.shape) if porous(d) else uq).reshape(d['q_m'].shape)   # m = theta u
@@ -191,8 +254,17 @@ def make(adrh, name, tau_lag=False, reference=False):
         else:
             d['ebqe_flux'][:len(ebN)] = a.reshape(d['ebqe_flux'][:len(ebN)].shape)
             d['ebqe_u'][:len(ebN)] = b.reshape(d['ebqe_u'][:len(ebN)].shape)
-            for key in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
-                d[key][:] = 1
+            if solid_on(d):
+                icase = solid_case(d)[0]
+                active = (icase == 0) | (icase == 1)
+                d['isActiveElement'][:] = active.astype(d['isActiveElement'].dtype)
+                d['isActiveR'][:] = 0
+                d['isActiveDOF'][:] = 0
+                d['isActiveR'][d['r_l2g'][active].ravel()] = 1.0          # offset_u 0, stride_u 1 (check_configuration)
+                d['isActiveDOF'][d['u_l2g'][active].ravel()] = 1.0
+            else:
+                for key in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
+                    d[key][:] = 1
 
     def jacobian(d):
         start(d)
@@ -207,6 +279,14 @@ def make(adrh, name, tau_lag=False, reference=False):
         rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)[eN]
         cols = np.asarray(d['csrColumnOffsets_eb_u_u']).reshape(-1, 4, nD, nD)[ebN, 0]
         np.add.at(G, (rows[:, :, None] + cols).ravel(), Jf.ravel())
+        if solid_on(d):
+            # the ghost penalty's blocks into proteus's CSR: row of (side s, dof i) + csrColumnOffsets_eb_u_u[face, s, t, i, j] (VOF.h u_u_nz)
+            gf, _, Jg = ghost(d)
+            if len(gf):
+                offs = np.asarray(d['csrColumnOffsets_eb_u_u']).reshape(-1, 2, 2, nD, nD)[gf]
+                rowsg = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)[d['elementBoundaryElementsArray'][gf]]     # (nF, 2, nD)
+                idx = rowsg[:, :, :, None, None] + offs.transpose(0, 1, 3, 2, 4)                                    # (nF, s, i, t, j)
+                np.add.at(G, idx.ravel(), np.asarray(Jg).ravel())
 
     residual.supported = jacobian.supported = supported
     residual.lag = lag

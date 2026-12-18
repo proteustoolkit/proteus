@@ -472,6 +472,44 @@ def exact_functor_is_the_regularized_one():
             check('%dD %s: Jacobian' % (nS, exact), rel(np.asarray(Jb), np.asarray(Ja)), 1e-13)
 
 
+def vof_solid():
+    print('VOF with a solid (H_s a per-point weight of the element and face integrands + the ghost penalty + the marks) vs proteus, cut-cell fixture')
+    import engine_scalar
+    d = dict(np.load(os.path.join(HERE, 'vof_cut_damBreak_he0.05.npz')))
+    res, jac = engine_scalar.make(adrh, 'vof')
+    a = dict(d)
+    outs = ('q_u', 'q_m', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_flux', 'isActiveR', 'isActiveDOF', 'isActiveElement')
+    for k in outs:
+        a[k] = np.zeros_like(d['out_' + k])
+    a['globalResidual'] = np.zeros(d['mesh_dof'].shape[0])
+    a['csrRowIndeces_u_u'], a['csrColumnOffsets_u_u'] = element_csr(d)
+    a['csrColumnOffsets_eb_u_u'] = eb_csr(d)
+    a['globalJacobian'] = np.zeros_like(d['out_globalJacobian'])
+    good, why = res.supported(a)
+    check('supported (a cut solid under useExact_s): %s' % why, 0.0 if good else 1.0, 0.0)
+    res(a)
+    tol = 1e-10        # through the moment fit (see mcorr_solid_test.py)
+    scale = np.abs(d['out_globalResidual']).max()
+    check('residual with the solid (of |R|)', np.abs(a['globalResidual'] - d['out_globalResidual']).max() / scale, tol)
+    for k in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
+        check('%s: proteus\'s marks' % k, np.abs(np.asarray(a[k], float) - d['out_' + k]).max(), 0.0)
+    check('some elements are inactive, some active', 0.0 if 0 < a['isActiveElement'].sum() < len(a['isActiveElement']) else 1.0, 0.0)
+    for k in ('q_u', 'q_m', 'cfl', 'ebqe_flux', 'ebqe_u'):
+        check(k, rel(a[k][:len(d['out_' + k])], d['out_' + k]) if np.abs(d['out_' + k]).max() > 0 else np.abs(a[k]).max(), 1e-12)
+    check('q_numDiff_u (next lagged viscosity; amplified where u is flat, vof_test.py)', rel(a['q_numDiff_u'], d['out_q_numDiff_u']), 1e-10)
+    jac(a)
+    check('jacobian with the solid (ghost penalty included)', rel(a['globalJacobian'], d['out_globalJacobian']), tol)
+    b = dict(a)
+    b['useExact'] = 0
+    check('refused: a cut solid without useExact_s', 0.0 if not res.supported(b)[0] else 1.0, 0.0)
+    b = dict(a)
+    b['phi_solid'] = np.ones_like(d['phi_solid'])
+    b['phi_solid_nodes'] = np.ones_like(d['phi_solid_nodes'])
+    b['ebqe_phi_s'] = np.ones_like(d['ebqe_phi_s'])
+    b['useExact'] = 0
+    check('answered: no solid, useExact_s off (the plain path)', 0.0 if res.supported(b)[0] else 1.0, 0.0)
+
+
 def scalar_solid_refusal():
     print('VOF/NCLS: a solid (or useExact) is refused by `supported`, not asserted (the call stays proteus\'s)')
     import engine_scalar
@@ -488,7 +526,8 @@ def scalar_solid_refusal():
     check('VOF refused: ebqe_phi_s <= 0', 0.0 if not vof.supported(b)[0] else 1.0, 0.0)
     b = dict(d)
     b['useExact'] = 1
-    check('VOF refused: useExact', 0.0 if not vof.supported(b)[0] else 1.0, 0.0)
+    good, why = vof.supported(b)
+    check('VOF refused: useExact with a fixture lacking the ghost penalty\'s data (%s)' % why[:48], 0.0 if not good else 1.0, 0.0)
     b = dict(d)
     b['phi_solid'] = -np.ones_like(d['phi_solid'])
     check('NCLS: phi_solid is not read (answered)', 0.0 if ncls.supported(b)[0] else 1.0, 0.0)
@@ -496,15 +535,17 @@ def scalar_solid_refusal():
 
 def eb_csr(d):
     """csrColumnOffsets_eb_u_u (nEB, 2, 2, nD, nD): the position of the column dof of (side t, dof j) in the row of (side s, dof i), from the matrix's own
-    structure, for the faces with two elements (MCorr.h u_u_nz)."""
+    structure (MCorr.h / VOF.h u_u_nz; an exterior face has its (0, 0) block)."""
     l2g = d['mesh_l2g']
     rowptr, colind = d['csrRowIndeces_DofLoops'], d['csrColumnOffsets_DofLoops']
     ebE = d['elementBoundaryElementsArray']
     nD = l2g.shape[1]
     out = np.zeros((len(ebE), 2, 2, nD, nD), dtype=int)
-    for f in np.where(ebE[:, 1] != -1)[0]:
+    for f in range(len(ebE)):
         for s in range(2):
             for t in range(2):
+                if ebE[f, s] == -1 or ebE[f, t] == -1:
+                    continue                    # an exterior face has the (0, 0) block only
                 for i in range(nD):
                     cs = colind[rowptr[l2g[ebE[f, s], i]]:rowptr[l2g[ebE[f, s], i] + 1]]
                     for j in range(nD):
@@ -550,6 +591,7 @@ if __name__ == '__main__':
     rdls()
     mcorr()
     mcorr_solid()
+    vof_solid()
     scalar_solid_refusal()
     mcorr_exact()
     mcorr_exact_porous_3d()

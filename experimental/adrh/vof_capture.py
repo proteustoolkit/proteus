@@ -15,7 +15,7 @@ array and scalar its kernel was handed, the residual, the CSR Jacobian and the p
 (rans2p_test.py's inputs; KEEP_ALL in the script keeps every argument), and the same residual and Jacobian with the
 exterior faces switched off (the kernel called again with
 nExteriorElementBoundaries_global = 0 into fresh arrays: out_elem_globalResidual, out_elem_globalJacobian), so that the
-element integrals can be checked on their own. ``solid=CX,CY,R`` (model=mcorr) puts a circular solid of radius R at (CX, CY) on MCorr's cut-cell
+element integrals can be checked on their own. ``solid=CX,CY,R`` (model=mcorr or model=vof) puts a circular solid of radius R at (CX, CY) on MCorr's cut-cell
 path for the captured solve: just before that solve's first residual, RANS2P's coefficients (which MCorr reads) get
 useExact = True and phi_s, q_phi_solid = the circle's signed distance (positive in the fluid), so MCorr marks the
 elements, adds the ghost penalty on cut faces and masks the inactive rows (MCorr.py). Only MCorr sees the solid: the capture
@@ -24,7 +24,7 @@ stops after that Newton iteration.
 Needs a built proteus (PYTHONPATH at a worktree with its extensions) and runs from a scratch directory (the case
 writes its archive there):
 
-    python vof_capture.py OUT.npz [he=0.05] [T=0.05] [model=vof|ncls|rdls|mcorr|rans2p] [solid=CX,CY,R] [exact=1] [quad=6] [case=3d] [porosity=LO,HI]
+    python vof_capture.py OUT.npz [he=0.05] [T=0.05] [model=vof|ncls|rdls|mcorr|rans2p] [solid=CX,CY,R (mcorr, vof)] [exact=1] [quad=6] [case=3d] [porosity=LO,HI]
 
 ``exact=1`` (model=mcorr) switches MCorr's own `useExact` on (the Heaviside of the iterate is the cut-cell Heaviside) with the element
 quadrature the deck's useExact asks of the P1 level-set family (``quad``, default 6: exact to degree nP + 2 = 4, so proteus's
@@ -94,6 +94,11 @@ KEEP_RANS2P_3D = KEEP_RANS2P + ('w_dof', 'offset_w', 'stride_w', 'q_mom_w_acc_be
 OUTPUTS_R_RANS2P_3D = OUTPUTS_R_RANS2P + ('q_mom_w_acc', 'q_mass_adv', 'q_rho')
 KEEP_ALL = object()
 #with a solid (MCorr's cut-cell path): the interior-face data its ghost penalty uses
+#VOF with a solid: VOF.h's cut-cell path (useExact_s on the VOF coefficients, the solid in the flow's phi_s, q_phi_solid and ebqe_phi_s)
+KEEP_VOF_SOLID = KEEP + ('useExact', 'ghost_penalty_constant', 'elementBoundariesArray', 'elementBoundaryDiameter', 'nExteriorElementBoundaries_global',
+                         'u_trial_ref', 'ebqe_phi_s', 'cfl', 'q_dV', 'isActiveR', 'isActiveDOF', 'isActiveElement', 'ebqe_flux', 'ebqe_u',
+                         'q_u', 'q_m', 'q_numDiff_u', 'q_dV_last', 'globalResidual')
+OUTPUTS_R_VOF_SOLID = OUTPUTS_R + ('q_u', 'q_m', 'isActiveR', 'isActiveDOF', 'isActiveElement')
 KEEP_MCORR_SOLID = KEEP_MCORR + ('ghost_penalty_constant', 'elementBoundaryElementsArray', 'elementBoundariesArray',
                                  'elementBoundaryLocalElementBoundariesArray', 'elementBoundaryDiameter')
 
@@ -120,8 +125,17 @@ def main(argv):
     if model == 'rans2p' and three_d:
         keep, outputs_r = KEEP_RANS2P_3D, OUTPUTS_R_RANS2P_3D       # the 3D RANS2P fixture (the engine plan's E2)
     if solid is not None:
-        assert model == 'mcorr', 'solid= is for model=mcorr'
+        assert model in ('mcorr', 'vof'), 'solid= is for model=mcorr or model=vof'
         keep = KEEP_MCORR_SOLID
+        if model == 'vof':
+            keep, outputs_r = KEEP_VOF_SOLID, OUTPUTS_R_VOF_SOLID
+            import proteus.kernels.VOF as VOFmod
+            real_vof_init = VOFmod.Coefficients.__init__
+
+            def init_vof_solid(self, *a, **k):
+                real_vof_init(self, *a, **k)
+                self.useExact_s = True          # VOF.h's cut-cell path; fixes the Jacobian's sparsity (the ghost couplings), so before the model is built
+            VOFmod.Coefficients.__init__ = init_vof_solid
     elif model == 'mcorr' and (exact or three_d):
         keep = KEEP_MCORR + ('u_trial_trace_ref', 'exteriorElementBoundariesArray', 'elementBoundaryElementsArray',
                              'elementBoundaryLocalElementBoundariesArray', 'dS_ref')       # the faces: a fixture of its own needs them
@@ -280,10 +294,14 @@ def main(argv):
 
         def getResidualWithSolid(u, r):
             ti, flow = vof.timeIntegration, vof.coefficients.flowCoefficients
-            if state['phase'] == 'wait' and T <= ti.t <= T + 0.05 and ti.dt < 1.0 and not flow.useExact:
-                flow.useExact = True
+            if state['phase'] == 'wait' and T <= ti.t <= T + 0.05 and ti.dt < 1.0 and not flow.useExact and not state.get('solid_set'):
+                state['solid_set'] = True
+                if model == 'mcorr':
+                    flow.useExact = True
                 flow.phi_s[:] = sdf(vof.mesh.nodeArray)
                 flow.q_phi_solid[:] = sdf(flow.model.q['x'])  # RANS2P's points: the same element quadrature
+                if model == 'vof':
+                    flow.ebqe_phi_s[:] = sdf(flow.model.ebqe['x'])
             return getResidual(u, r)
         vof.getResidual = getResidualWithSolid
 

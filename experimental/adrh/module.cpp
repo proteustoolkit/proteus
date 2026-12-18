@@ -159,7 +159,7 @@ template <class C> constexpr bool kGalerkin = std::is_base_of_v<adrh::DenseMasks
 // NCLS's sign-change flag per element. A functor the spec did not state for this dimension is refused.
 template <class C, class S>
 py::tuple supgElements(Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr numDiffLast, Arr h, const adrh::SUPGParameters &P,
-                       bool withCut, const double *aLast = nullptr, bool withA = false)
+                       bool withCut, const double *aLast = nullptr, bool withA = false, const double *hs = nullptr)
 {
   constexpr int nS = S::nS, nD = S::nDOF;
   if constexpr (!adrh::Available<C>::value || kGalerkin<C>)
@@ -185,7 +185,7 @@ py::tuple supgElements(Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr 
       {
         adrh::scalarSUPGElement<C, S>(C(), P, X + eN * nD * 3, U + eN * nD, nQ, qp.data(), qw.data(), F + eN * nQ * C::nFields,
                                       B + eN * nQ, NL + eN * nQ, H[eN], Rp + eN * nD, Jp + eN * nD * nD, np + eN * nQ, cp + eN * nQ,
-                                      aLast ? aLast + eN * nQ * nS : nullptr, aOut.mutable_data() + eN * nQ * nS);
+                                      aLast ? aLast + eN * nQ * nS : nullptr, aOut.mutable_data() + eN * nQ * nS, hs ? hs + eN * nQ : nullptr);
         cutp[eN] = withCut && adrh::signChangeElement<nD>(U + eN * nD) ? 1 : 0;
       }
     }
@@ -200,7 +200,7 @@ py::tuple supgElements(Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr 
 // InflowPenalty R, J, the trace u and its normalized gradient (nF, nQf, nS); None the same two outputs with R = J = 0.
 template <class C, class S>
 py::tuple scalarFaces(Arr xn, Arr u, IArrTop faceLocal, Arr xi, Arr qwf, Arr fields, IArrTop isDirichlet, Arr g, const int *isFlux,
-                      const double *gflux, const double *rd)
+                      const double *gflux, const double *rd, const double *hs = nullptr)
 {
   constexpr int nS = S::nS, nD = S::nDOF;
   if constexpr (!adrh::Available<C>::value || kGalerkin<C>)
@@ -223,7 +223,7 @@ py::tuple scalarFaces(Arr xn, Arr u, IArrTop faceLocal, Arr xi, Arr qwf, Arr fie
         adrh::scalarUpwindFace<C, S>(C(), xn.data() + f * nD * 3, u.data() + f * nD, fl[f], nQf, xi.data() + fl[f] * nQf * nS, qwf.data(),
                                      fields.data() + f * nQf * C::nFields, isDirichlet.data() + f * nQf, g.data() + f * nQf,
                                      isFlux + f * nQf, gflux + f * nQf, Rp + f * nD, Jp + f * nD * nD,
-                                     flux.mutable_data() + f * nQf, uUp.mutable_data() + f * nQf);
+                                     flux.mutable_data() + f * nQf, uUp.mutable_data() + f * nQf, hs ? hs + f * nQf : nullptr);
       return py::make_tuple(R, J, flux, uUp);
     }
     else
@@ -842,16 +842,17 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
   // The solid's case and H_s at the points (MCorr.h: gf_s.calculate(element_phi_s, element_nodes, x_ref), then per point gf_s.set_quad(k),
   // gf_s.H(0, phi_solid[eN_k])): the per-point input Hs of the generated mcorr_theta_solid, and the element case (0 cut, 1 fluid, -1 inside the
   // solid: the active marks). xn (nE, nD, 3), phi_s (nNodes) the solid's level set at the nodes with l2g (nE, nD), xref (nQ, 3), phi_q (nE, nQ).
-  m.def("mcorr_solid_case", [](int nd, Arr xn, Arr phi_s, IArrV l2g, Arr xref, Arr phi_q, int useExact_s) {
+  m.def("mcorr_solid_case", [](int nd, Arr xn, Arr phi_s, IArrV l2g, Arr xref, Arr phi_q, int useExact_s, int degree) {
     const int nE = xn.shape(0), nD = xn.shape(1), nQ = xref.shape(0);
     if (nd != 2 && nd != 3) throw std::invalid_argument("mcorr_solid_case: 2D and 3D only");
+    if (degree != 2 && degree != 4) throw std::invalid_argument("mcorr_solid_case: degree 4 (MCorr.h) or 2 (VOF.h)");
     if (nD != nd + 1 || xref.shape(1) != 3 || phi_q.shape(0) != nE || phi_q.shape(1) != nQ)
       throw std::invalid_argument("mcorr_solid_case: xn (nE, nS+1, 3), xref (nQ, 3), phi_q (nE, nQ)");
     py::array_t<int> icase(nE);
     py::array_t<double> Hs({nE, nQ});
-    auto run = [&](auto nSt, auto nQt) {
-      constexpr int NS = decltype(nSt)::value, NQ = decltype(nQt)::value;
-      adrh::MCorrSolid<NS, NQ> gf(useExact_s != 0);
+    auto run = [&](auto nSt, auto Pt, auto nQt) {
+      constexpr int NS = decltype(nSt)::value, P = decltype(Pt)::value, NQ = decltype(nQt)::value;
+      adrh::SolidIndicator<NS, P, NQ, 1> gf(useExact_s != 0);
       for (int eN = 0; eN < nE; ++eN)
       {
         double phi_e[NS + 1];
@@ -859,20 +860,55 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
         icase.mutable_data()[eN] = gf.element(xn.data() + eN * nD * 3, phi_e, xref.data(), phi_q.data() + eN * nQ, Hs.mutable_data() + eN * nQ);
       }
     };
-    auto byQ = [&](auto nSt) {
+    auto byQ = [&](auto nSt, auto Pt) {
       switch (nQ)
       {
+        case 3: run(nSt, Pt, std::integral_constant<int, 3>{}); break;
+        case 4: run(nSt, Pt, std::integral_constant<int, 4>{}); break;
+        case 5: run(nSt, Pt, std::integral_constant<int, 5>{}); break;
+        case 6: run(nSt, Pt, std::integral_constant<int, 6>{}); break;
+        case 7: run(nSt, Pt, std::integral_constant<int, 7>{}); break;
+        default: throw std::invalid_argument("mcorr_solid_case: nQ must be 3-7");
+      }
+    };
+    auto byP = [&](auto nSt) {
+      if (degree == 4) byQ(nSt, std::integral_constant<int, 4>{});
+      else byQ(nSt, std::integral_constant<int, 2>{});
+    };
+    if (nd == 2) byP(std::integral_constant<int, 2>{});
+    else byP(std::integral_constant<int, 3>{});
+    return py::make_tuple(icase, Hs);
+  }, py::arg("nd"), py::arg("xn"), py::arg("phi_s"), py::arg("l2g"), py::arg("xref"), py::arg("phi_q"), py::arg("useExact_s"), py::arg("degree") = 4);
+
+  // The solid's H_s at the exterior faces' points (VOF.h: calculate(element_phi_s, element_nodes, xb_ref_calc, true), set_boundary_quad(kb),
+  // gf_s.H(0, ebqe_phi_s)), degree 2. xn (nF, nD, 3) the face's element, phi_e (nF, nD) its nodal phi_s, xb (nF, nQf, 3) the face points in the
+  // element's reference coordinates (xb_ref_calc), phi_b (nF, nQf). Returns H_s (nF, nQf).
+  m.def("solid_faces", [](int nd, Arr xn, Arr phi_e, Arr xb, Arr phi_b, int useExact_s) {
+    const int nF = xn.shape(0), nD = xn.shape(1), nQf = xb.shape(1);
+    if (nd != 2 && nd != 3) throw std::invalid_argument("solid_faces: 2D and 3D only");
+    if (nD != nd + 1 || phi_e.shape(1) != nD || xb.shape(0) != nF || xb.shape(2) != 3 || phi_b.shape(0) != nF || phi_b.shape(1) != nQf)
+      throw std::invalid_argument("solid_faces: xn (nF, nS+1, 3), phi_e (nF, nS+1), xb (nF, nQf, 3), phi_b (nF, nQf)");
+    py::array_t<double> Hs({nF, nQf});
+    auto run = [&](auto nSt, auto nQt) {
+      constexpr int NS = decltype(nSt)::value, NQF = decltype(nQt)::value;
+      adrh::SolidIndicator<NS, 2, 1, NQF> gf(useExact_s != 0);
+      for (int f = 0; f < nF; ++f)
+        gf.face(xn.data() + f * nD * 3, phi_e.data() + f * nD, xb.data() + f * nQf * 3, phi_b.data() + f * nQf, Hs.mutable_data() + f * nQf);
+    };
+    auto byQ = [&](auto nSt) {
+      switch (nQf)
+      {
+        case 1: run(nSt, std::integral_constant<int, 1>{}); break;
+        case 2: run(nSt, std::integral_constant<int, 2>{}); break;
         case 3: run(nSt, std::integral_constant<int, 3>{}); break;
         case 4: run(nSt, std::integral_constant<int, 4>{}); break;
-        case 5: run(nSt, std::integral_constant<int, 5>{}); break;
         case 6: run(nSt, std::integral_constant<int, 6>{}); break;
-        case 7: run(nSt, std::integral_constant<int, 7>{}); break;
-        default: throw std::invalid_argument("mcorr_solid_case: nQ must be 3-7");
+        default: throw std::invalid_argument("solid_faces: nQf must be 1-4 or 6");
       }
     };
     if (nd == 2) byQ(std::integral_constant<int, 2>{});
     else byQ(std::integral_constant<int, 3>{});
-    return py::make_tuple(icase, Hs);
+    return Hs;
   });
 
   // MCorr's ghost penalty on the cut faces (MCorr.h, the cutfem_boundaries loop; mcorr.h mcorrCutFaces and mcorrGhostFace): the faces kept,
@@ -1178,23 +1214,31 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       });
     });
   });
+  // hs (optional, (nE, nQ)): the solid's H_s at the points (VOF.h's H_s: a factor of every integrand of the element, not of tau or numDiff).
   m.def("generated_supg", [](const std::string &kernel, int nd, Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr numDiffLast,
-                             Arr h, double alpha, bool exactJacobian) {
+                             Arr h, double alpha, bool exactJacobian, py::object hsObj) {
+    Arr hsArr = hsObj.is_none() ? Arr() : hsObj.cast<Arr>();
+    const double *hs = hsObj.is_none() ? nullptr : hsArr.data();
+    if (hs && (hsArr.ndim() != 2 || hsArr.shape(0) != xn.shape(0) || hsArr.shape(1) != qw.shape(0))) throw std::invalid_argument("hs must be (nE, nQ)");
     return dispatchSpace(nd, "p1", [&](auto spaceTag) {
       using S = decltype(spaceTag);
       return withGenerated<S::nS>(kernel, [&](auto functor) -> py::tuple {
         using C = decltype(functor);
         if constexpr (!adrh::Available<C>::value || kGalerkin<C>) throw std::invalid_argument("no generated SUPG functor of this name in this dimension");
-        else return supgElements<C, S>(xn, u, qp, qw, fields, beta, numDiffLast, h, C::supgParameters(alpha, exactJacobian), true);
+        else return supgElements<C, S>(xn, u, qp, qw, fields, beta, numDiffLast, h, C::supgParameters(alpha, exactJacobian), true, nullptr, false, hs);
         return py::tuple();
       });
     });
-  });
+  }, py::arg("kernel"), py::arg("nd"), py::arg("xn"), py::arg("u"), py::arg("qp"), py::arg("qw"), py::arg("fields"), py::arg("beta"),
+     py::arg("numDiffLast"), py::arg("h"), py::arg("alpha"), py::arg("exactJacobian"), py::arg("hs") = py::none());
   // The same with the scalar SUPG lag's input: aLast (nE, nQ, nS) is the previous time level's a = df + dH at the points (what the
   // functor with `stabilization: {lagged: true}` takes tau's velocity from). Returns R, J, numDiff, cfl, cut and aOut (nE, nQ, nS):
   // this call's a, which a lagging driver keeps as the next step's aLast. A functor that does not lag ignores aLast.
   m.def("generated_supg_lag", [](const std::string &kernel, int nd, Arr xn, Arr u, Arr qp, Arr qw, Arr fields, Arr beta, Arr numDiffLast,
-                                 Arr h, double alpha, bool exactJacobian, Arr aLast) {
+                                 Arr h, double alpha, bool exactJacobian, Arr aLast, py::object hsObj) {
+    Arr hsArr = hsObj.is_none() ? Arr() : hsObj.cast<Arr>();
+    const double *hs = hsObj.is_none() ? nullptr : hsArr.data();
+    if (hs && (hsArr.ndim() != 2 || hsArr.shape(0) != xn.shape(0) || hsArr.shape(1) != qw.shape(0))) throw std::invalid_argument("hs must be (nE, nQ)");
     return dispatchSpace(nd, "p1", [&](auto spaceTag) {
       using S = decltype(spaceTag);
       return withGenerated<S::nS>(kernel, [&](auto functor) -> py::tuple {
@@ -1204,12 +1248,13 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
         {
           if (aLast.ndim() != 3 || aLast.shape(0) != xn.shape(0) || aLast.shape(1) != qw.shape(0) || aLast.shape(2) != S::nS)
             throw std::invalid_argument("aLast must be (nE, nQ, nS)");
-          return supgElements<C, S>(xn, u, qp, qw, fields, beta, numDiffLast, h, C::supgParameters(alpha, exactJacobian), true, aLast.data(), true);
+          return supgElements<C, S>(xn, u, qp, qw, fields, beta, numDiffLast, h, C::supgParameters(alpha, exactJacobian), true, aLast.data(), true, hs);
         }
         return py::tuple();
       });
     });
-  });
+  }, py::arg("kernel"), py::arg("nd"), py::arg("xn"), py::arg("u"), py::arg("qp"), py::arg("qw"), py::arg("fields"), py::arg("beta"),
+     py::arg("numDiffLast"), py::arg("h"), py::arg("alpha"), py::arg("exactJacobian"), py::arg("aLast"), py::arg("hs") = py::none());
   // The Galerkin functors (engine.h's generic element kernel, steady): R (nE, nD), J (nE, nD, nD) for per-point inputs
   // fields (nE, nQ, nFields) as the spec's reads and mesh symbols order them.
   m.def("generated_galerkin", [](const std::string &kernel, int nd, Arr xn, Arr u, Arr qp, Arr qw, Arr fields) {
@@ -1287,15 +1332,19 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
     });
   });
   m.def("generated_faces", [](const std::string &kernel, int nd, Arr xn, Arr u, IArrV faceLocal, Arr xi, Arr qwf, Arr fields,
-                              IArrV isDirichlet, Arr g, IArrV isFlux, Arr gflux, Arr rd) {
+                              IArrV isDirichlet, Arr g, IArrV isFlux, Arr gflux, Arr rd, py::object hsObj) {
+    Arr hsArr = hsObj.is_none() ? Arr() : hsObj.cast<Arr>();
+    const double *hs = hsObj.is_none() ? nullptr : hsArr.data();
+    if (hs && (hsArr.ndim() != 2 || hsArr.shape(0) != xn.shape(0) || hsArr.shape(1) != qwf.shape(0))) throw std::invalid_argument("hs must be (nF, nQf)");
     return dispatchSpace(nd, "p1", [&](auto spaceTag) {
       using S = decltype(spaceTag);
       return withGenerated<S::nS>(kernel, [&](auto functor) -> py::tuple {
         using C = decltype(functor);
-        return scalarFaces<C, S>(xn, u, faceLocal, xi, qwf, fields, isDirichlet, g, isFlux.data(), gflux.data(), rd.data());
+        return scalarFaces<C, S>(xn, u, faceLocal, xi, qwf, fields, isDirichlet, g, isFlux.data(), gflux.data(), rd.data(), hs);
       });
     });
-  });
+  }, py::arg("kernel"), py::arg("nd"), py::arg("xn"), py::arg("u"), py::arg("faceLocal"), py::arg("xi"), py::arg("qwf"), py::arg("fields"),
+     py::arg("isDirichlet"), py::arg("g"), py::arg("isFlux"), py::arg("gflux"), py::arg("rd"), py::arg("hs") = py::none());
 #endif
   m.def("replace_inactive_rows", [](py::array_t<int, py::array::c_style> rowptr, py::array_t<int, py::array::c_style> colind,
                                     py::array_t<double, py::array::c_style> vals, py::array_t<double, py::array::c_style> r,
