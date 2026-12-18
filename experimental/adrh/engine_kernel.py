@@ -34,7 +34,6 @@ def make(vt, rt, kernel):
         for k, v in flags.items():
             assert float(d[k]) == v, (k, d[k])
         assert (d['phi_solid'] > 1.0).all() and d['ebqe_phi_s'].min() > 1.0
-        assert np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0)
         assert (d['p_l2g'] == d['mesh_l2g']).all() and (d['vel_l2g'] == d['mesh_l2g']).all()
         for c in COMPS:
             assert set(np.unique(d['isDOFBoundary_' + c])) <= {0, 1}
@@ -57,13 +56,19 @@ def make(vt, rt, kernel):
         last[old] = dV.reshape(last.shape)[old]
         d['q_dV'][:] = dV.reshape(d['q_dV'].shape)
 
+    def porous(d):
+        """The porosity is not 1 somewhere (proteus's q_porosity, ebqe_porosity_ext: the flow model's field): the `porous_flow_*` functors, whose
+        porosity is a per-point read of the driver (ymf's `via: driver`); the plain ones state none."""
+        return not (np.all(d['q_porosity'] == 1.0) and np.all(d['ebqe_porosity_ext'] == 1.0))
+
     def lags(d):
         """proteus's two lag arrays alias the current iterate's (q_velocity, q_numDiff_u) until each switches to lagging, and the C++
         kernel then reads what it has just written at the point: the subgrid velocity and the shock-capturing viscosity of the current
         iterate. The functor with the matching `lagged` words is used (the spec states `lagged: true`; the first steps are the delay)."""
         sub = not np.shares_memory(d['q_velocity_sge'], d['q_velocity'])
         sc = not np.shares_memory(d['q_numDiff_u_last'], d['q_numDiff_u'])
-        return {(True, True): kernel, (False, True): 'flow_unlagged', (False, False): 'flow_alias', (True, False): 'flow_sc_alias'}[(sub, sc)]
+        name = {(True, True): kernel, (False, True): 'flow_unlagged', (False, False): 'flow_alias', (True, False): 'flow_sc_alias'}[(sub, sc)]
+        return ('porous_' + name) if porous(d) else name
 
     def elements(d):
         return vt.vms(d, lags(d), clamp=True)
@@ -80,7 +85,7 @@ def make(vt, rt, kernel):
         ebN, sel = face_set(d)
         if not hand_faces:
             assert float(d['useMetrics']) == 1.0 and float(d['eb_adjoint_sigma']) == 1.0, 'the spec states tau metric, form symmetric'
-            eN, Rf, Jf, flux, vel = vt.faces(d, kernel, ebN=ebN, dofs=dofs, ff=vt.face_fields(d, sel))
+            eN, Rf, Jf, flux, vel = vt.faces(d, ('porous_' + kernel) if porous(d) else kernel, ebN=ebN, dofs=dofs, ff=vt.face_fields(d, sel, porous=porous(d)))
             return eN, ebN, sel, Rf, Jf, flux, vel
         l2g, nodes = d['mesh_l2g'], d['mesh_dof']
         nS = l2g.shape[1] - 1
@@ -121,10 +126,10 @@ def make(vt, rt, kernel):
         np.add.at(save, eN, Rf[:, 0])
         d['elementResidual_p_save'][:] = save.reshape(d['elementResidual_p_save'].shape)
         d['q_velocity'][..., :nS] = qv
-        # the accumulation (u for the non-conservative form, porosity 1) and the mass flux at the points: the time integrator's m
+        # the accumulation (u for the non-conservative form) and the mass flux at the points: the time integrator's m
         d['q_mom_u_acc'][:] = qv[..., 0].reshape(d['q_mom_u_acc'].shape)
         d['q_mom_v_acc'][:] = qv[..., 1].reshape(d['q_mom_v_acc'].shape)
-        d['q_mass_adv'][..., :nS] = qv
+        d['q_mass_adv'][..., :nS] = qv * np.asarray(d['q_porosity'])[..., None]       # the mass flux theta v
         for name in ('q_numDiff_u', 'q_numDiff_v', 'q_numDiff_w'):
             d[name][:] = qnd.reshape(d[name].shape)
         d['q_cfl'][:] = qcfl.reshape(d['q_cfl'].shape)

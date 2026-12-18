@@ -158,6 +158,36 @@ namespace adrh
     }
   };
 
+  // The same for a solid read at another degree and on the exterior faces (VOF.h: gf_s is GeneralizedFunctions<nSpace, 2, nQ, nQf>, the moment fit
+  // of degree 2; calculate(element_phi_s, element_nodes, x_ref, false) for the points, calculate(.., xb_ref_calc, true) and set_boundary_quad(kb) for the
+  // face's). P the degree, nQ the element points, nQf the face points (the two uses are separate objects: 1 for the one not used).
+  template <int nS, int P, int nQ, int nQf>
+  struct SolidIndicator
+  {
+    equivalent_polynomials::GeneralizedFunctions_mix<nS, P, P, nQ, nQf, false> gf;
+    explicit SolidIndicator(bool useExact_s) : gf(useExact_s) {}
+    int element(const double *X, const double *phi_e, const double *xref, const double *phi_q, double *Hs)
+    {
+      const int icase = gf.calculate(phi_e, X, xref, false);
+      for (int q = 0; q < nQ; ++q)
+      {
+        gf.set_quad(q);
+        Hs[q] = gf.H(0.0, phi_q[q]);
+      }
+      return icase;
+    }
+    int face(const double *X, const double *phi_e, const double *xb, const double *phi_b, double *Hs)
+    {
+      const int icase = gf.calculate(phi_e, X, xb, true);
+      for (int kb = 0; kb < nQf; ++kb)
+      {
+        gf.set_boundary_quad(kb);
+        Hs[kb] = gf.H(0.0, phi_b[kb]);
+      }
+      return icase;
+    }
+  };
+
   // RDLS's sign at the points of one element with useExact (RDLS.h: gf.calculate(element_phi, element_nodes, x_ref), then per point
   // gf.set_quad(k), S = gf.H(eps, phi) - gf.ImH(eps, phi), gf the moment fit of degree 2 (GeneralizedFunctions<nSpace, 2, ...>)):
   // on a cut element the sharp Heaviside integrated exactly by equivalent polynomials, on the others the regularized one. A

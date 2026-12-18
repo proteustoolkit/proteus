@@ -48,6 +48,7 @@ namespace adrh
   {
     S m[nc] = {}, dm[nc] = {}, r[nc] = {};       // accumulation m_c, d m_c / d u_c (diagonal), source
     S f[nc][nS] = {}, df[nc][nc][nS] = {};       // flux, d f / d U_d
+    S H[nc] = {}, dH[nc][nc][nS] = {};           // a Hamiltonian linear in the gradients (H = dH . grad U: theta grad p of a porous momentum row) and dH_c / d(d_I U_d)
     S a[nc][nc][nS][nS] = {};                    // diffusion: flux_I of equation c from potential d = a[c][d][I][J] d_J U_d
   };
 
@@ -116,7 +117,7 @@ namespace adrh
         for (int I = 0; I < nS; ++I) gw_dV[a][I] = G.gw[a][I] * dV;
       }
       FlowTerms<S, nc, nS> T;
-      C.template evaluate<S>(f, G.x, U, T);
+      C.template evaluate<S>(f, G.x, U, gU, T);
       // the time term of each velocity row (BDF with proteus's per-point history)
       S mt[nc];
       for (int k = 0; k < nS; ++k)
@@ -126,6 +127,9 @@ namespace adrh
         t = t * P.alphaBDF + (f[V::beta + k] * f[V::dV_last] / dV);
         mt[c] = nonconservative ? t * T.dm[c] : t;
       }
+      // the continuity row's coefficient: the porosity theta of div(theta v) = 0 (1 without one); the density the rewrite below divides
+      // out of the momentum row is dm_c / theta
+      const double inv_cp = 1.0 / T.df[pr][Co::vel[0]][0].v;
       // the Hamiltonian of the nonconservative form (the pressure gradient and the convection)
       S H[nc];
       if constexpr (nonconservative)
@@ -139,7 +143,7 @@ namespace adrh
           S h;
           for (int I = 0; I < nS; ++I)
             for (int d = 0; d < nc; ++d) h = h + T.df[c][d][I] * gU[d][I];
-          H[c] = h - T.dm[c] * U[c] * div;
+          H[c] = h - T.dm[c] * U[c] * div * inv_cp + T.H[c];
         }
       }
       // the subgrid state and the operator linearized there
@@ -154,14 +158,15 @@ namespace adrh
       }
       Us[pr] = U[pr];
       FlowTerms<S, nc, nS> Ts;
-      C.template evaluate<S>(f, G.x, Us, Ts);
+      C.template evaluate<S>(f, G.x, Us, gU, Ts);
       S A[nS][nc][nc];
       for (int I = 0; I < nS; ++I)
         for (int e = 0; e < nc; ++e)
           for (int d = 0; d < nc; ++d)
           {
             A[I][e][d] = Ts.df[e][d][I];
-            if (nonconservative && e != pr) A[I][e][d] = A[I][e][d] - Ts.dm[e] * Us[e] * Ts.df[pr][d][I];
+            if (nonconservative && e != pr) A[I][e][d] = A[I][e][d] - Ts.dm[e] * Us[e] * Ts.df[pr][d][I] * inv_cp;
+            A[I][e][d] = A[I][e][d] + Ts.dH[e][d][I];
           }
       S Rs[nc];
       for (int k = 0; k < nS; ++k)
@@ -221,6 +226,7 @@ namespace adrh
           {
             s = s + mt[i] * w_dV[a] + T.r[i] * w_dV[a];
             if constexpr (nonconservative) s = s + H[i] * w_dV[a];
+            else s = s + T.H[i] * w_dV[a];
           }
           // the subgrid error: sum_e s_ei (-tau_e R_e)(-sum_I A_I[e][i] d_I w)
           for (int e = 0; e < nc; ++e)

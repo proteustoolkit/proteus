@@ -121,7 +121,7 @@ namespace adrh
                                                   int nQ, const double *qp, const double *qw, const double *fields,
                                                   const double *beta, const double *numDiffLast, double h,
                                                   double *R, double *J, double *numDiff, double *cfl,
-                                                  const double *aLast = nullptr, double *aOut = nullptr)
+                                                  const double *aLast = nullptr, double *aOut = nullptr, const double *hs = nullptr)
   {
     constexpr int nS = Space::nS, nD = Space::nDOF, nF = Coefficients::nFields;
     static_assert(Coefficients::nSpace == nS, "coefficient space dimension");
@@ -134,7 +134,9 @@ namespace adrh
       G.compute(X, qp + q * nS);
       const double *w = G.w;
       const auto &gw = G.gw;
-      const double dV = qw[q] * G.adet;
+      // hs (nQ), when given, is the solid's H_s at the point (VOF.h: H_s multiplies the mass, advection, subgrid and shock-capturing integrands
+      // and nothing that feeds tau or numDiff): a factor of the point's weight, so every integrand scales and the point outputs do not
+      const double dV = qw[q] * G.adet * (hs ? hs[q] : 1.0);
       double u = 0.0, gu[nS] = {};
       for (int b = 0; b < nD; ++b)
       {
@@ -230,11 +232,12 @@ namespace adrh
       }
       double nu = P.lag_sc ? numDiffLast[q] : numDiff[q];
       if constexpr (Coefficients::hasR) nu += T.nuExtra;
-      double Lstar[nD], dR[nD];
+      double Lstar[nD], dR[nD], agwAll[nD];
       for (int i = 0; i < nD; ++i)
       {
         double agw = 0.0;
         for (int I = 0; I < nS; ++I) agw += a[I] * gw[i][I];
+        agwAll[i] = agw;
         Lstar[i] = -agw * dV;
         dR[i] = dm_t * w[i] + agw;
         if constexpr (Flag_hasDR<Coefficients>::value) dR[i] += T.dr * w[i];
@@ -283,7 +286,7 @@ namespace adrh
               if (P.lag_tau) dtau = 0.0;                 // tau is the previous level's: a constant of the step
               else if constexpr (Coefficients::tauForm == 1) dtau = vGv > 0.0 ? -tau * tau * aGBgw[j] / std::sqrt(vGv) : 0.0;
               else dtau = -tau * tau * tau * aGBgw[j];
-              const double agwi = -Lstar[i] / dV;
+              const double agwi = agwAll[i];
               dsub += (tau * gubgw[j] * agwi + tau * pdeResidual * gwBgw[i][j] + dtau * pdeResidual * agwi) * dV;
             }
           Jloc[i][j] += dweak + dsub + nu * gwjgwi * dV;
@@ -308,7 +311,7 @@ namespace adrh
   ADRH_FN ADRH_FORCE_INLINE void scalarUpwindFace(const Coefficients &C, const double *X, const double *ue, int k, int nQf,
                                                  const double *xi, const double *qwf, const double *fields, const int *isDirichlet,
                                                  const double *g, const int *isFlux, const double *gflux,
-                                                 double *R, double *J, double *flux, double *uUp)
+                                                 double *R, double *J, double *flux, double *uUp, const double *hs = nullptr)
   {
     constexpr int nS = Space::nS, nD = Space::nDOF, nF = Coefficients::nFields;
     PointGeometry<Space> G;
@@ -320,6 +323,7 @@ namespace adrh
       double nrm[3], vn;
       G.faceNormal(k, nrm, vn);
       const double dS = qwf[q] * vn;
+      const double dSs = hs ? dS * hs[q] : dS;          // the solid's H_s (VOF.h: H_s multiplies the flux's residual and Jacobian, not the flux)
       double u = 0.0;
       for (int b = 0; b < nD; ++b) u += ue[b] * w[b];
       evaluateScalar<Coefficients, nS>(C, fields + q * nF, u, nullptr, G.x, T);
@@ -345,8 +349,8 @@ namespace adrh
       uUp[q] = F >= 0.0 ? u : (isDirichlet[q] == 1 ? g[q] : u);
       for (int a = 0; a < nD; ++a)
       {
-        R[a] += F * w[a] * dS;
-        for (int b = 0; b < nD; ++b) J[a * nD + b] += dF * w[b] * w[a] * dS;
+        R[a] += F * w[a] * dSs;
+        for (int b = 0; b < nD; ++b) J[a * nD + b] += dF * w[b] * w[a] * dSs;
       }
     }
   }

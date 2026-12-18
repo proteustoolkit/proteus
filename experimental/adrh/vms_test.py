@@ -47,11 +47,12 @@ def check(name, err, tol=TOL):
     say('  %-62s %.2e  %s' % (name, err, 'ok' if good else 'FAIL'))
 
 
-def fields(d, clamp=False, sge=None, nd_last=None):
-    """The generated functor's per-point inputs for the fixture: chi_h, dV_last, beta_c, nu_sc,c (last step), v_sge."""
+def fields(d, clamp=False, sge=None, nd_last=None, porous=False):
+    """The generated functor's per-point inputs for the fixture: chi_h, [theta (a porous functor: proteus's q_porosity)], dV_last, beta_c,
+    nu_sc,c (last step), v_sge."""
     nS = d['mesh_l2g'].shape[1] - 1
     vf = np.clip(d['vf'], 0.0, 1.0) if clamp else d['vf']
-    cols = [vf[..., None], d['q_dV_last'][..., None], d['q_mom_u_acc_beta_bdf'][..., None], d['q_mom_v_acc_beta_bdf'][..., None],
+    cols = [vf[..., None]] + ([np.asarray(d['q_porosity'])[..., None]] if porous else []) + [d['q_dV_last'][..., None], d['q_mom_u_acc_beta_bdf'][..., None], d['q_mom_v_acc_beta_bdf'][..., None],
             (d['q_numDiff_u_last'] if nd_last is None else nd_last[0])[..., None],
             (d['q_numDiff_v_last'] if nd_last is None else nd_last[1])[..., None],
             (d['q_velocity_sge'][..., :nS] if sge is None else sge)]
@@ -67,18 +68,18 @@ def vms(d, kernel, dofs=None, params=None, **kw):
     if params:
         p = [params.get(i, v) for i, v in enumerate(p)]
     R, J, qv, qnd, qcfl = adrh.vms_element(kernel, 2, nodes[l2g], np.ascontiguousarray(ue), np.ascontiguousarray(d['x_ref'][:, :2]),
-                                           d['dV_ref'], fields(d, **kw), d['elementDiameter'], np.array(p))
+                                           d['dV_ref'], fields(d, porous=kernel.startswith('porous_'), **kw), d['elementDiameter'], np.array(p))
     R = R[:, PERM]
     J = J[:, PERM][:, :, :, PERM]
     return R, J, qv, qnd, qcfl
 
 
-def face_fields(d, sel=slice(None), clamp=True):
+def face_fields(d, sel=slice(None), clamp=True, porous=False):
     """The generated faces' per-point inputs on the fixture's exterior faces (vms_faces.h's VMSFaceFields): the functor's reads (chi_h,
     bounded to [0, 1] as proteus's kernel does), then the boundary data in the order isDOF_p, isAdvFlux_p, bc_p, bc_flux_mass and, per
     velocity component, isDOF, isAdvFlux, isDiffFlux, bc, bc_flux_adv, bc_flux_diff."""
     vf = d['ebqe_vf_ext'][sel]
-    cols = [np.clip(vf, 0.0, 1.0) if clamp else vf, d['isDOFBoundary_p'][sel], d['isAdvectiveFluxBoundary_p'][sel], d['ebqe_bc_p_ext'][sel],
+    cols = [np.clip(vf, 0.0, 1.0) if clamp else vf] + ([d['ebqe_porosity_ext'][sel]] if porous else []) + [d['isDOFBoundary_p'][sel], d['isAdvectiveFluxBoundary_p'][sel], d['ebqe_bc_p_ext'][sel],
             d['ebqe_bc_flux_mass_ext'][sel]]
     comps = 'uv'
     for key in ('isDOFBoundary_%s', 'isAdvectiveFluxBoundary_%s', 'isDiffusiveFluxBoundary_%s', 'ebqe_bc_%s_ext', 'ebqe_bc_flux_mom_%s_adv_ext',
@@ -98,7 +99,7 @@ def faces(d, kernel, ebN=None, dofs=None, ff=None, C_b=None):
     k = np.ascontiguousarray(d['elementBoundaryLocalElementBoundariesArray'][ebN, 0], dtype=np.int32)
     ue = np.ascontiguousarray(np.stack([x[l2g[eN]] for x in dofs], axis=1)[:, [1, 2, 0]])
     xi = np.ascontiguousarray(d['vel_trial_trace_ref'][:, :, 1:])
-    ff = face_fields(d) if ff is None else ff
+    ff = face_fields(d, porous=kernel.startswith('porous_')) if ff is None else ff
     R, J, flux, vel = adrh.vms_faces(kernel, nS, nodes[l2g[eN]], ue, k, xi, d['dS_ref'], ff,
                                      np.array([float(d['C_b']) if C_b is None else C_b]))
     return eN, R[:, PERM], J[:, PERM][:, :, :, PERM], flux, vel
@@ -349,6 +350,56 @@ def three_dimensions():
         check('3D %s: jacobian vs central differences of the residual' % label, worst, 1e-6)
 
 
+def porosity(d):
+    """RANS2P's porosity (C19 close-out): the functor `porous_flow_proteus` (ymf's porous spec, theta a per-point read of the driver: proteus's
+    q_porosity and ebqe_porosity_ext) against the hand-written rans2p.h (which carries the porosity as a field), on the fixture with a porosity
+    varying over the points (0.5 to 1) and over the faces; theta = 1 is `flow_proteus` to rounding (the factor theta = 1 is multiplied in a different order); and in 3D on random tetrahedra. The
+    porous spec writes theta grad p as a Hamiltonian (not a divergence) and the continuity row div(theta v): the template reads both."""
+    say('5. RANS2P porosity: porous_flow_proteus vs the hand-written rans2p.h (theta varying), 2D fixture and 3D random tetrahedra')
+    rng = np.random.default_rng(5)
+    dp = dict(d)
+    dp['q_porosity'] = rng.uniform(0.5, 1.0, d['q_porosity'].shape)
+    dp['ebqe_porosity_ext'] = rng.uniform(0.5, 1.0, d['ebqe_porosity_ext'].shape)
+    R0, J0, qv0, qnd0, qcfl0 = rt.element_terms(dp)
+    R, J, qv, qnd, qcfl = vms(dp, 'porous_flow_proteus')
+    check('2D porous: residual vs rans2p.h', rel(R, R0))
+    check('2D porous: jacobian vs rans2p.h', np.abs(J - J0).max() / np.abs(J0).max())
+    for key, (b, w) in blocks(J, J0, np.abs(J0).max()).items():
+        check('  2D porous jacobian block %s' % key, b)
+    check('2D porous: q_numDiff, q_cfl', max(rel(qnd, qnd0), rel(qcfl, qcfl0)))
+    # theta = 1 is the plain functor, bitwise
+    one = dict(d)
+    one['q_porosity'] = np.ones_like(d['q_porosity'])
+    Rb, Jb = vms(one, 'porous_flow_proteus')[:2]
+    Ra, Ja = vms(one, 'flow_proteus')[:2]
+    check('2D theta = 1: porous_flow_proteus = flow_proteus (R, J)', max(np.abs(Rb - Ra).max(), np.abs(Jb - Ja).max()))
+    # the exterior faces
+    dofs = (d['p_dof'], d['u_dof'], d['v_dof'])
+    eN0, Rf0, Jf0, flux0, vel0 = rt.face_terms(dp, dofs)
+    eN, Rf, Jf, flux, vel = faces(dp, 'porous_flow_proteus', ff=face_fields(dp, porous=True))
+    check('2D porous faces: residual vs rans2p.h', rel(Rf, Rf0))
+    check('2D porous faces: jacobian vs rans2p.h', np.abs(Jf - Jf0).max() / np.abs(Jf0).max())
+    check('2D porous faces: mass flux and face velocity', max(rel(flux, flux0), rel(vel, vel0)))
+    # 3D random tetrahedra
+    X, qp, qw, ue, f, h = tets()
+    nE = X.shape[0]
+    th = rng.uniform(0.5, 1.0, (nE, 4))
+    alpha, Ct, Cd = 31.25, 4.0, 36.0
+    hand_fields = np.concatenate([f['vf'][..., None], th[..., None], f['dV_last'][..., None], f['beta'], f['nd'], f['sge']], axis=-1)
+    params = [998.2, 1.004e-6, 1.205, 1.5e-5, 0.0, 0.0, -9.8, alpha, Ct, Cd, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    R0, J0 = adrh.rans2p_element(3, X, np.ascontiguousarray(ue), qp, qw, np.ascontiguousarray(hand_fields), h, np.array(params))[:2]
+    gf = np.ascontiguousarray(np.concatenate([f['vf'][..., None], th[..., None], f['dV_last'][..., None], f['beta'], f['nd'], f['sge']], axis=-1))
+    R, J = adrh.vms_element('porous_flow_proteus', 3, X, np.ascontiguousarray(ue[:, [1, 2, 3, 0]]), qp, qw, gf, h,
+                            np.array([alpha, Ct, Cd, 1.0, 1.0, 1.0, 1.0, 0.0]))[:2]
+    perm = [3, 0, 1, 2]
+    R, J = R[:, perm], J[:, perm][:, :, :, perm]
+    # (gravity along z in the hand-written parameters, along y in this generated input: the 2D spec's second axis; compare with y)
+    params[4:7] = [0.0, -9.8, 0.0]
+    R0, J0 = adrh.rans2p_element(3, X, np.ascontiguousarray(ue), qp, qw, np.ascontiguousarray(hand_fields), h, np.array(params))[:2]
+    check('3D porous: residual vs rans2p.h', rel(R, R0))
+    check('3D porous: jacobian vs rans2p.h', np.abs(J - J0).max() / np.abs(J0).max())
+
+
 def main(argv):
     say('vms_test: generated flow functor, ASGS template (module %s)' % os.environ['ADRH_MODULE'])
     d = load(argv)
@@ -356,6 +407,7 @@ def main(argv):
     spec_as_written(d, R0, J0)
     lagging(d)
     three_dimensions()
+    porosity(d)
     say('PASS' if ok_all else 'FAIL')
     return 0 if ok_all else 1
 

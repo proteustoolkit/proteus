@@ -67,6 +67,37 @@ jobs:
         working-directory: experimental/adrh
         run: ctest --test-dir build --output-on-failure
 
+  # The generator (experimental/adrh/generator): generated.h and generator/inputs/*.json must be what generate.py and make_inputs.py write from
+  # ymf's dam break specs (regenerate.sh), so a hand edit of the generated header, or a change to the generator that was not regenerated,
+  # fails here. The generator's own tests (generator_test.py: ctest proto_generator_test, which imports both modules; engine_level_test.py: gen_engine_level_test) run in the kernels job, which has the modules.
+  # ymf is the release the inputs were written from: the Actions variable ADRH_YMF_REF (default v0.3.8); its tests/fixtures hold the specs.
+  # Regeneration takes a few minutes (sympy classifies each sub-problem).
+  generator:
+    if: github.event_name != 'schedule' && github.event.action != 'labeled'
+    name: regenerate (generated.h = the generator's output)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: proteustoolkit/ymf
+          ref: ${{ vars.ADRH_YMF_REF || 'v0.3.8' }}
+          path: ymf-src
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the generator's dependencies
+        run: python -m pip install "sympy>=1.12" "strictyaml>=1.7" "pint>=0.23" pyyaml numpy
+      - name: Regenerate
+        working-directory: experimental/adrh/generator
+        run: sh regenerate.sh "$GITHUB_WORKSPACE/ymf-src"
+      - name: generated.h and the inputs are the generator's output
+        run: |
+          git status --short experimental/adrh/generated.h experimental/adrh/generator/inputs
+          git diff --exit-code -- experimental/adrh/generated.h experimental/adrh/generator/inputs
+          test -z "$(git ls-files --others --exclude-standard experimental/adrh/generator/inputs)"
+
   # The CUDA build of the same kernels and tests on a GPU runner. Off until the organization has one: create a
   # GitHub-hosted larger runner with a GPU (Settings > Actions > Runners > New runner > Linux GPU; the 4-core
   # Tesla T4, Turing, sm75) and set the Actions variable ADRH_GPU_RUNNER to the runner's label, and optionally
