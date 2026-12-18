@@ -180,13 +180,24 @@ def family_of(doc):
         raise DispatchError(str(error))
     if found is None:
         physical = _Model(doc).physical
+        weak = _states_weak_conditions(doc)
         known = "; ".join("%s (%s)" % (name, ", ".join("%s %s" % (key, "+".join(v)) for key, v in needs.items()
                                                        if key in ("processes", "assumptions")))
                           for name, needs in vocab.FAMILIES.items())
         raise DispatchError(
             "the model's physical_model (processes %s, assumptions %s) matches no family; ymf knows %s"
-            % (sorted(physical.get("processes") or []), sorted(physical.get("assumptions") or []), known))
+            % (sorted(physical.get("processes") or []), sorted(physical.get("assumptions") or []), known)
+            + ("; the conditions it imposes weakly (%s) are not dispatched for a Richards or a transport (TADR) model "
+               "either: a weak kind there waits for the ADR family of the engine plan" % weak if weak else ""))
     return found
+
+
+def _states_weak_conditions(doc):
+    """``"on top (p, dirichlet), ..."``: the boundary conditions the model states imposed weakly (``imposed: weak``), or
+    ``""`` when it states none."""
+    strong = (doc.get("model") or {}).get("strong_form") or {}
+    return ", ".join("%s (%s, %s)" % (c.get("region"), c.get("variable"), c.get("type"))
+                     for c in strong.get("boundary_conditions") or [] if c.get("imposed") == "weak")
 
 
 def role_of(sub, doc, family):
@@ -265,6 +276,8 @@ def _stabilization(sub, entry=None):
         out["lag"] = r["lagged"]
     if "background_diffusion" in r:
         out["background_diffusion"] = dict(r["background_diffusion"])
+    if "advecting_velocity" in r:
+        out["advecting_velocity"] = r["advecting_velocity"]
     if "shock_capturing" in r:
         sc = r["shock_capturing"]
         out["shock_capturing"] = None if sc is None else {
@@ -407,6 +420,10 @@ def _words(d, sub, cell, entry, stab):
                 subproblem=name, cell=cell["cell"])
         d.sources[rule["attribute"]] = "spec"
         d.sources["pin"] = "spec"
+    refuse_advecting_velocity(stab.get("advecting_velocity"), (cell.get("stabilization") or {}).get(
+        "advecting_velocity") or (), "%s (%s)" % (cell["cell"], cell["module"].rpartition(".")[2]), name, cell["cell"])
+    if stab.get("advecting_velocity") is not None:
+        d.sources["advecting_velocity"] = "spec"
     block = stab.get("background_diffusion")
     if block is not None:
         rule = physics.get("background_diffusion")
@@ -431,6 +448,40 @@ def _words(d, sub, cell, entry, stab):
                 % (name, block["beyond"], beyond, cell["module"].rpartition(".")[2], rule["beyond_multiple"],
                    rule["width"], wanted), subproblem=name, cell=cell["cell"])
         _set(d, d.coefficients, rule["factor"], float(block["factor"]), "spec")
+
+
+def refuse_advecting_velocity(word, implemented, who, subproblem=None, cell=None):
+    """Refuse, by name, an ``advecting_velocity`` (ymf 0.3.9: ``stabilization.advecting_velocity``, the velocity of an
+    ASGS test function's convective adjoint) that ``who`` does not implement. ``implemented`` is the words it does; a
+    spec that states none is not asked (today's behavior stands). ``current``: Newton on rho v(x)v with the transposed
+    term (the ADR path's NavierStokesASGS_velocity_pressure); ``lagged_divergence_free``: RANS2P's tau and test
+    function, written for a lagged, pointwise divergence-free advecting velocity; ``lagged`` (not divergence free) has
+    no kernel."""
+    if word is None or word in implemented:
+        return
+    raise DispatchError(
+        "%s: stabilization.advecting_velocity is %s, and %s implements %s (the words: %s; %s has none of the "
+        "others, so the spec would run another method under its name)"
+        % (subproblem or who, word, who, ", ".join(implemented) or "none",
+           ", ".join(vocab.ADVECTING_VELOCITY) if hasattr(vocab, "ADVECTING_VELOCITY") else "current, lagged, "
+           "lagged_divergence_free", who),
+        subproblem=subproblem, cell=cell)
+
+
+#: what the single ADR system's velocity-pressure SUPG/PSPG (NavierStokesASGS_velocity_pressure) implements
+ADR_ADVECTING_VELOCITY = ("current",)
+
+
+def advecting_velocity_blocker(entry):
+    """Why a discretization that solves as one ADR system cannot run, from its stated ``advecting_velocity`` (an empty
+    list if it states none, or the word its velocity-pressure SUPG/PSPG implements); data only."""
+    try:
+        word = _stabilization({"name": entry.get("name", "?")}, entry).get("advecting_velocity")
+        refuse_advecting_velocity(word, ADR_ADVECTING_VELOCITY, "the ADR system's velocity-pressure SUPG/PSPG "
+                                  "(NavierStokesASGS_velocity_pressure)", entry.get("name"))
+    except DispatchError as exc:
+        return [str(exc)]
+    return []
 
 
 def _set(d, where, key, value, source):
