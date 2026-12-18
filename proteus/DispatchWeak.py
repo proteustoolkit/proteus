@@ -229,14 +229,14 @@ def _rans2p(model):
         "vGv": "aᵀ G a, G the element metric (G = J⁻ᵀ J⁻¹ of the reference map)",
         "GdG": "G:G, the squared Frobenius norm of G", "trG": "tr(G)",
         "nrm_a": "|a|", "h": "hFactor h_K, h_K the element diameter",
-        "mu": "the dynamic viscosity μ (the (1, 1) entry of the momentum diffusion tensor, per unit porosity)",
+        "mu": "ε μ, the (1, 1) entry of the momentum diffusion tensor (porosity included)",
         "epsilon": "the porosity ε (1 where there is none)",
         "R_m": "the strong momentum residual, the pressure gradient included",
         "R_c": "the strong continuity residual ∇·(ε v)",
     }
     # the adjoint of the pressure gradient in the momentum rows is -ε∇w and of the divergence in the continuity row -ε∇q
     # (RANS2P.h: dmom_u_ham_grad_p = ε, dmass_adv_u = ε): both stabilization terms carry the porosity
-    terms = {"momentum": "+ Σ_K ∫K τ_v R_m·(ρ ε (a_τ·∇)w) dx + Σ_K ∫K ε τ_p R_c ∇·w dx",
+    terms = {"momentum": "+ Σ_K ∫K τ_v R_m·(a·∇)w dx + Σ_K ∫K ε τ_p R_c ∇·w dx",
              "pressure": "+ Σ_K ∫K ε τ_v R_m·∇q dx"}
     stabilization = {"method": "ASGS", "tau": kind, "lagged": lagged}
     if c_dc:
@@ -311,8 +311,8 @@ def _rans3pf(model):
                 "A0": "the time derivative of the momentum mass coefficient plus the drag source's derivative, "
                       "ρ ε α_BDF + dS/du (α_BDF the time integrator's leading coefficient)",
                 "vGv": "aᵀ G a", "nrm_a": "|a|", "h": "hFactor h_K, h_K the element diameter",
-                "mu": "the dynamic viscosity ρ ν of the point's mixture (the (1, 1) entry of the momentum diffusion "
-                      "tensor, per unit porosity and solid-fraction factor)"})
+                "mu": "the (1, 1) entry of the momentum diffusion tensor: ρ ν of the point's mixture times the porosity "
+                      "and the solid-fraction factor (both included)"})
             block["tau"] = kind
             block["lagged"] = True
             block["shock_capturing"] = "none"

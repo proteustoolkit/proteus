@@ -282,8 +282,10 @@ def test_an_input_weak_form_that_states_what_is_solved_agrees(tmp_path):
 
 
 @pytest.mark.parametrize("block, message", [
+    # a stated tau is what Proteus solves (ymfrun passes it on): element_size is solved, so the tau agrees, and what
+    # disagrees is the metric tau's constants, which the element-size tau does not have
     (AGREEING_BLOCK.replace("tau: metric", "tau: element_size"),
-     "states stabilization tau 'element_size', and Proteus solved 'metric'"),
+     "states stabilization constants {'Ct': 4.0, 'Cd': 36.0, 'epsilon': 1.0}, and Proteus solved {'Ct': None"),
     (AGREEING_BLOCK.replace("lagged: false", "lagged: true"), "states stabilization lagged True"),
     (AGREEING_BLOCK.replace("Ct: 4.0", "Ct: 8.0"), "states stabilization constants"),
     (AGREEING_BLOCK.replace("method: ASGS", "method: none").replace("        tau: metric\n", "")
