@@ -9854,8 +9854,11 @@ class Hdiv_AffineOnSimplex(ParametricFiniteElementSpace):
     normal of the face (:class:`FaceDOFMap`). A :class:`FiniteElementFunction` on this space holds them
     (``dim_dof=1``); the vector field itself is obtained with :meth:`evaluate`.
 
-    This class provides the space, its dof map and its evaluation; it is not used by any model or
-    post-processor yet, and it does not write the archive.
+    This class provides the space, its dof map and its evaluation. The velocity post-processors hold their
+    conservative velocity in it (``VPP.velocityFunction``: RT0, BDM1, or BDM2 for ``pwl-bdm2``, scalar P2 or
+    Taylor-Hood) and the archive writes the dofs and rebuilds the field from the file
+    (``Archiver.writeFunctionXdmf_Hdiv``, ``Archiver.readHdivField``). Families with interior dofs (bdm2) are
+    filled with :meth:`interpolate`; :meth:`dofsFromElementValues` handles the families without them.
 
     ``getVectorBasisValues`` and ``getBasisDivergences`` return the physical basis (contravariant Piola
     map with |det J|, times the sign of the face) on every element.
