@@ -227,3 +227,48 @@ def test_the_element_size_taus_of_a_run_are_the_recorded_formulas(tmp_path):
             checked += 1
     assert checked == 32 * 6
     assert not numpy.allclose(sge.tau[0], metric_model.stabilization.tau[0], rtol=1e-3)
+
+
+# --- dolfinx = proteus with the metric option (C51 close-out (b), last item) -----------------------------------------------
+
+#: Pe 1000 SUPG, b = (1, 0.5), eps = 1e-3, u = sin(pi x) sin(pi y), P1, right-diagonal triangles: the L2 errors of dolfinx 0.11
+#: through ymf's UFL (ymf cekees/ymf#32, ``stabilization.metric``; scratch-c53-close/fd_dx_series.py), 2026-12-18, and the
+#: range of the element tau at 16 cells (dolfinx: ``1/sqrt(b.G b + CI nu^2 G:G + 1e-8)``, G from ``K`` or ``R K``)
+DOLFINX_PE1000_P1 = {("reference", 16): 2.630865e-03, ("reference", 32): 6.336273e-04,
+                     ("equilateral", 16): 2.554744e-03, ("equilateral", 32): 6.165016e-04}
+DOLFINX_TAU_16 = {"reference": (0.033067246427587536, 0.03720217005606564), "equilateral": (0.04973114415556969,) * 2}
+
+
+def _pe1000():
+    import test_weak_dirichlet_adr as base
+    problem = base.poisson("strong")
+    problem["adr"]["equations"] = [{
+        "component": "u",
+        "advection": {"f": ["1.0*u", "0.5*u"], "df": {"u": ["1.0", "0.5"]}, "depends_on": {"u": "linear"}},
+        "diffusion": {"u": {"rowptr": [0, 1, 2], "colind": [0, 1], "a": ["1.0e-3", "1.0e-3"], "da": {}, "depends_on": {}}},
+        "reaction": {"r": "-(2.0*numpy.pi**2*1.0e-3*numpy.sin(numpy.pi*x)*numpy.sin(numpy.pi*y)"
+                          " + numpy.pi*(numpy.cos(numpy.pi*x)*numpy.sin(numpy.pi*y) + 0.5*numpy.sin(numpy.pi*x)*numpy.cos(numpy.pi*y)))",
+                     "dr": {}, "depends_on": {}}}]
+    problem["exact"] = {"u": "numpy.sin(numpy.pi*x)*numpy.sin(numpy.pi*y)"}
+    return problem
+
+
+@pytest.mark.parametrize("metric", SubgridError.METRICS)
+def test_the_pe1000_supg_errors_and_taus_are_dolfinxs_with_the_same_metric(metric, tmp_path):
+    """Proteus's ADR path with ``metric=`` against dolfinx with ymf's ``stabilization.metric`` of the same word, 16 and 32 cells:
+    L2 error to 1e-4 (measured 5.3e-5 relative at worst: 2.631005e-03 / 2.630865e-03 reference, 2.554889e-03 / 2.554744e-03
+    equilateral; 64 cells and P2 and Kovasznay in the PR), and the element tau of 16 cells in dolfinx's range to 1e-14
+    (measured identical). ``equilateral`` is closer than ``reference`` only in being the metric both mean: the two metrics
+    differ by 3 % in the error here and by 34 % in tau, dolfinx and proteus agree with the same one."""
+    import os
+    os.chdir(tmp_path)
+    for cells in (16, 32):
+        error = ADRProblem.run(_pe1000(), {"u": ("CG", 1)}, cells, stabilization="supg", metric=metric,
+                               linear_solver="superlu")[2]["u"]
+        assert error == pytest.approx(DOLFINX_PE1000_P1[(metric, cells)], rel=1e-4)
+        if cells == 16:
+            model = ADRProblem.run(_pe1000(), {"u": ("CG", 1)}, cells, stabilization="supg", metric=metric,
+                                   linear_solver="superlu")[1]
+            tau = model.stabilization.tau[0]
+            assert tau.min() == pytest.approx(DOLFINX_TAU_16[metric][0], rel=1e-14)
+            assert tau.max() == pytest.approx(DOLFINX_TAU_16[metric][1], rel=1e-14)
