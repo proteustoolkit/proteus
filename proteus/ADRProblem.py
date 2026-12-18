@@ -420,8 +420,33 @@ def _zero_on_periodic_faces(axes, lower, upper, tol):
     return getAFBC
 
 
+#: the words of a boundary condition that one ADR system does not run, and what each asks of the solver. ymf's
+#: ``adr_problem`` refuses them in the spec; a problem built another way (by hand, from older plain data) that carries
+#: one must not have it dropped silently, as ``_selector`` and the value readers would
+UNREAD_BOUNDARY_WORDS = {
+    "trace": "a boundary value from another sub-problem's trace, and one system has no other sub-problem (use a split "
+             "discretization, ymf's split_problem)",
+    "only": "a restriction to inflow or outflow, which one system's boundary readers do not take (use a split "
+            "discretization, ymf's split_problem)",
+}
+
+
+def refuse_unread_boundary_words(problem):
+    """Refuse, by the word, a boundary condition of ``problem`` that carries one of :data:`UNREAD_BOUNDARY_WORDS`:
+    :func:`physics` would otherwise run the condition without it (its readers look at the region, ``part``,
+    ``excluding``, ``component`` and the value only). Raises ``ValueError``."""
+    for kind in ("dirichlet", "neumann", "robin", "periodic"):
+        for entry in problem.get(kind) or []:
+            for word, why in UNREAD_BOUNDARY_WORDS.items():
+                if entry.get(word) is not None:
+                    raise ValueError(
+                        "%s condition on %s (%s: %r): %s; it was not run" % (
+                            kind, entry.get("component") or entry.get("region"), word, entry[word], why))
+
+
 def physics(problem, name):
     """The continuous problem: domain, coefficients, boundary and initial data."""
+    refuse_unread_boundary_words(problem)
     adr = problem["adr"]
     dim = adr["dim"]
     names = adr["components"]

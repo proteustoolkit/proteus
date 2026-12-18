@@ -460,86 +460,225 @@ def _box(split):
     return lower, upper
 
 
+class TankSides(dict):
+    """:func:`tank_sides`' result: ``{key: (region, BC_RANS setter, its arguments, note)}``, one entry per piece of
+    each side of the tank. A side one region holds on whole is one piece, keyed by the side (``"y+"``). A side of a
+    2-D tank that conditions hold on parts of is cut at the points where the conditions that hold change: its pieces
+    run along the side in increasing coordinate, the first keyed by the side and the next ones ``"y+#1"``, ``"y+#2"``.
+    ``cuts`` is ``{side: [coordinates of the cuts along the side]}`` for those sides only (empty when no side is
+    cut), ``extent`` ``{key: (from, to)}`` the stretch of the side a piece covers."""
+
+    def __init__(self):
+        super().__init__()
+        self.cuts = {}
+        self.extent = {}
+
+
+#: samples along a side that tell where the conditions holding on it change (a stretch narrower than 1/this of the
+#: side that is not on a sample is missed), and the bisections that place a change between two samples
+_SIDE_SAMPLES = 400
+_SIDE_BISECTIONS = 60
+
+
+def _conditions_of(split):
+    """The closed conditions of every sub-problem, each once (the sub-problems of a split state them again)."""
+    seen, out = set(), []
+    for sub in split["subproblems"]:
+        for c in sub.get("boundary_conditions") or []:
+            key = (c["region"], c["variable"], c["type"], c.get("component"), c.get("only"), repr(c.get("value")),
+                   repr(c.get("part")), repr(c.get("excluding")))
+            if key not in seen:
+                seen.add(key)
+                out.append(c)
+    return out
+
+
+def _side_pieces(holding, line, face, origin, length, tol):
+    """``[(from, to, indices)]``: the stretches of a side of a 2-D tank, as coordinates along it (``origin`` to
+    ``origin + length``), each with the indices of the conditions that hold on it. ``holding(point)`` gives the
+    indices at a point and ``line(c)`` the point at coordinate ``c``. The side is sampled, and a change between two
+    samples is placed by bisection, then snapped to the shortest decimal within ``2 tol`` (a cut at 0.3 is 0.3, not
+    0.30000000000000004, and ``x < 1.0`` cuts at 1.0). For a face of a 3-D tank (``line`` None) ``face()`` gives the points
+    that tell it, and the one stretch is the face when the same conditions hold at all of them, else nothing is
+    returned."""
+    if line is None:
+        sets = {holding(x) for x in face()}
+        return [(origin, origin + length, next(iter(sets)))] if len(sets) == 1 else []
+    n = _SIDE_SAMPLES
+    cs = [origin + (i + 0.5) / n * length for i in range(n)]
+    sets = [holding(line(c)) for c in cs]
+    breaks = []
+    for i in range(n - 1):
+        if sets[i] != sets[i + 1]:
+            lo, hi = cs[i], cs[i + 1]
+            for _ in range(_SIDE_BISECTIONS):
+                mid = 0.5 * (lo + hi)
+                if holding(line(mid)) == sets[i]:
+                    lo = mid
+                else:
+                    hi = mid
+            cut = 0.5 * (lo + hi)
+            # an ``x < 1.0`` holds up to 1.0 - tol: the cut is the shortest decimal within 2 tol of where it was found
+            # (1.0, not 0.99999996779), and the point itself where none is
+            breaks.append(next((round(cut, k) for k in range(13) if abs(round(cut, k) - cut) <= 2 * tol), cut))
+    edges = [origin] + breaks + [origin + length]
+    return [(a, b, holding(line(0.5 * (a + b)))) for a, b in zip(edges[:-1], edges[1:])]
+
+
 def tank_sides(split):
-    """{side: (region, BC_RANS setter, its arguments, a note on what it does not impose)} for the sides of a
+    """{key: (region, BC_RANS setter, its arguments, a note on what it does not impose)} for the sides of a
     SpatialTools Tank2D or Tank3D of the domain's box, from the closed conditions of every sub-problem (one region per
-    side, one setter per region's conditions); refused (:class:`RealizeError`) otherwise. Data only: nothing is
-    built."""
+    stretch of a side, one setter per region's conditions), as a :class:`TankSides`; refused (:class:`RealizeError`)
+    otherwise. Data only: nothing is built.
+
+    A condition holds where its region does, on its ``part`` and not on what it is ``excluding`` (ymf round 7). A side
+    of a 2-D tank on which the conditions that hold change (a state on part of it, say the atmosphere on part of the top)
+    is cut there: each stretch is a boundary of its own, with its own tag and setter (:func:`_tank` cuts the tank's
+    segment). Not realized, and refused by name: a part of a face of a 3-D tank (a face is one facet), a part of a side
+    of a stored mesh (its tags are made), and a ``trace``."""
     import itertools
     lower, upper = _box(split)
     size = [u - l for u, l in zip(upper, lower)]
     dim = len(lower)
     tol = 1e-8 * max(size)
-    conditions = [c for sub in split["subproblems"] for c in sub.get("boundary_conditions") or []]
+    conditions = _conditions_of(split)
+    stored = _stored(split) is not None
     for c in conditions:
-        for word, why in (("part", "a state on part of a side"), ("excluding", "a condition less a part"),
-                          ("trace", "a boundary value from another sub-problem's trace (the penalty form is the "
-                                    "generator's, C19)")):
-            if c.get(word) is not None:
-                raise RealizeError("%s of %s (%s: %r): the realizer sets one BC_RANS setter per side of the tank, "
-                                   "not %s" % (c["variable"], c["region"], word, c[word], why))
-    # each side's points that tell which region it is in: its midpoint and quarter points (the corners belong to
-    # two sides, so they are not asked)
+        if c.get("trace") is not None:
+            raise RealizeError("%s of %s (trace: %r): a boundary value from another sub-problem's trace (the penalty "
+                               "form is the generator's, C19); the realizer sets one BC_RANS setter per piece of a "
+                               "side of the tank, none takes it" % (c["variable"], c["region"], c["trace"]))
+        if c.get("flags") is not None and (c.get("part") is not None or c.get("excluding")):
+            word = "part" if c.get("part") is not None else "excluding"
+            raise RealizeError("%s of %s (%s: %r): a region named by mesh tags is a stored mesh's, whose boundary "
+                               "pieces are made: state a part by position on a tank that is meshed (domain: box)"
+                               % (c["variable"], c["region"], word, c[word]))
     names = "xyz"[:dim]
+    sides = ("x-", "x+", "y-", "y+") if dim == 2 else ("x-", "x+", "y-", "y+", "z-", "z+")
+    flag_of = TANK2D_FLAGS if dim == 2 else TANK3D_FLAGS
+    if any(c.get("flags") is not None for c in conditions) and not stored:
+        raise RealizeError("a region named by mesh tags needs a stored mesh to carry them (domain: kind: file)")
+    # a condition's holding at a point; the flag of a stored mesh's piece stands for the point there
+    holds = [_holds(c, dim, tol) for c in conditions]
 
-    def face(axis, end):
-        value = upper[axis] if end == "+" else lower[axis]
+    def axis_of(side):
+        return names.index(side[0])
+
+    def point_of(side):
+        """(``c -> the point at coordinate c along the side`` (2-D, else None), ``() -> the points that tell a
+        face`` (3-D))."""
+        axis = axis_of(side)
+        value = upper[axis] if side[1] == "+" else lower[axis]
         others = [a for a in range(dim) if a != axis]
 
-        def points():
+        def face():
             for fractions in itertools.product((0.25, 0.5, 0.75), repeat=dim - 1):
                 point = [0.0] * dim
                 point[axis] = value
                 for a, f in zip(others, fractions):
                     point[a] = lower[a] + f * size[a]
                 yield tuple(point)
-        return points
-    sides = {"%s%s" % (names[axis], end): face(axis, end) for axis in range(dim) for end in "-+"}
-    sides = {side: sides[side] for side in (("x-", "x+", "y-", "y+") if dim == 2 else
-                                            ("x-", "x+", "y-", "y+", "z-", "z+"))}
-    stored = _stored(split) is not None
-    flag_of = TANK2D_FLAGS if dim == 2 else TANK3D_FLAGS
-    regions = {}
-    for c in conditions:
-        regions.setdefault(c["region"], {"where": _where(c, dim, tol), "flags": c.get("flags"), "conditions": []})
-        key = (c["variable"], c["type"], c.get("component"), c.get("only"), repr(c.get("value")))
-        if key not in [k for k, _ in regions[c["region"]]["conditions"]]:
-            regions[c["region"]]["conditions"].append((key, c))
-    if any(data["flags"] is not None for data in regions.values()) and not stored:
-        raise RealizeError("a region named by mesh tags needs a stored mesh to carry them (domain: kind: file)")
 
-    def claims(data, side, point):
-        """(all of the side, part of it) for a region."""
-        if data["flags"] is not None:
-            hit = flag_of[side] in {int(f) for f in data["flags"]}
-            return hit, False
-        hits = [data["where"](x) for x in point()]
-        return all(hits), any(hits) and not all(hits)
+        def line(c):
+            point = [0.0] * dim
+            point[axis] = value
+            point[others[0]] = c
+            return tuple(point)
+        return (line if dim == 2 else None), face
 
-    out = {}
-    for side, point in sides.items():
-        found = sorted(r for r, data in regions.items() if claims(data, side, point)[0])
-        partial = sorted(r for r, data in regions.items() if r not in found and claims(data, side, point)[1])
-        if partial or len(found) != 1:
-            raise RealizeError("side %s of the tank is in %s; the realizer sets one boundary condition per side"
-                               % (side, "no boundary region" if not found and not partial else
-                                  "regions %s" % ", ".join(found + partial)))
-        (region,) = found
-        have = [c for _, c in regions[region]["conditions"]]
-        signature = _signature(have)
-        setter = next((s for s in table.TWO_PHASE_BOUNDARY_SETTERS if _matches(s["signature"], signature)), None)
-        if setter is None:
-            raise RealizeError("region %s (side %s): no BC_RANS setter imposes its closed conditions %s; the table "
-                               "knows %s" % (region, side, sorted(map(str, signature)),
-                                             ", ".join(s["name"] for s in table.TWO_PHASE_BOUNDARY_SETTERS)))
-        kwargs = {}
-        for argument, (variable, kind, *path) in (setter.get("kwargs") or {}).items():
-            value = next(c for c in have if (c["variable"], c["type"]) == (variable, kind))
-            for key in (path[0] if path else "value").split("."):
-                value = value[key]
-            kwargs[argument] = float(value)
-        out[side] = (region, setter["setter"], kwargs, setter.get("note", "") % kwargs)
+    out = TankSides()
+    for side in sides:
+        flag = flag_of[side] if stored else None
+        line, face = point_of(side)
+        along = [a for a in range(dim) if a != axis_of(side)][0]
+        origin, length = lower[along], size[along]
+
+        def holding(x, flag=flag):
+            return frozenset(i for i, h in enumerate(holds) if h(x, flag))
+        pieces = _side_pieces(holding, line, face, origin, length, tol)
+        if dim == 3 and not pieces:
+            regions = sorted({conditions[i]["region"] for x in face() for i in holding(x)})
+            raise RealizeError("side %s of the tank is in %s; the realizer sets one boundary condition per side (a "
+                               "part of a face of a 3-D tank is not realized)"
+                               % (side, "no boundary region" if not regions else "regions %s" % ", ".join(regions)))
+        if stored and len(pieces) > 1:
+            raise RealizeError("the conditions that hold on side %s change along it (a state on part of a side), and a "
+                               "stored mesh carries one tag per side of the tank, made: state the part on a tank that "
+                               "is meshed (domain: box)" % side)
+        for k, (a, b, active) in enumerate(pieces):
+            regions = sorted({conditions[i]["region"] for i in active})
+            where = "side %s" % side if len(pieces) == 1 else "side %s from %g to %g" % (side, a, b)
+            if len(regions) != 1:
+                raise RealizeError("%s of the tank is in %s; the realizer sets one boundary condition per stretch of a "
+                                   "side" % (where, "no boundary region" if not regions else
+                                             "regions %s" % ", ".join(regions)))
+            (region,) = regions
+            have = [conditions[i] for i in sorted(active)]
+            signature = _signature(have)
+            setter = next((s for s in table.TWO_PHASE_BOUNDARY_SETTERS if _matches(s["signature"], signature)), None)
+            if setter is None:
+                raise RealizeError("region %s (%s): no BC_RANS setter imposes its closed conditions %s; the table "
+                                   "knows %s" % (region, where, sorted(map(str, signature)),
+                                                 ", ".join(s["name"] for s in table.TWO_PHASE_BOUNDARY_SETTERS)))
+            kwargs = {}
+            for argument, (variable, kind, *path) in (setter.get("kwargs") or {}).items():
+                value = next(c for c in have if (c["variable"], c["type"]) == (variable, kind))
+                for key in (path[0] if path else "value").split("."):
+                    value = value[key]
+                kwargs[argument] = float(value)
+            key = side if k == 0 else "%s#%d" % (side, k)
+            out[key] = (region, setter["setter"], kwargs, setter.get("note", "") % kwargs)
+            if len(pieces) > 1:
+                out.extent[key] = (a, b)
+        if len(pieces) > 1:
+            out.cuts[side] = [a for a, _, _ in pieces[1:]]
     return out
+
+
+#: Tank2D's side -> (its segment, the vertices at the lower and the upper coordinate along it, the index of its
+#: boundary orientation)
+_TANK2D_SIDE = {"y-": (0, (0, 1), 0), "x+": (1, (1, 2), 1), "y+": (2, (3, 2), 2), "x-": (3, (0, 3), 3)}
+
+
+def _cut_tank2d(tank, sides):
+    """Cut the segments of a Tank2D where :func:`tank_sides` says (``sides.cuts``): each stretch of a cut side gets its
+    own boundary tag and BC_RANS (the first keeps the side's own; the others are the tank's next tags, named
+    ``side#k``, with the side's orientation), and the new vertices carry the tag of the stretch before them. Nothing
+    is changed on a tank no side of which is cut."""
+    if not sides.cuts:
+        return
+    vertices, vertex_flags = tank.vertices.tolist(), tank.vertexFlags.tolist()
+    segments, segment_flags = tank.segments.tolist(), tank.segmentFlags.tolist()
+    for side, cuts in sides.cuts.items():
+        index, (low, high), b_i = _TANK2D_SIDE[side]
+        axis = "xy".index(side[0])
+        along = 1 - axis
+        ids = [low]
+        tags = [tank.boundaryTags[side]]
+        for k, coordinate in enumerate(cuts, start=1):
+            name = "%s#%d" % (side, k)
+            tag = len(tank.BC_list) + 1
+            bc = tank.BC_class(shape=tank, name=name, b_or=tank.b_or, b_i=b_i)
+            bc.setTank()
+            tank.BC[name] = bc
+            tank.BC_list.append(bc)
+            tank.boundaryTags[name] = tag
+            point = list(vertices[low])
+            point[along] = coordinate
+            vertices.append(point)
+            vertex_flags.append(tags[-1])
+            ids.append(len(vertices) - 1)
+            tags.append(tag)
+        ids.append(high)
+        for k, tag in enumerate(tags):
+            if k == 0:
+                segments[index] = [ids[0], ids[1]]
+            else:
+                segments.append([ids[k], ids[k + 1]])
+                segment_flags.append(tag)
+    import numpy as np
+    tank.vertices, tank.vertexFlags = np.array(vertices), np.array(vertex_flags)
+    tank.segments, tank.segmentFlags = np.array(segments), np.array(segment_flags)
 
 
 def _tank(split, he, name, outdir, comm):
@@ -555,11 +694,14 @@ def _tank(split, he, name, outdir, comm):
     domain = Domain.PlanarStraightLineGraphDomain() if dim == 2 else Domain.PiecewiseLinearComplexDomain()
     coords = None if all(v == 0.0 for v in lower) else [(u + l) / 2.0 for u, l in zip(upper, lower)]
     tank = (st.Tank2D if dim == 2 else st.Tank3D)(domain, tuple(size), coords)
+    if dim == 2:
+        _cut_tank2d(tank, sides)
     record = {}
     for side, (region, setter, kwargs, note) in sides.items():
         getattr(tank.BC[side], setter)(**kwargs)
         record[side] = {"region": region, "setter": setter, **({"kwargs": kwargs} if kwargs else {}),
-                        **({"note": note} if note else {})}
+                        **({"note": note} if note else {}),
+                        **({"extent": list(sides.extent[side])} if side in sides.extent else {})}
     st.assembleDomain(domain)
     domain.MeshOptions.he = he
     domain.MeshOptions.triangleOptions = mesh_constraint(he, dim)
@@ -1129,6 +1271,14 @@ def shallow_water_boundary(split):
         if c.get("kind", "strong") != "strong":
             raise RealizeError("SWFlow imposes a state strongly (at the boundary nodes); the state of %s is %s"
                                % (c["variable"], c["kind"]))
+    for c in treatment:
+        # a wall or an outflow is SWFlow's boundary flux (weak by construction, whatever kind the spec states): it
+        # takes no Nitsche penalty and no form, which are a weak Dirichlet condition's words
+        for word in ("penalty", "form"):
+            if c.get(word) is not None and c.get("kind") == "weak":
+                raise RealizeError("the boundary treatment of %s is imposed weakly with a stated %s (%s: %r): SWFlow's "
+                                   "wall and outflow fluxes have no %s to set; leave it out"
+                                   % (c["variable"], word, word, c[word], word))
     for c in treatment:
         if c.get("where") is not None or c.get("part") is not None:
             raise RealizeError("the shallow-water realizer takes one boundary treatment on the whole boundary (∂Ω): "
