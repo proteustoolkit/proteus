@@ -68,7 +68,9 @@ GENERATED += ['flow_2d', 'flow_nc_2d', 'flow_proteus_2d', 'flow_unlagged_2d', 'f
               'mcorr_theta_3d', 'vof_theta_3d', 'vof_theta_unlagged_3d',
               # close-out: the 3D lag variants of the porous VOF, the porous flow (RANS2P porosity), the 3D deck's gravity (rans2p3d_test.py)
               'vof_theta_sglag_3d', 'vof_theta_unlagged_sglag_3d', 'porous_flow_proteus_2d', 'porous_flow_unlagged_2d', 'porous_flow_alias_2d',
-              'porous_flow_sc_alias_2d', 'porous_flow_proteus_3d', 'flow_proteus_gz_3d']
+              'porous_flow_sc_alias_2d', 'porous_flow_proteus_3d', 'flow_proteus_gz_3d',
+              # close-out (a): MCorr with the solid's H_s a per-point input
+              'mcorr_theta_solid_2d', 'mcorr_theta_solid_3d']
 
 
 def say(*a):

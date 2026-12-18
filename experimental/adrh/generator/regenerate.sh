@@ -24,4 +24,4 @@ python generate.py ../generated.h inputs/vof_2d.json inputs/ncls_2d.json inputs/
   inputs/mcorr_exact_2d.json inputs/mcorr_exact_3d.json inputs/mcorr_theta_exact_2d.json inputs/mcorr_theta_exact_3d.json \
   inputs/mcorr_theta_3d.json inputs/vof_theta_3d.json inputs/vof_theta_unlagged_3d.json \
   inputs/vof_theta_sglag_3d.json inputs/vof_theta_unlagged_sglag_3d.json \
-  inputs/porous_flow_proteus_2d.json inputs/porous_flow_unlagged_2d.json inputs/porous_flow_alias_2d.json inputs/porous_flow_sc_alias_2d.json inputs/porous_flow_proteus_3d.json inputs/flow_proteus_gz_3d.json
+  inputs/porous_flow_proteus_2d.json inputs/porous_flow_unlagged_2d.json inputs/porous_flow_alias_2d.json inputs/porous_flow_sc_alias_2d.json inputs/porous_flow_proteus_3d.json inputs/flow_proteus_gz_3d.json inputs/mcorr_theta_solid_2d.json inputs/mcorr_theta_solid_3d.json

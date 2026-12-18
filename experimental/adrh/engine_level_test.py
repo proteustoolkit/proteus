@@ -10,8 +10,7 @@ array its kernel was handed. Needs ``sh build.sh gen`` (module adrh_gen). Checks
    1e-12 in the denominator (S grad u / (|grad u| + 1e-12)) that ymf's derivative does not, a relative 1e-12 per point that the
    residual's cancellation (H and r nearly cancel where |grad u| = 1) amplifies to 4e-11 of its largest entry.
 2. MCorr (generated `mcorr`): the same, plus q_u, q_r, q_n and the active marks, at the iterate and at the next one, to 1e-12.
-3. What the engine refuses (`supported`): elliptic redistancing, the strong-residual lag (2), a time term, a solid (MCorr: phi_solid <= 0 or a
-   cut solid under useExact_s; its nodal finite-difference Jacobian under useExact, `jacobian.refused`); what it now answers (RDLS
+3. What the engine refuses (`supported`): elliptic redistancing, the strong-residual lag (2), a time term, a solid without useExact_s or with MCorr's own useExact (a solid under useExact_s is now answered: item 6; its nodal finite-difference Jacobian under useExact, `jacobian.refused`); what it now answers (RDLS
    useExact, tau's lag, MCorr porosity, MCorr useExact); and what it asserts: a deck that sets a width the spec does not state
    (epsFact_redist, backgroundDiffusionFactor, epsFactDiffusion).
 4. generated_galerkin_points on random states against numpy.
@@ -20,6 +19,10 @@ array its kernel was handed. Needs ``sh build.sh gen`` (module adrh_gen). Checks
    deck's useExact rule, order 6, 12 points, 31 cut elements, exactJacobian 'auto' = analytic): residual, q_u, q_r, q_n, Jacobian at the
    iterate and the next one against proteus's kernel, one Newton step, and the module's `mcorr_exact` against equivalent_polynomials on the
    cut elements (a transcription of the cut: the integral of H over the element is its sub-area).
+
+6. MCorr with a solid (generated `mcorr_theta_solid`: H_s a per-point input of module `mcorr_solid_case`, the ghost penalty on the cut faces
+   `mcorr_ghost`, the active marks; mcorr_cut_damBreak_he0.05.npz, vof_capture.py model=mcorr solid=1.0,0.45,0.4) against proteus's residual, CSR
+   Jacobian, marks and point outputs, to 1e-10 (the moment fit amplifies rounding).
 
 Usage: engine_level_test.py
 """
@@ -205,8 +208,6 @@ def mcorr():
     print('MCorr: what is refused or asserted')
     b = dict(a)
     b['useExact_s'] = 1
-    b['phi_solid_nodes'] = np.where(np.arange(len(a['phi_solid_nodes'])) % 7 == 0, -1.0, 1.0)         # a solid cutting elements
-    check('refused: a cut solid under useExact_s', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
     b['phi_solid_nodes'] = np.ones_like(a['phi_solid_nodes'])
     check('answered: useExact_s with no solid in the domain (the deck\'s useExact switches it on)', 0.0 if res.supported(b, 0)[0] else 1.0, 0.0)
     b = dict(a)
@@ -224,7 +225,7 @@ def mcorr():
     check('answered: useExact (mcorr_exact; its own fixture below)', 0.0 if res.supported(a, 1)[0] else 1.0, 0.0)
     b = dict(a)
     b['phi_solid'] = -np.ones_like(d['phi_solid'])
-    check('refused: a solid in the domain (phi_solid <= 0)', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
+    check('refused: a solid in the domain without useExact_s (phi_solid <= 0)', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
     for key, val in (('epsFactHeaviside', 1.0), ('epsFactDirac', 2.0), ('epsFactDiffusion', 2.0)):
         b = arguments(d, d['u_dof'], outs)
         b[key] = val
@@ -471,9 +472,62 @@ def exact_functor_is_the_regularized_one():
             check('%dD %s: Jacobian' % (nS, exact), rel(np.asarray(Jb), np.asarray(Ja)), 1e-13)
 
 
+def eb_csr(d):
+    """csrColumnOffsets_eb_u_u (nEB, 2, 2, nD, nD): the position of the column dof of (side t, dof j) in the row of (side s, dof i), from the matrix's own
+    structure, for the faces with two elements (MCorr.h u_u_nz)."""
+    l2g = d['mesh_l2g']
+    rowptr, colind = d['csrRowIndeces_DofLoops'], d['csrColumnOffsets_DofLoops']
+    ebE = d['elementBoundaryElementsArray']
+    nD = l2g.shape[1]
+    out = np.zeros((len(ebE), 2, 2, nD, nD), dtype=int)
+    for f in np.where(ebE[:, 1] != -1)[0]:
+        for s in range(2):
+            for t in range(2):
+                for i in range(nD):
+                    cs = colind[rowptr[l2g[ebE[f, s], i]]:rowptr[l2g[ebE[f, s], i] + 1]]
+                    for j in range(nD):
+                        out[f, s, t, i, j] = np.where(cs == l2g[ebE[f, t], j])[0][0]
+    return out.ravel()
+
+
+def mcorr_solid():
+    print('MCorr with a solid (mcorr_theta_solid + H_s per point + the ghost penalty + the active marks) vs proteus, cut-cell fixture')
+    d = dict(np.load(os.path.join(HERE, 'mcorr_cut_damBreak_he0.05.npz')))
+    r_fix = dict(np.load(os.path.join(HERE, 'rdls_damBreak_he0.05.npz')))
+    for k in ('u_trial_trace_ref', 'exteriorElementBoundariesArray', 'dS_ref'):
+        d[k] = r_fix[k]
+    res, jac = engine_level.make(adrh, 'mcorr')
+    nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
+    nExt = len(d['exteriorElementBoundariesArray'])
+    outs = ('q_u', 'q_r', 'q_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')
+    a = arguments(d, d['u_dof'], outs)
+    a['csrColumnOffsets_eb_u_u'] = eb_csr(d)
+    a['ebqe_u'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1]))
+    a['ebqe_n'] = np.zeros((nExt, d['u_trial_trace_ref'].shape[1], 3))
+    good, why = res.supported(a, 0)
+    check('supported (a cut solid under useExact_s): %s' % why, 0.0 if good else 1.0, 0.0)
+    res(a, 0)
+    scale = np.abs(d['out_globalResidual']).max()
+    tol = 1e-10        # through the moment fit of degree 4 (see mcorr_solid_test.py)
+    check('residual with the solid (of |R|)', np.abs(a['globalResidual'] - d['out_globalResidual']).max() / scale, tol)
+    for k in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
+        check('%s: proteus\'s marks' % k, np.abs(np.asarray(a[k], float) - d['out_' + k]).max(), 0.0)
+    check('some elements are inactive, some active', 0.0 if 0 < a['isActiveElement'].sum() < len(a['isActiveElement']) else 1.0, 0.0)
+    for k in ('q_u', 'q_r'):
+        check('%s' % k, rel(a[k], d['out_' + k]), 1e-10)
+    check('q_n', rel(a['q_n'][..., :nS], d['out_q_n'][..., :nS]), 1e-10)
+    jac(a, 0)
+    check('jacobian with the solid (ghost penalty included)', rel(a['globalJacobian'], d['out_globalJacobian']), 1e-10)
+    b = dict(a)
+    b['useExact_s'] = 0
+    check('refused: a cut solid without useExact_s', 0.0 if not res.supported(b, 0)[0] else 1.0, 0.0)
+    check('refused: MCorr useExact together with a solid', 0.0 if not res.supported(a, 1)[0] else 1.0, 0.0)
+
+
 if __name__ == '__main__':
     rdls()
     mcorr()
+    mcorr_solid()
     mcorr_exact()
     mcorr_exact_porous_3d()
     exact_functor_is_the_regularized_one()

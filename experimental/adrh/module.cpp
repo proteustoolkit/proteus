@@ -39,6 +39,7 @@ template <int nS> using MCorrThetaFunctor = adrh::generated::MCorrThetaCoefficie
 // row E (wave 12-11): MCorr with proteus's useExact (the Heaviside of the iterate and its Jacobian coefficient per-point inputs of the driver,
 // ymf's `exact_cut_cells` on an unknown argument), without and with the porosity; the porosity variants in 3D
 template <int nS> using MCorrExactFunctor = adrh::generated::MCorrExactCoefficients<nS>;
+template <int nS> using MCorrThetaSolidFunctor = adrh::generated::MCorrThetaSolidCoefficients<nS>;     // the solid's H_s a per-point read
 template <int nS> using MCorrThetaExactFunctor = adrh::generated::MCorrThetaExactCoefficients<nS>;
 // row E: VOF with the porosity a per-point input (fields (v..., theta); ymf's `via: driver`), the shock-capturing and subgrid lags as stated
 template <int nS> using VofThetaFunctor = adrh::generated::VofThetaCoefficients<nS>;
@@ -263,6 +264,7 @@ py::object withGenerated(const std::string &kernel, F &&f)
   if (kernel == "mcorr_theta") return f(MCorrThetaFunctor<nS>{});
   if (kernel == "mcorr_exact") return f(MCorrExactFunctor<nS>{});
   if (kernel == "mcorr_theta_exact") return f(MCorrThetaExactFunctor<nS>{});
+  if (kernel == "mcorr_theta_solid") return f(MCorrThetaSolidFunctor<nS>{});
   if (kernel == "vof_theta") return f(VofThetaFunctor<nS>{});
   if (kernel == "vof_theta_unlagged") return f(VofThetaUnlaggedFunctor<nS>{});
   if (kernel == "vof_theta_sglag") return f(VofThetaSglagFunctor<nS>{});
@@ -834,6 +836,71 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
                                 Jf.mutable_data() + k * 4 * nD * nD);
       }
       return py::make_tuple(R, J, qu, qr, qn, icase, Hs, faces, Rf, Jf);
+    });
+  });
+
+  // The solid's case and H_s at the points (MCorr.h: gf_s.calculate(element_phi_s, element_nodes, x_ref), then per point gf_s.set_quad(k),
+  // gf_s.H(0, phi_solid[eN_k])): the per-point input Hs of the generated mcorr_theta_solid, and the element case (0 cut, 1 fluid, -1 inside the
+  // solid: the active marks). xn (nE, nD, 3), phi_s (nNodes) the solid's level set at the nodes with l2g (nE, nD), xref (nQ, 3), phi_q (nE, nQ).
+  m.def("mcorr_solid_case", [](int nd, Arr xn, Arr phi_s, IArrV l2g, Arr xref, Arr phi_q, int useExact_s) {
+    const int nE = xn.shape(0), nD = xn.shape(1), nQ = xref.shape(0);
+    if (nd != 2 && nd != 3) throw std::invalid_argument("mcorr_solid_case: 2D and 3D only");
+    if (nD != nd + 1 || xref.shape(1) != 3 || phi_q.shape(0) != nE || phi_q.shape(1) != nQ)
+      throw std::invalid_argument("mcorr_solid_case: xn (nE, nS+1, 3), xref (nQ, 3), phi_q (nE, nQ)");
+    py::array_t<int> icase(nE);
+    py::array_t<double> Hs({nE, nQ});
+    auto run = [&](auto nSt, auto nQt) {
+      constexpr int NS = decltype(nSt)::value, NQ = decltype(nQt)::value;
+      adrh::MCorrSolid<NS, NQ> gf(useExact_s != 0);
+      for (int eN = 0; eN < nE; ++eN)
+      {
+        double phi_e[NS + 1];
+        for (int a = 0; a <= NS; ++a) phi_e[a] = phi_s.data()[l2g.data()[eN * nD + a]];
+        icase.mutable_data()[eN] = gf.element(xn.data() + eN * nD * 3, phi_e, xref.data(), phi_q.data() + eN * nQ, Hs.mutable_data() + eN * nQ);
+      }
+    };
+    auto byQ = [&](auto nSt) {
+      switch (nQ)
+      {
+        case 3: run(nSt, std::integral_constant<int, 3>{}); break;
+        case 4: run(nSt, std::integral_constant<int, 4>{}); break;
+        case 5: run(nSt, std::integral_constant<int, 5>{}); break;
+        case 6: run(nSt, std::integral_constant<int, 6>{}); break;
+        case 7: run(nSt, std::integral_constant<int, 7>{}); break;
+        default: throw std::invalid_argument("mcorr_solid_case: nQ must be 3-7");
+      }
+    };
+    if (nd == 2) byQ(std::integral_constant<int, 2>{});
+    else byQ(std::integral_constant<int, 3>{});
+    return py::make_tuple(icase, Hs);
+  });
+
+  // MCorr's ghost penalty on the cut faces (MCorr.h, the cutfem_boundaries loop; mcorr.h mcorrCutFaces and mcorrGhostFace): the faces kept,
+  // their residuals (nF, 2, nD) and Jacobian blocks (nF, 2, nD, 2, nD), side 0 being the face's first element. icase (nE) is mcorr_solid_case's.
+  m.def("mcorr_ghost", [](int nd, Arr xn, Arr u, Arr phi_s, IArrV l2g, IArrV icase, IArrV elementBoundaries, IArrV boundaryElements,
+                          IArrV boundaryLocal, Arr boundaryDiameter, double gamma) {
+    return dispatchSpace(nd, "p1", [&](auto spaceTag) -> py::object {
+      using S = decltype(spaceTag);
+      constexpr int nS = S::nS, nD = S::nDOF;
+      if constexpr (nS == 1 || nD != nS + 1)
+        throw std::invalid_argument("mcorr_ghost: P1 simplices in 2D and 3D");
+      else
+      {
+        const int nE = xn.shape(0);
+        const std::vector<int> cut = adrh::mcorrCutFaces(nE, nD, icase.data(), phi_s.data(), l2g.data(), elementBoundaries.data(), boundaryElements.data());
+        const int nF = (int)cut.size();
+        py::array_t<int> faces(nF);
+        py::array_t<double> Rf({nF, 2, nD}), Jf({nF, 2, nD, 2, nD});
+        for (int k = 0; k < nF; ++k)
+        {
+          const int ebN = cut[k], eL = boundaryElements.data()[ebN * 2], eR = boundaryElements.data()[ebN * 2 + 1];
+          faces.mutable_data()[k] = ebN;
+          adrh::mcorrGhostFace<S>(xn.data() + eL * nD * 3, xn.data() + eR * nD * 3, u.data() + eL * nD, u.data() + eR * nD,
+                                  boundaryLocal.data()[ebN * 2], boundaryLocal.data()[ebN * 2 + 1], gamma * boundaryDiameter.data()[ebN],
+                                  Rf.mutable_data() + k * 2 * nD, Jf.mutable_data() + k * 4 * nD * nD);
+        }
+        return py::object(py::make_tuple(faces, Rf, Jf));
+      }
     });
   });
 

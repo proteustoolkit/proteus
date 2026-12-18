@@ -148,6 +148,21 @@ def driver_porosity(doc, subproblems=("vof",)):
     return doc
 
 
+def solid_indicator(doc):
+    """MCorr with a solid in the domain (C19 close-out, item a): proteus's MCorr.h multiplies the reaction and the diffusion by the cut-cell
+    Heaviside H_s of the solid level set (`gf_s.H(0, phi_solid)`, a function of the element's nodal phi_s: the moment fit, sharp 0/1 off the cut
+    elements). The spec states it as a coefficient `Hs` (a driver read, as the porosity) that multiplies both: `Hs theta (H(phi + phic) - chi_h)
+    - div(Hs eps_d grad phic) = 0`; the driver computes Hs per point (module `mcorr_solid_case`). Nothing but the equation's text and the read is
+    added to the spec."""
+    doc = copy.deepcopy(doc)
+    doc["model"]["strong_form"]["coefficients"]["Hs"] = {"formula": "1", "units": "1"}
+    entry = next(e for e in doc["solution_paths"]["discretizations"] if e["name"] == DISCRETIZATION)
+    sub = next(s for s in entry["subproblems"] if s["name"] == "mcorr")
+    sub["equation"] = "Hs \u03b8 (heaviside(\u03c6 + \u03c6c) \u2212 \u03c7h) \u2212 \u2207\u00b7(Hs \u03b5d \u2207\u03c6c) = 0"
+    sub.setdefault("lags", {})["Hs"] = {"via": "driver", "at": "current_step"}
+    return doc
+
+
 def exact_iterate(doc):
     """The mcorr sub-problem with proteus's `useExact` (MCorr.h: the Heaviside of the ITERATE phi + u is the cut-cell Heaviside H of
     equivalent polynomials of the element's nodal phi + u, exact on the cut elements, the sharp 0 / 1 on the others; the Jacobian's
@@ -322,6 +337,9 @@ def main(fixtures, only=None):
             sub = next(s for s in split["subproblems"] if s["name"] == "mcorr")
             name = "mcorr_theta_exact" if porous_flag else "mcorr_exact"
             write("%s_%dd" % (name, dim), kernel_input(split, sub, "MCorr" + tag + "Exact"))
+    for dim in (2, 3):                      # C19 close-out (a): MCorr with the solid's H_s a per-point input, with the porosity (theta = 1 is allowed)
+        split = split_problem(without_flow(redimension(solid_indicator(porous3), dim)), DISCRETIZATION)
+        write("mcorr_theta_solid_%dd" % dim, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCorrThetaSolid"))
     split = split_problem(without_flow(redimension(porous3, 3)), DISCRETIZATION)
     write("mcorr_theta_3d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "mcorr"), "MCorrTheta"))
     # the 3D deck's calls: shock capturing lagged / not yet, and with tau's subgrid lag (`_sglag`: C19 close-out, the 3D variants of the 2D four)

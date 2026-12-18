@@ -18,6 +18,7 @@ their output arrays.
   ENGINE_RUN=<mode> [FI_PROVIDER=tcp PETSC_OPTIONS="-mat_partitioning_type current"] [mpiexec -n R] \\
       python engine_run.py OUT_PREFIX [he=0.05] [T=final time]
   python engine_run.py compare A_PREFIX B_PREFIX
+(options: he=, T=, case=3d, porosity=a,b, rdls_lag=1, rdls_exact=1, mcorr_exact=1, quad=N, solid=CX,CY,R: a circular solid only MCorr sees)
 
 modes: proteus (the C++ kernel; the baseline), engine (the engine answers), check (the C++ kernel runs the simulation and the engine
 answers each call on a copy: the worst difference of every output and of the Jacobian over all calls is printed), shadow (the engine
@@ -106,6 +107,7 @@ def main(argv):
     rdls_exact = opts.get('rdls_exact', '0') == '1'
     mcorr_exact = opts.get('mcorr_exact', '0') == '1'
     quad = int(opts.get('quad', '6' if mcorr_exact else '0'))    # the element quadrature order of the level-set family (0: the deck's: 3)
+    solid = [float(v) for v in opts['solid'].split(',')] if 'solid' in opts else None       # CX,CY,R: a circular solid only MCorr sees (below)
     porosity = opts.get('porosity', '1')                # 'a,b': q_porosity = a + (b - a) x / Lx (the flow model's field; 1 = none)
     kernel = opts.get('kernel', 'flow_proteus')
     from proteus import Comm
@@ -170,6 +172,30 @@ def main(argv):
             real_mc_init(self, *a, **k)
             self.useExact = True
         MCorrmod.Coefficients.__init__ = init_mcorr_exact
+    if solid is not None:
+        # a circular solid of radius R at (CX, CY) that only MCorr sees (vof_capture.py's solid=): around each MCorr residual and Jacobian call the
+        # flow coefficients (which MCorr reads) get useExact = True and the solid's signed distance (positive in the fluid) at the nodes and the points; they are put back after the call, so the flow, VOF, NCLS and RDLS run as without a solid. MCorr takes its cut-cell
+        # path (the active marks, H_s, the ghost penalty on the cut faces, the masking of the inactive rows in MCorr.py).
+        def sdf(x):
+            return np.hypot(x[..., 0] - solid[0], x[..., 1] - solid[1]) - solid[2]
+
+        def with_solid(method):
+            def wrapped(self, *a, **k):
+                flow = self.coefficients.flowCoefficients
+                keep = {n: np.array(getattr(flow, n), copy=True) for n in ('phi_s', 'q_phi_solid')}
+                use = flow.useExact
+                flow.useExact = True
+                flow.phi_s[:] = sdf(self.mesh.nodeArray)
+                flow.q_phi_solid[:] = sdf(flow.model.q['x'])
+                try:
+                    return method(self, *a, **k)
+                finally:
+                    flow.useExact = use
+                    for n, v in keep.items():
+                        getattr(flow, n)[:] = v
+            return wrapped
+        MCorrmod.LevelModel.getResidual = with_solid(MCorrmod.LevelModel.getResidual)
+        MCorrmod.LevelModel.getJacobian = with_solid(MCorrmod.LevelModel.getJacobian)
     if quad:
         # the deck's useExact rule (TwoPhaseFlowProblem.setFESpace: order 6 for the P1 spaces, 3 otherwise): MCorr's 'auto' Jacobian is the
         # analytic one when the rule is exact to degree nP + 2 = 4
