@@ -320,6 +320,11 @@ class NS_base(object):  # (HasTraits):
         self._stateReadTimes = {}
         #the frame (tCount) whose solver state each model last wrote
         self._stateFrame = {}
+        #the models whose last frame is due the solver state, which waits for the end of the system step
+        #(EVERY_MODEL_STEP: the frame is written in the middle of it)
+        self._stateDeferred = set()
+        #the models --state-mode dofs has said it leaves nothing out of
+        self._dofsModeNoted = set()
         #state bytes over dof bytes, per model, estimated once (_stateToFrameRatio)
         self._stateRatio = {}
         #the run's wall-clock budget (--wall-limit), None without one; wallLimitStop: the run stopped at a step
@@ -785,6 +790,7 @@ class NS_base(object):  # (HasTraits):
                 #may change them, and a continue hot start puts them back (restoreArchivedDofs)
                 self._archivedDofs[index] = [[lm.u[cj].dof.copy() for cj in range(lm.coefficients.nc)]
                                              for lm in m.levelModelList]
+                self._restoreHdivVelocity(m, index, tCount)
                 self.tCount = tCount
             elif p.initialConditions is not None:
                 logEvent("Setting initial conditions for "+p.name)
@@ -1221,10 +1227,13 @@ class NS_base(object):  # (HasTraits):
                         if self.archiveFlag == ArchiveFlags.EVERY_MODEL_STEP:
                             self.tCount+=1
                             for index,model in enumerate(self.modelList):
-                                self.archiveSolution(model,index,self.systemStepController.t_system)
+                                # the frame now, its solver state at the end of the system step: the system step
+                                # controller has not yet taken the step into its history and chosen the next one
+                                self.archiveSolution(model,index,self.systemStepController.t_system,deferState=True)
                 #end system split operator sequence
                 if systemStepFailed:
                     self._systemStepFailed = True
+                    self._stateDeferred.clear()
                     logEvent("System Step Failed")
                     #go ahead and update as if the time step had succeeded
                     self.postStep(model)
@@ -1250,6 +1259,8 @@ class NS_base(object):  # (HasTraits):
                 for model in self.modelList:
                     for av in self.auxiliaryVariables[model.name]:
                         av.calculate()
+                if self.archiveFlag == ArchiveFlags.EVERY_MODEL_STEP:
+                    self._archiveDeferredStates()
                 if self.archiveFlag == ArchiveFlags.EVERY_SEQUENCE_STEP:
                     self.tCount+=1
                     for index,model in enumerate(self.modelList):
@@ -1738,6 +1749,12 @@ class NS_base(object):  # (HasTraits):
         ar = self.ar[index]
         if ar.inline or ar.dataItemFormat != "HDF":
             return
+        if self.stateMode == "dofs" and model.name not in self._dofsModeNoted:
+            self._dofsModeNoted.add(model.name)
+            if not _CoupledFields(self, model.levelModelList[-1]).rebuilt():
+                logEvent("Archive: --state-mode dofs leaves nothing out of the solver state of model %s (kernel %s is not "
+                         "in _CoupledFields._REBUILT_BY_MODULE: no deck measured it): its state is the full state"
+                         % (model.name, type(model.levelModelList[-1].coefficients).__module__), level=0)
         base = self._solver_state_group_path(model)
         items = []
         states, hints = [], {}
@@ -2033,6 +2050,56 @@ class NS_base(object):  # (HasTraits):
         if self.comm.isMaster():
             import warnings
             warnings.warn(message, RuntimeWarning, stacklevel=2)
+
+    def _restoreHdivVelocity(self, model, index, tCount):
+        """Hot start: the post-processed velocity of ``model``'s algorithms that has an H(div) representation
+        (``velocityPostProcessor.vpp_algorithms``, RT0/BDM1) is the archived field of frame ``tCount``, a
+        ``FiniteElementFunction`` on the H(div) space of this run's mesh with the archived dofs
+        (``Archiver.readHdivField(space=...)``, bit for bit), so that ``velocityFunction(ci)`` answers it at the
+        restart instant, before the first post-processing recomputes it from the solution (which is what a frame without
+        the H(div) dofs, a run without ``--writeVelocityPostProcessor`` or a field of another partition leaves it to).
+        The field is put into the algorithm's cache by ``setVelocityFunction`` when it has one; a PostProcessingTools
+        without it is given the field through the attributes ``velocityFunction`` reads (the request to its owner)."""
+        from . import FemTools
+        ar = self.ar[index]
+        hdf = getattr(ar, "hdfFile", None)
+        if hdf is None or not getattr(ar, "writesDatasets", False):
+            return
+        for lm in model.levelModelList[-1:]:
+            for alg in getattr(getattr(lm, "velocityPostProcessor", None), "vpp_algorithms", []):
+                family = getattr(alg, "hdivFamily", None)
+                if family is None or not getattr(alg, "archiveHdivDOFs", False) or \
+                        lm.mesh.nNodes_element != lm.nSpace_global + 1:
+                    continue
+                rank = None if ar.global_sync else ar.rank
+                for ci in alg.vtComponents:
+                    name = "velocity_vpp_%s_hdiv_%s" % (ci, family)
+                    dataset = ("%s_t%d" % (name, tCount)) if rank is None else ("%s_p%d_t%d" % (name, rank, tCount))
+                    found = int(dataset in hdf)
+                    if not self.comm.globalMin(found):
+                        logEvent("Hot start: frame %d has no H(div) velocity %s on every rank (written with "
+                                 "--writeVelocityPostProcessor?): the velocity is recomputed from the solution"
+                                 % (tCount, name), level=1)
+                        continue
+                    if not hasattr(alg, "_hdivSpace") or getattr(alg, "_hdivSpaceMesh", None) != alg._meshDigest(lm.mesh):
+                        alg._hdivSpace = FemTools.Hdiv_AffineOnSimplex(lm.mesh, lm.nSpace_global, family)
+                        alg._hdivSpaceMesh = alg._meshDigest(lm.mesh)
+                    try:
+                        f = Archiver.readHdivField(hdf, name, tCount, family, rank=rank, space=alg._hdivSpace)
+                        failure = None
+                    except ValueError as e:
+                        failure = str(e)
+                    if self.comm.globalMax(int(failure is not None)):
+                        logEvent("Hot start: the H(div) velocity %s of frame %d is not read (%s): it is recomputed "
+                                 "from the solution" % (name, tCount, failure or "another rank refused it"), level=0)
+                        continue
+                    f.name = "velocity_%d" % ci
+                    if hasattr(alg, "setVelocityFunction"):
+                        alg.setVelocityFunction(ci, f)
+                    else:
+                        if not hasattr(alg, "_hdivVelocity"):
+                            alg._hdivVelocity = {}
+                        alg._hdivVelocity[ci] = f
 
     def restoreArchivedDofs(self, model, index):
         """Continue hot start: put back the dofs read from the archive, the ones the archived step ended with.
@@ -2363,17 +2430,25 @@ class NS_base(object):  # (HasTraits):
         return bool(final or checkpoint or (self.stateEvery > 0 and tCount > 0 and tCount % self.stateEvery == 0))
 
     ##save model's solution values to archive
-    def archiveSolution(self,model,index,t=None,checkpoint=False):
+    def archiveSolution(self,model,index,t=None,checkpoint=False,deferState=False):
         """Write the frame of ``model`` at ``t``: the solution, and the solver state when this frame is due it
         (``_solverStateDue``: the final step, a ``checkpoint``, every ``--state-every`` frames). A hot start from
-        a frame that carries no state restarts from its solution. Collective."""
+        a frame that carries no state restarts from its solution. Collective.
+
+        ``deferState``: a frame written in the middle of a system step (``EVERY_MODEL_STEP``) does not write the
+        state it is due: the state of the system is the one the step leaves, after the step controller has taken
+        the step into its history and chosen the next one, and ``_archiveDeferredStates`` writes it then, for the
+        last such frame (the earlier ones of an iterated split operator carry the solution only)."""
         import time
         started = time.time()
         if t is None:
             t = self.systemStepController.t_system
-        stateTime = self._archiveSolution(model, index, t, self._solverStateDue(self.tCount,
-                                                                                 final=self._atFinalStep(t),
-                                                                                 checkpoint=checkpoint or self.wallLimitStop))
+        due = self._solverStateDue(self.tCount, final=self._atFinalStep(t),
+                                   checkpoint=checkpoint or self.wallLimitStop)
+        if deferState:
+            (self._stateDeferred.add if due else self._stateDeferred.discard)(model.name)
+            due = False
+        stateTime = self._archiveSolution(model, index, t, due)
         frameTime = time.time() - started - (stateTime or 0.0)
         self._frameTimes[model.name] = max(self._frameTimes.get(model.name, 0.0), frameTime)
         samples = self._frameSamples.setdefault(model.name, [])
@@ -2387,6 +2462,24 @@ class NS_base(object):  # (HasTraits):
         logEvent("Archive: frame %d of model %s at t=%g written in %.3g s%s" % (
             self.tCount, model.name, t, frameTime,
             "" if stateTime is None else ", solver state in %.3g s" % stateTime), level=1)
+
+    def _archiveDeferredStates(self):
+        """The solver state of the frames ``archiveSolution(deferState=True)`` held back, written at the end of the
+        system step into the frame just written (it is stamped with ``tCount``, the frame it belongs to). Collective."""
+        import time
+        for index, model in enumerate(self.modelList):
+            if model.name not in self._stateDeferred or self.archiveFlag == ArchiveFlags.UNDEFINED:
+                continue
+            started = time.time()
+            self.archiveSolverState(model, index, self.tCount)
+            stateTime = time.time() - started
+            self._stateTimes[model.name] = max(self._stateTimes.get(model.name, 0.0), stateTime)
+            self._stateFrame[model.name] = self.tCount
+            if self.wallClock is not None:
+                self.wallClock.archiving(stateTime)
+            logEvent("Archive: solver state of frame %d of model %s written in %.3g s (at the end of the system "
+                     "step)" % (self.tCount, model.name, stateTime), level=1)
+        self._stateDeferred.clear()
 
     def _archiveSolution(self,model,index,t,withState):
         """archiveSolution's writes; returns the seconds the solver state took, None when it was not written.

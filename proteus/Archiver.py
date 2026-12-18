@@ -3373,7 +3373,7 @@ class ArchivedHdivField(object):
         return numpy.einsum('eqi,ei->eq',div,coef)
 
 
-def readHdivField(hdfFile,name,tCount,family,rank=None,meshName="Spatial_Domain"):
+def readHdivField(hdfFile,name,tCount,family,rank=None,meshName="Spatial_Domain",space=None):
     """
     Rebuild an H(div) field from the datasets of :meth:`XdmfWriter.writeFunctionXdmf_Hdiv`.
 
@@ -3381,8 +3381,20 @@ def readHdivField(hdfFile,name,tCount,family,rank=None,meshName="Spatial_Domain"
     (:func:`hdivArchiveFamily`: ``rt0``, ``bdm1``, ``rt1m`` on simplices, ``rt0_cube`` on quadrilaterals and
     hexahedra); ``rank`` None reads a global archive (any task count wrote it: one set of global arrays), a number reads
     that rank's datasets of a per-rank archive. Returns an :class:`ArchivedHdivField`.
+
+    With ``space`` (a ``FemTools.Hdiv_*`` space of this run's mesh) the result is instead a
+    :class:`FemTools.FiniteElementFunction` on it, with the archived dofs: the hot start of an H(div) field. The
+    archive is read through the space's own dof map and nothing is recomputed, so the dofs are the written ones bit
+    for bit: a global archive holds each dof once, as its owner computed it, and every rank gets the owner's value
+    of the dofs it only holds as a ghost (what the writer wrote; the rank's own copy of such a dof differed from it
+    by round-off); a per-rank archive gives the rank's whole vector back. The archived element-to-dof map and signs
+    of this rank's owned elements must be the space's (the run that wrote them had this mesh, this partition and these
+    face orientations): otherwise a ``ValueError`` names it, and a hot start on another partition has to go through
+    the solution (the velocity is recomputed from it).
     """
     hdfFile = getattr(hdfFile,"hdfFile",hdfFile)
+    if space is not None:
+        return _hdivFunctionOnSpace(hdfFile,name,tCount,family,rank,space)
     onRank = '' if rank is None else str(rank)
     dof = hdfFile[("{0:s}_t{1:d}".format(name,tCount) if rank is None else
                    "{0:s}_p{1:d}_t{2:d}".format(name,rank,tCount))][...]
@@ -3396,3 +3408,46 @@ def readHdivField(hdfFile,name,tCount,family,rank=None,meshName="Spatial_Domain"
     else:
         nd = nNodes-1
     return ArchivedHdivField(family,nd,dof,l2g,sign,elementNodes,nodes)
+
+
+def _hdivFunctionOnSpace(hdfFile,name,tCount,family,rank,space):
+    """:func:`readHdivField` with a ``space``: the archived dofs as a ``FiniteElementFunction`` on it."""
+    from . import FemTools, Comm
+    if hdivArchiveFamily(space) != family:
+        raise ValueError("the H(div) field %s was archived in the family %s, the space is %s" %
+                         (name,family,hdivArchiveFamily(space)))
+    dm, mesh = space.dofMap, space.mesh
+    nOwned = mesh.nElements_owned
+    sign = numpy.asarray(dm.sign[:nOwned]).astype('int8')
+    if rank is None:
+        globalMesh = getattr(mesh,'globalMesh',None)
+        me = Comm.get().rank()
+        offsets = (numpy.asarray(globalMesh.elementOffsets_subdomain_owned) if globalMesh is not None
+                   else numpy.array([0,mesh.nElements_global]))
+        first, last = int(offsets[me]), int(offsets[me+1])
+        l2g = numpy.asarray(dm.subdomain2global)[dm.l2g[:nOwned]]
+        onRank, dofName = '', "{0:s}_t{1:d}".format(name,tCount)
+    else:
+        first, last = 0, nOwned
+        l2g = numpy.asarray(dm.l2g[:nOwned])
+        onRank, dofName = str(rank), "{0:s}_p{1:d}_t{2:d}".format(name,rank,tCount)
+    l2gAr = hdfFile['hdivl2g'+onRank+'_'+family+'_s'+str(tCount)][first:last]
+    signAr = hdfFile['hdivsign'+onRank+'_'+family+'_s'+str(tCount)][first:last]
+    if l2gAr.shape != l2g.shape or not (numpy.array_equal(l2gAr,l2g) and numpy.array_equal(signAr,sign)):
+        raise ValueError("the H(div) field %s was written on another mesh, partition or face orientation than this "
+                         "rank's (its element-to-dof map or signs of the owned elements differ): its dofs cannot be "
+                         "put on this space" % name)
+    vector = hdfFile[dofName][...]
+    if rank is None:
+        if len(vector) != dm.nDOF_all_processes:
+            raise ValueError("the H(div) field %s has %d dofs, the space %d" % (name,len(vector),dm.nDOF_all_processes))
+        dof = vector[numpy.asarray(dm.subdomain2global)]
+    else:
+        if len(vector) != dm.nDOF:
+            raise ValueError("the H(div) field %s has %d dofs on rank %d, the space %d" % (name,len(vector),rank,dm.nDOF))
+        dof = vector.copy()
+    f = FemTools.FiniteElementFunction(space,dof=numpy.ascontiguousarray(dof),dim_dof=1,name=name,isVector=False)
+    #every dof has a value: the owners' (global archive) or the rank's own (per-rank)
+    f.known = numpy.ones(dm.nDOF,dtype=bool)
+    f.normalDefect = 0.0
+    return f

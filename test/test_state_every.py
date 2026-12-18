@@ -58,9 +58,13 @@ def _log(cwd):
 
 
 def _frames(cwd, model="rans2p"):
-    """``[(frame, t, carries the state)]`` of ``model``, in the order the log wrote them."""
-    return [(int(m.group(1)), float(m.group(2)), "solver state in" in m.group(3))
-            for m in re.finditer(r"Archive: frame (\d+) of model %s at t=(\S+)(.*)" % model, _log(cwd))]
+    """``[(frame, t, carries the state)]`` of ``model``, in the order the log wrote them. A frame carries the state when
+    its line says so, or a ``solver state of frame k`` line follows it (``EVERY_MODEL_STEP`` writes the state at the end of
+    the system step, after the frame)."""
+    log = _log(cwd)
+    later = {int(m.group(1)) for m in re.finditer(r"Archive: solver state of frame (\d+) of model %s " % model, log)}
+    return [(int(m.group(1)), float(m.group(2)), "solver state in" in m.group(3) or int(m.group(1)) in later)
+            for m in re.finditer(r"Archive: frame (\d+) of model %s at t=(\S+)(.*)" % model, log)]
 
 
 def _u(cwd):
@@ -132,14 +136,7 @@ def _warnings(out):
     return [l for l in out.stderr.splitlines() if "RuntimeWarning: hot start" in l]
 
 
-MODEL_STEP_FRAMES_ARE_NOT_RESTARTABLE = pytest.mark.xfail(
-    strict=True, reason="EVERY_MODEL_STEP writes a frame (and the state with it, when it is due) after each MODEL's step, "
-    "between the steps of the other models of the system step, so the archive holds a state of the system that never "
-    "existed: a hot start from it runs but is not the uninterrupted run (damBreakLevelSet, 5 models: u differs by 1.5 "
-    "in a dof at t = 0.06). Nothing uses it with a hot start (re_gl_6_3d writes frames this way)")
-
-
-@pytest.mark.parametrize("flag", ["user", "sequence", pytest.param("model", marks=MODEL_STEP_FRAMES_ARE_NOT_RESTARTABLE)])
+@pytest.mark.parametrize("flag", FLAGS)
 def test_a_run_killed_after_frame_k_continues_exactly_from_its_last_state_frame(tmp_path, flag):
     """frames 0..k written, k = 8 with N = 3 (user: the output frames are 0..6, so k = 5 with N = 2): the last
     state frame is the last multiple of N at or before k, and the hot start from its time is the uninterrupted run."""

@@ -551,6 +551,20 @@ def test_first_dt_of_an_explicit_transport_respects_its_cfl(levee_deck, monkeypa
     # [-2.31, 9.51] (SSP33). The first dt follows the mesh (0.249 s on the 26312-element mesh of the PETSc-built
     # triangle: c in [-7.33, 16.07] for SSP33), so the bound is set above both; the failure it guards against, the
     # interval as the first dt, is c ~ 1e8.
+    #
+    # Why this stays (C14 close-out (e), measured 2026-12-17, macOS arm64, the stored mesh, c0 = 0, cin = 1): the first dt
+    # scaled by s, c after the first step, SSP11 / SSP33:
+    #   s = 1      c in [0, 4.49]   / [-2.31, 9.51]      s = 1/8   [0, 1.56]  / [-1.1e-20, 0.941]
+    #   s = 1/2    [0, 3.91]        / [-0.685, 5.69]     s = 1/16  [0, 0.806] / [-6.9e-22, 0.779]
+    #   s = 1/4    [0, 2.48]        / [-2.2e-20, 1.59]   s = 1/64  [0, 0.39]  / [0, 0.39]
+    # The step is bound preserving once dt is 1/16 (SSP11) or 1/8 (SSP33) of the CFL step of the initial state: the
+    # advective CFL of the wetting front is 5-10 times the one the initial state shows, and it exists only after the
+    # flow model has taken its first step, which the system step has already been sized for (the minimum over the models'
+    # dt, chosen before any model steps). A bound preserving first step needs either the transport step to fail and retry
+    # at a smaller dt once the flow's fluxes are in (an errorFailure hook in kernels/TADR.py, outside the hot-start and
+    # step-control files, then the system retry cuts every model's dt) or a safety factor on the first dt (a deck
+    # dependent guess, 1/16 here, that moves the first step of every explicit-transport deck). Neither is small and
+    # neither is a controller defect; the later steps are CFL limited from the fluxes and are bound preserving.
     assert -20.0 <= c.min() and c.max() <= 20.0, (c.min(), c.max(), seen['dt'])
 
 

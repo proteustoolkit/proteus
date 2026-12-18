@@ -1073,6 +1073,20 @@ class HeuristicNL_dt_controller(_InitialGuessPredictorState, SC_base):
         SC_base.initialize_dt_model(self,t0,tOut)
         self.dt_chosen = self.dt_model
         self._stepRetried = False
+    def state(self):
+        """The initial-guess predictor's history (when it is on) and ``dt_chosen``, the step size this controller
+        chose after the archived step: a hot start that derived it again from the restart interval went on, after a
+        step shortened to an output time, from another size than the uninterrupted run (C14 close-out (b))."""
+        st = _InitialGuessPredictorState.state(self) or {}
+        st["dt_chosen"] = float("nan") if self.dt_chosen is None else float(self.dt_chosen)
+        return st
+    def set_state(self, state):
+        if "predictorHistoryIsValid" in state:
+            _InitialGuessPredictorState.set_state(self, state)
+        #an archive written before dt_chosen was state has none: the size initialize_dt_model derived stays
+        dt_chosen = state.get("dt_chosen")
+        if dt_chosen is not None and numpy.isfinite(dt_chosen):
+            self.dt_chosen = float(dt_chosen)
     def updateTimeHistory(self,resetFromDOF=False):
         self.writeSolverStatisticsForStep()
         self.solverFailures=0
