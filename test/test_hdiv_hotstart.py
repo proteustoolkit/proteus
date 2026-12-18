@@ -27,9 +27,9 @@ def _mpiexec():
     return beside if os.path.exists(beside) else shutil.which("mpiexec")
 
 
-def _run(cwd, ranks, **env):
+def _run(cwd, ranks, order="1", **env):
     os.makedirs(str(cwd), exist_ok=True)
-    e = dict(os.environ, OMP_NUM_THREADS="1", VPP_ORDER="1", VPP_NN="13", VPP_PROBLEM="smooth", VPP_OVERLAP="1",
+    e = dict(os.environ, OMP_NUM_THREADS="1", VPP_ORDER=order, VPP_NN="13", VPP_PROBLEM="smooth", VPP_OVERLAP="1",
              FI_PROVIDER="tcp", PYTHONPATH=os.pathsep.join([p for p in sys.path if p] + [os.environ.get("PYTHONPATH", "")]))
     e.update(env)
     argv = [sys.executable, DRIVER] if ranks == 1 else [_mpiexec(), "-n", str(ranks), sys.executable, DRIVER]
@@ -40,13 +40,27 @@ def _run(cwd, ranks, **env):
     return rows[0]
 
 
+def _bdm2_is_archived():
+    """BDM2 is an H(div) field of the post-processor once VPP_PWL_BDM2 declares ``hdivFamily = 'bdm2'`` (C10 BDM2, row A4)."""
+    from proteus import PostProcessingTools as PPT
+    return getattr(PPT.VPP_PWL_BDM2, "hdivFamily", None) == "bdm2"
+
+
 @pytest.mark.parametrize("ranks", [1, 2])
-@pytest.mark.parametrize("variant", ["pwl", "pwl-bdm"], ids=["rt0", "bdm1"])
+@pytest.mark.parametrize("variant,order", [("pwl", "1"), ("pwl-bdm", "1"), ("pwl-bdm2", "2")], ids=["rt0", "bdm1", "bdm2"])
 @pytest.mark.parametrize("layout", ["global", "per-rank"])
-def test_the_h_div_velocity_of_a_hot_start_is_the_archived_field_bit_for_bit(tmp_path, ranks, variant, layout):
+def test_the_h_div_velocity_of_a_hot_start_is_the_archived_field_bit_for_bit(request, tmp_path, ranks, variant, order, layout):
     if ranks > 1 and _mpiexec() is None:
         pytest.skip("needs mpiexec")
-    env = dict(VPP_VARIANT=variant, **({"PERRANK": "1"} if layout == "per-rank" else {}))
+    if variant == "pwl-bdm2" and not _bdm2_is_archived():
+        pytest.skip("VPP_PWL_BDM2 does not declare the bdm2 H(div) family yet (row A4, PR c10-bdm2)")
+    if order == "2" and layout == "per-rank":
+        # found here, not caused by the reader: any P2 hot start from a per-rank archive (RT0 on P2 too, at 74640085)
+        # dies with SIGSEGV in cpartitioning's buildQuadraticSubdomain2GlobalMappings_2d while the models are built,
+        # before the H(div) field is read; the global archive of the same run is fine. C32's file: see the handoff.
+        request.applymarker(pytest.mark.xfail(reason="P2 hot start from a per-rank archive: SIGSEGV in "
+                                              "buildQuadraticSubdomain2GlobalMappings_2d (C32)", strict=False))
+    env = dict(VPP_VARIANT=variant, order=order, **({"PERRANK": "1"} if layout == "per-rank" else {}))
     _run(tmp_path, ranks, PHASE="write", **env)
     rows = _run(tmp_path, ranks, PHASE="hot", **env)
     assert len(rows) == ranks
