@@ -472,6 +472,28 @@ def exact_functor_is_the_regularized_one():
             check('%dD %s: Jacobian' % (nS, exact), rel(np.asarray(Jb), np.asarray(Ja)), 1e-13)
 
 
+def scalar_solid_refusal():
+    print('VOF/NCLS: a solid (or useExact) is refused by `supported`, not asserted (the call stays proteus\'s)')
+    import engine_scalar
+    d = dict(np.load(os.path.join(HERE, 'vof_damBreak_he0.05.npz')))
+    vof = engine_scalar.make(adrh, 'vof')[0]
+    ncls = engine_scalar.make(adrh, 'ncls')[0]
+    check('VOF answered: no solid', 0.0 if vof.supported(d)[0] else 1.0, 0.0)
+    b = dict(d)
+    b['phi_solid'] = np.where(np.arange(d['phi_solid'].size).reshape(d['phi_solid'].shape) % 5 == 0, -1.0, 1.0)
+    good, why = vof.supported(b)
+    check('VOF refused: phi_solid <= 0 at some points (%s)' % why[:40], 0.0 if not good else 1.0, 0.0)
+    b = dict(d)
+    b['ebqe_phi_s'] = -np.ones_like(d['ebqe_phi_s'])
+    check('VOF refused: ebqe_phi_s <= 0', 0.0 if not vof.supported(b)[0] else 1.0, 0.0)
+    b = dict(d)
+    b['useExact'] = 1
+    check('VOF refused: useExact', 0.0 if not vof.supported(b)[0] else 1.0, 0.0)
+    b = dict(d)
+    b['phi_solid'] = -np.ones_like(d['phi_solid'])
+    check('NCLS: phi_solid is not read (answered)', 0.0 if ncls.supported(b)[0] else 1.0, 0.0)
+
+
 def eb_csr(d):
     """csrColumnOffsets_eb_u_u (nEB, 2, 2, nD, nD): the position of the column dof of (side t, dof j) in the row of (side s, dof i), from the matrix's own
     structure, for the faces with two elements (MCorr.h u_u_nz)."""
@@ -528,6 +550,7 @@ if __name__ == '__main__':
     rdls()
     mcorr()
     mcorr_solid()
+    scalar_solid_refusal()
     mcorr_exact()
     mcorr_exact_porous_3d()
     exact_functor_is_the_regularized_one()

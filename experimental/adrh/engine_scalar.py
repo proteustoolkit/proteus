@@ -68,6 +68,8 @@ def make(adrh, name, tau_lag=False, reference=False):
         """(True, '') if a generated functor answers this call, else (False, the reason): the call stays proteus's."""
         if functor(d) is None:
             return False, 'lag_shockCapturing %s: no generated variant states it' % bool(d['lag_shockCapturing'])
+        if not ncls and (not (d['phi_solid'] > 0).all() or not (d['ebqe_phi_s'] > 0).all() or int(d.get('useExact', 0)) != 0):
+            return False, 'a solid in the domain, or useExact: the cut-cell path of VOF.h is proteus\'s'
         return True, ''
 
     def check_configuration(d):
@@ -84,7 +86,7 @@ def make(adrh, name, tau_lag=False, reference=False):
         if ncls:
             assert int(d['PURE_BDF']) == 0
         else:
-            assert (d['phi_solid'] > 0).all() and (d['ebqe_phi_s'] > 0).all() and int(d['useExact']) == 0
+            assert supported(d)[0], 'a solid or useExact reached the engine: supported() must have refused it'
 
     def point_volumes(d):
         """|det J| dV_ref at every point: the Jacobian of the affine map of the simplex (nS = 2: triangle, 3: tetrahedron)."""
