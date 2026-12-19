@@ -618,17 +618,16 @@ def test_the_dispersive_familys_auxiliaries_take_the_states_of_the_depth_and_the
     assert _imposed(both, (0.0, 0.5, 0.0)) == {"x_mom": 0.18, "y_mom": 0.0, "h_times_beta": 0.18}
 
 
-def test_a_two_phase_side_takes_no_part_exclusion_or_trace():
+def test_a_two_phase_side_takes_no_trace():
+    """(A ``part`` and an ``excluding`` cut the side where they change what holds: test_dispatch_c5_close.py.)"""
     import copy
     from proteus.DispatchRun import RealizeError, tank_sides
     split = _split_of("dambreak_short.ymf", "level_set_five")
     tank_sides(split)
-    for word, entry in (("part", "x <= 0.1"), ("excluding", ["x <= 0.1"]),
-                        ("trace", {"of": "φ", "via": "rdls", "at": "previous_step"})):
-        changed = copy.deepcopy(split)
-        changed["subproblems"][0]["boundary_conditions"][0][word] = entry
-        with pytest.raises(RealizeError, match=word):
-            tank_sides(changed)
+    changed = copy.deepcopy(split)
+    changed["subproblems"][0]["boundary_conditions"][0]["trace"] = {"of": "φ", "via": "rdls", "at": "previous_step"}
+    with pytest.raises(RealizeError, match="trace"):
+        tank_sides(changed)
 
 
 def test_a_level_sets_boundary_value_from_a_traces_is_dispatched_and_refused_by_the_tank():

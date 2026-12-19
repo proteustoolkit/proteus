@@ -1,0 +1,10 @@
+# dambreak_short.ymf with the top of the tank open only on part of it (C5 close-out): the atmosphere holds on
+# the top from x = 1.0 to the right wall, a wall (free slip) on the rest of it. The realizer cuts the tank's top
+# segment at x = 1.0 and gives each stretch its own boundary tag and BC_RANS setter.
+extends: dambreak_short.ymf
+
+model:
+  strong_form:
+    boundary_regions:
+      - {name: walls, where: "x = 0 or x = 3.22 or y = 0 or y = 1.8 and x < 1.0"}
+      - {name: top, where: "y = 1.8 and x >= 1.0"}

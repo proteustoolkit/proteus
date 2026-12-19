@@ -266,3 +266,72 @@ def test_pro_run_records_the_weak_forms_and_an_old_archive_is_given_them(tmp_pat
     again = yaml.safe_load(old.read_text())
     (output,) = again["outputs"].values()
     assert output["transformations"]["discrete_to_weak"]["weak_forms"] == step["weak_forms"]
+
+
+# --- C51 close-out (c): the momentum and pressure terms at a quadrature point, 1, 2 and 4 ranks ---------------------------
+
+def _probe_lines(tmp_path, ranks, *args):
+    """The ``WEAK_TAU`` objects every rank of ``weak_tau_probe.py`` prints (``mpiexec -n ranks`` when ranks > 1; the
+    ranks share one directory for the deck's output)."""
+    shared = tmp_path / ("ranks%d" % ranks)
+    shared.mkdir(exist_ok=True)
+    env = dict(os.environ, OMP_NUM_THREADS="1", PETSC_OPTIONS="-mat_partitioning_type current",
+               WEAK_PROBE_DIR=str(shared), PATH=os.path.dirname(sys.executable) + os.pathsep + os.environ.get("PATH", ""))
+    env.setdefault("FI_PROVIDER", "tcp")
+    command = [sys.executable, os.path.join(HERE, "weak_tau_probe.py"), *args]
+    if ranks > 1:
+        import shutil
+        if shutil.which("mpiexec") is None:
+            pytest.skip("no mpiexec")
+        command = ["mpiexec", "-n", str(ranks)] + command
+    ran = subprocess.run(command, cwd=str(tmp_path), capture_output=True, text=True, timeout=1500, env=env)
+    assert ran.returncode == 0, ran.stdout[-3000:] + ran.stderr[-3000:]
+    lines = [json.loads(x[len("WEAK_TAU "):]) for x in ran.stdout.splitlines() if x.startswith("WEAK_TAU ")]
+    assert len(lines) == ranks
+    return lines
+
+
+def _pooled(lines, key, name):
+    """``(kernel, recorded, recorded with the plain mu)`` pooled over the ranks' rows."""
+    parts = [line[key][name] if isinstance(line[key][name], dict) and "kernel" in line[key][name] else line[key][name]
+             for line in lines]
+    return tuple(numpy.concatenate([numpy.array(p[k]) for p in parts]) for k in ("kernel", "recorded", "recorded_mu_not_scaled"))
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+@pytest.mark.parametrize("mode, tau", [("--rans2p-terms", "metric"), ("--rans2p-terms-element-size", "element_size")])
+def test_the_rans2p_momentum_and_pressure_terms_are_the_recorded_ones(tmp_path, ranks, mode, tau):
+    """RANS2P (the dam-break deck's flow, serial and on 2 and 4 ranks): the kernel's stabilization terms, isolated by
+    residual differences (``VELOCITY_SGE`` for ``τ_v R_m·(ρ ε (v_τ·∇)w)``, ``PRESSURE_SGE`` for ``ε τ_p R_c ∇·w``,
+    ``PRESSURE_PROJECTION_STABILIZATION`` for ``ε τ_v R_m·∇q`` on a constant pressure), against the recorded terms with the
+    strong residual written out (nonconservative form, a linear velocity and pressure, a random lagged velocity and time
+    history), at ε = 1 and with a porosity that differs from element to element (1 and 0.7), and with viscosities that make
+    tau's diffusive part as large as its time part. Rows: 68 + 68 velocity rows and 34 pressure rows far from the
+    interface, whatever the number of ranks. The recorded ``mu`` is the momentum diffusion tensor's (1, 1) entry, which
+    carries ε: with the plain ``μ`` the viscous case is off by 24 to 56 %."""
+    lines = _probe_lines(tmp_path, ranks, mode)
+    assert all(line["rans2p_terms"]["tau"] == tau for line in lines)
+    for variant in ("eps_1", "eps_varying", "eps_varying_viscous"):
+        for name, rows in (("momentum", 68), ("continuity", 68), ("pressure", 34)):
+            kernel, recorded, plain = _pooled(
+                [{"x": line["rans2p_terms"][variant]} for line in lines], "x", name)
+            assert len(kernel) == rows, (variant, name)
+            assert numpy.abs(kernel - recorded).max() <= 1e-9 * numpy.abs(recorded).max(), (variant, name)
+            if variant == "eps_varying_viscous":
+                assert numpy.abs(kernel - plain).max() > 1e-2 * numpy.abs(recorded).max(), (variant, name)
+
+
+@pytest.mark.parametrize("ranks", [1, 2, 4])
+@pytest.mark.parametrize("mode, tau", [("--rans3pf-terms", "metric"), ("--rans3pf-terms-element-size", "element_size")])
+def test_the_rans3pf_supg_term_with_a_velocity_is_the_recorded_one(tmp_path, ranks, mode, tau):
+    """RANS3PF (the projection deck's flow, P2 velocity, SUPG), serial and on 2 and 4 ranks: ``USE_SUPG`` 1 minus 0 in a
+    state with a linear velocity (so ``R_m = ρ ε (α v + β) + ρ ε (v*·∇)v - ρ ε g`` with the extrapolated velocity ``v*``
+    random at every point, a random history), 1188 velocity rows, ε = 1, and with a large viscosity. The pressure is not an
+    unknown of this model, and the porosity (1 - q_vos) is probed for RANS2P only: a solid fraction brings in the sediment
+    closure's drag, which the record states in words."""
+    lines = _probe_lines(tmp_path, ranks, mode)
+    assert all(line["rans3pf_terms"]["tau"] == tau for line in lines)
+    for variant in ("v_nonzero", "v_nonzero_viscous"):
+        kernel, recorded, _ = _pooled([{"x": {"x": line["rans3pf_terms"][variant]}} for line in lines], "x", "x")
+        assert len(kernel) == 1188, variant
+        assert numpy.abs(kernel - recorded).max() <= 1e-9 * numpy.abs(recorded).max(), variant

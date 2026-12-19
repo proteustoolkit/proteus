@@ -576,6 +576,18 @@ def _emit_supg(s):
 _INERTIA = {None: "Conservative", "conservative_inertia": "Conservative", "nonconservative_inertia": "Nonconservative"}
 
 
+def _continuity_is_porous_velocity(flux, vel, spec):
+    """The continuity flux is the velocity (div v = 0), or the velocity times the coefficient of the role `porosity` (div(theta v) = 0,
+    the porous two-phase model: the template's rewrite divides the density out by it)."""
+    flux = [x.strip() for x in flux]
+    if flux == vel:
+        return True
+    theta = (spec.get("coefficient_roles") or {}).get("porosity")
+    if theta is None:
+        return False
+    return all(x in ("%s*%s" % (v, theta), "%s*%s" % (theta, v)) for x, v in zip(flux, vel)) and len(flux) == len(vel)
+
+
 def _specialization_vms(spec):
     """A system with a stabilization (ASGS/VMS): the incompressible Navier-Stokes of the two-phase flow sub-problem, read from its
     ADR slots (vms.h's template). The unknown with no time term is the pressure (the constraint), those with one are velocities.
@@ -618,17 +630,24 @@ def _specialization_vms(spec):
             problems.append("the time term of %s depends on %s (the template takes m_c with dm/du_c only)"
                             % (c, ", ".join(k for k in eqs[c]["mass"]["dm"] if k != c)))
         if "hamiltonian" in eqs[c]:
-            problems.append("a Hamiltonian in the equation of %s (the template reads the convection from the flux and df)" % c)
+            # C19 close-out (RANS2P porosity): ymf writes the pressure force of a porous momentum equation, theta grad p (not a divergence), as a
+            # Hamiltonian; the template takes it as a term linear in the gradients (H = sum dH_d,I d_I U_d), which is all it can differentiate
+            if any(k != "linear" for k in (eqs[c]["hamiltonian"].get("depends_on") or {}).values()):
+                problems.append("a Hamiltonian in the equation of %s that is not linear in the gradients (the template takes H = dH . grad U)" % c)
     if "hamiltonian" in eqs[pres[0]] or "reaction" in eqs[pres[0]] or "advection" not in eqs[pres[0]]:
         problems.append("the equation of %s is not a pure flux (the template: constraint = div of the flux of the velocities)" % pres[0])
-    elif inertia_form == "nonconservative_inertia" and [x.strip() for x in eqs[pres[0]]["advection"]["f"]] != vel:
-        problems.append("the nonconservative rewrite uses the continuity row, which must be div %s (it is div of %s)"
-                        % ("(" + ", ".join(vel) + ")", eqs[pres[0]]["advection"]["f"]))
+    elif inertia_form == "nonconservative_inertia" and not _continuity_is_porous_velocity(eqs[pres[0]]["advection"]["f"], vel, spec):
+        problems.append("the nonconservative rewrite uses the continuity row, which must be div %s, or div(theta %s) with theta the "
+                        "coefficient of the role `porosity` (it is div of %s)"
+                        % ("(" + ", ".join(vel) + ")", "(" + ", ".join(vel) + ")", eqs[pres[0]]["advection"]["f"]))
     if spec.get("mesh_symbols"):
         problems.append("mesh symbols %s in the equations (the template takes no h in the coefficients)" % ", ".join(spec["mesh_symbols"]))
     names = {c: "U[%d]" % i for i, c in enumerate(comps)}
     for k, c in enumerate(_COORDINATES[:dim]):
         names.setdefault(c, "X[%d]" % k)
+    for i, c in enumerate(comps):              # the gradients a Hamiltonian reads (ymf: grad_<unknown>_<k>)
+        for k in range(dim):
+            names["grad_%s_%d" % (c, k)] = "gU[%d][%d]" % (i, k)
     used = {n.id for e in adr["equations"] for text in _collect(e) for n in ast.walk(ast.parse(text, mode="eval")) if isinstance(n, ast.Name)}
     layout = [c for r in (spec.get("reads") or {}).values() for c in r.get("components", []) if c in used]
     for i, c in enumerate(layout):
@@ -649,6 +668,12 @@ def _specialization_vms(spec):
                         lines.append("T.df[%d][%d][%d] = %s;" % (ci, comps.index(d), k, tr(strings[k], "df of %s by %s" % (c, d), names)))
         if "reaction" in e:
             lines.append("T.r[%d] = %s;" % (ci, tr(e["reaction"]["r"], "reaction of " + c, names)))
+        if "hamiltonian" in e:
+            lines.append("T.H[%d] = %s;" % (ci, tr(e["hamiltonian"]["H"], "Hamiltonian of " + c, names)))
+            for d, strings in e["hamiltonian"]["dH"].items():
+                for k in range(dim):
+                    if strings[k] not in ("0", "0.0"):
+                        lines.append("T.dH[%d][%d][%d] = %s;" % (ci, comps.index(d), k, tr(strings[k], "dH of %s by grad %s" % (c, d), names)))
         for pot, ent in (e.get("diffusion") or {}).items():
             for i in range(dim):
                 for k in range(ent["rowptr"][i], ent["rowptr"][i + 1]):
@@ -718,8 +743,8 @@ def _emit_vms(s):
             "    static constexpr bool aTable[%d][%d][%d][%d] = %s;   // the stored entries of the diffusion tensors a[c][d][I][J]" % (nc, nc, dim, dim, s["faces"]["table"]),
             "    ADRH_FN static constexpr bool aStored(int c, int d, int I, int J) { return aTable[c][d][I][J]; }",
             "    template <class S>",
-            "    ADRH_FN ADRH_FORCE_INLINE void evaluate(const double *fld, const double *X, const S *U, FlowTerms<S, %d, %d> &T) const" % (nc, dim),
-            "    {", "      (void)fld; (void)X; (void)U;"] + ["      " + l for l in s["lines"]] + ["    }", "  };", ""]
+            "    ADRH_FN ADRH_FORCE_INLINE void evaluate(const double *fld, const double *X, const S *U, const S (*gU)[%d], FlowTerms<S, %d, %d> &T) const" % (dim, nc, dim),
+            "    {", "      (void)fld; (void)X; (void)U; (void)gU;"] + ["      " + l for l in s["lines"]] + ["    }", "  };", ""]
 
 
 def emit(specs):

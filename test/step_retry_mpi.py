@@ -19,7 +19,7 @@ system step controller (Sequential_MinAdaptiveModelStep_SS has no deck of its ow
 RAISERANK=r raises a ValueError on rank r only, at its first archive write (NS_base.archiveInitialSolution), as one
 rank's Archiver did in a 4096-rank run whose other ranks then waited in a collective until the wall time ran out.
 FT and OPTS set the final time and the deck's other options, DTOUT the archive interval (default FT);
-LATOLLOG=file writes every model's l_atol_res and nl_atol_res; SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; CRASHAFTERFRAME=k kills the run after its frame k; ARCHIVEFLAG=user|sequence|model sets so.archiveFlag (a frame per output interval, per system step, per model step); STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); STOPAT=t ends the run at output time t (any deck), STOPIDX=k at the k-th entry of its output times; MAXDT=dt caps the model step of HeuristicNL_dt_controller at dt; STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
+LATOLLOG=file writes every model's l_atol_res and nl_atol_res; SLOWARCHIVE=s makes every archive write s seconds slower; WALLLIMIT=hh:mm:ss passes --wall-limit; STATEEVERY=n passes --state-every n; CRASHAFTERFRAME=k kills the run after its frame k; ARCHIVEFLAG=user|sequence|model sets so.archiveFlag (a frame per output interval, per system step, per model step); STATEMODE=dofs passes --state-mode dofs; WALLSTEPS=n (WALLCOST=s: a checkpoint is taken to cost s of those seconds, default 0) stops the run at the step boundary after its n-th accepted system step, for its wall limit; HOTSTART=t hot-starts from the archive the directory holds (-H -t t, HOTSTARTMODE continue or restart); TNLIST=t0,t1,.. sets the output times, ADDTN=t1,t2 adds output times, STOPAT=t ends the run at output time t (any deck), STOPIDX=k at the k-th entry of its output times; MAXDT=dt caps the model step of HeuristicNL_dt_controller at dt; STEPEXACT=1 sets so.systemStepExact; DIR and SO run another deck under DIR instead: SO is
 parun's file arguments ("x_so.py", "x_p.py x_n.py" or "--SWEs x.py") and OPTS the whole -C string.
 """
 import glob, os, runpy, shutil, sys
@@ -84,6 +84,15 @@ def init(self, so, pList, nList, *args, **kwargs):
     if os.environ.get("NOHOTSTARTMODE"):
         # options from a driver older than --hotStartMode (sList, opts follow nList)
         delattr(args[1], "hotStartMode")
+    if os.environ.get("TNLIST"):
+        # TNLIST=t0,t1,...: these are the output times
+        so.tnList = [float(t) for t in os.environ["TNLIST"].split(",")]
+    if os.environ.get("ADDTN"):
+        # ADDTN=t1,t2: more output times (before STOPAT cuts the list), e.g. t0 + 3e-8 so that the step after t0 is a sliver
+        if so.tnList is None:
+            nout = nList[0].nDTout or 1
+            so.tnList = [float(i) * nList[0].T / float(nout) for i in range(nout + 1)]
+        so.tnList = sorted(set(list(so.tnList) + [float(t) for t in os.environ["ADDTN"].split(",")]))
     if os.environ.get("STOPAT"):
         # STOPAT=t: the run ends at output time t (the stop run of a hot start, for any deck)
         if so.tnList is None:  # a p/n pair without an so file: the output times NumericalSolution builds from nDTout

@@ -96,7 +96,10 @@ def _rans2p(cell, form, flag):
                    "pressure": {"options": [("CG", 1)], "default": ("CG", 1)}},
         "components": ["pressure", "velocity"],
         "time_integration": {"options": _IMPLICIT_TIME, "default": "backward_euler"},
-        "stabilization": {"options": ["ASGS"], "default": "ASGS",
+        # advecting_velocity: the words of ymf's stabilization.advecting_velocity the kernel implements. RANS2P's tau and
+        # test function are written for the advecting velocity lagged from the post-processed, pointwise
+        # divergence-free field (C51 r4, D13): the convective test function, no transposed term.
+        "stabilization": {"options": ["ASGS"], "default": "ASGS", "advecting_velocity": ["lagged_divergence_free"],
                           "subgrid_lag": True, "shock_capturing": {"factor": 0.5, "lag": True}},
         "physics": {
             "coefficients": "{module}.Coefficients",

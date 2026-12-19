@@ -228,8 +228,8 @@ class VelocityPostProcessingAlgorithmBase(object):
         self.velocityWriter = Archiver.XdmfWriter()
     def computeGeometricInfo(self):
         pass
-    #: the H(div) space of FemTools that holds the velocity of this algorithm: 'rt0', 'bdm1', or None (BDM2,
-    #: point values)
+    #: the H(div) space of FemTools that holds the velocity of this algorithm: 'rt0', 'bdm1', 'bdm2', or None
+    #: (point values)
     hdivFamily = None
     #: archive the dofs of ``velocityFunction`` with the velocity values (``archiveVelocityValues``)
     archiveHdivDOFs = True
@@ -255,11 +255,12 @@ class VelocityPostProcessingAlgorithmBase(object):
         return h.digest()
     def velocityFunction(self,ci):
         """The post-processed velocity of component ci as a :class:`FemTools.FiniteElementFunction` of the
-        H(div) space of the algorithm (RT0: one dof per face; BDM1: nd per face, ``Hdiv_AffineOnSimplex``),
+        H(div) space of the algorithm (RT0: one dof per face; BDM1: nd per face; BDM2: 3 (2D) or 6 (3D) per face and the
+        interior moments; ``Hdiv_AffineOnSimplex``),
         built from the element-wise velocity of the last ``postprocess`` on first use, so a run that never asks
         pays nothing. Evaluate it with ``f.femSpace.evaluate(f.dof,xi)``; ``f.known`` marks the dofs an owned
         element gave a value to (all of them in serial; on a rank the faces seen only from ghost elements are 0).
-        Returns None if the algorithm has no H(div) representation (BDM2, point values) or the mesh is not a
+        Returns None if the algorithm has no H(div) representation (point values) or the mesh is not a
         simplex mesh.
 
         The space (its dof map holds the face normals and signs of the mesh geometry it was built on) is kept
@@ -282,8 +283,13 @@ class VelocityPostProcessingAlgorithmBase(object):
                 self._hdivSpaceMesh = geometry
             space = self._hdivSpace
             owned = numpy.arange(getattr(self.vt.mesh,'nElements_owned',self.vt.mesh.nElements_global))
-            samples = self.evaluateElementVelocityField(numpy.ascontiguousarray(space.dofMap.elementDofPoints),ci)
-            dof,defect,known = space.dofsFromElementValues(samples,elements=owned)
+            if space.referenceFiniteElement.localFunctionSpace.space.n_interior_dofs > 0:
+                #BDM2: the interior dofs are moments of the field (against the reference test fields), not point values
+                dof,defect,known = space.interpolate(lambda x: self.evaluateElementVelocityField(numpy.ascontiguousarray(x),ci),
+                                                     elements=owned,returnDefect=True)
+            else:
+                samples = self.evaluateElementVelocityField(numpy.ascontiguousarray(space.dofMap.elementDofPoints),ci)
+                dof,defect,known = space.dofsFromElementValues(samples,elements=owned)
             f = FemTools.FiniteElementFunction(space,dof=dof,dim_dof=1,name="velocity_%d" % ci,isVector=False)
             f.known = known
             #: largest disagreement of the two elements of a face about its dof (0 for a single valued normal)
@@ -1289,21 +1295,40 @@ class VPP_PWL_BDM(VPP_PWL_RT0):
         return vx
 
 class VPP_PWL_BDM2(VPP_PWL_RT0):
-    """
-    This class is intended to implement BDM2 elements in proteus
+    r"""Larson-Niklasson post-processing with the BDM2 velocity representation (Alistair Bentley, 2017).
 
+    The local velocity is :math:`[P^2]^d` on each element (12 degrees of freedom in 2D, 30 in 3D, the full
+    BDM2 space), held as nodal :math:`P^2` values of each component: ``velocity_dofs[eN, k*d + i]`` is component
+    ``i`` at node ``k`` of the element's quadratic Lagrange basis. The degrees of freedom of the projection are, per
+    face, the moments of the normal flux against :math:`P^2` of the face (3 in 2D, 6 in 3D); in the interior, the
+    moments of the velocity against :math:`\nabla P^1` (:math:`d` of them) and against the divergence free
+    functions with zero normal trace (1 in 2D, 3 in 3D). The face fluxes are the corrected ones of the Larson-Niklasson
+    star problems, so the divergence of the result (in :math:`P^1`) has zero moments against :math:`P^1`: it
+    vanishes pointwise, and the normal flux is single valued across faces.
+
+    Two kinds of problem:
+
+    * a scalar one with a :math:`P^2` solution (``vtComponents=[ci]``, flux :math:`-a\nabla u`): the solution's own
+      test functions give the face and interior moments;
+    * a mixed velocity-pressure one (Taylor-Hood), ``vtComponents=[ci]`` the continuity equation, whose pressure is
+      :math:`P^1` and whose advective flux is the velocity: the star problems use the pressure's test functions and
+      the projection the :math:`P^2` test functions of the velocity (``BDMcomponent``, the first of the
+      components ``ci``'s advective flux depends on, all of which must have the same :math:`P^2` space). The
+      projected velocity is the :math:`P^2` velocity of the solution plus a correction whose normal flux balances the
+      elements: the result is exactly divergence free element by element and keeps the third order of the velocity.
+
+    The boundary conditions are handled as in the other Larson-Niklasson variants (``fluxElementBoundaries``,
+    ``omitFluxBoundaryNodes``).
     """
-    hdivFamily = None
+    hdivFamily = 'bdm2'
     def __init__(self,vectorTransport=None,vtComponents=[0]):
         VPP_PWL_RT0.__init__(self,vectorTransport=vectorTransport,vtComponents=vtComponents)
         self.postProcessingType = 'pwl-bdm2'
         self.localVelocityRepresentationFlag = 0
         self.degree = 2
         self.set_BDM_dimensions(self.degree)
+        self.BDMcomponent = self._velocityComponent(self.vtComponents[0])
 
-        # Question - the space is set indepenedently for the interior test functions.  Should this be the case for the trial functions as well?
-        # at a minimum there should be an assert preventing the user from using Linear functions in the BDM2 projection.
-        
         for ci in self.vtComponents:
             self.nDOFs_element[ci] = self.dim  # BDM2 requires quadratic elements
             self.q[('velocity_dofs',ci)] = numpy.zeros((self.vt.mesh.nElements_global,self.nDOFs_element[ci]),'d')
@@ -1312,13 +1337,12 @@ class VPP_PWL_BDM2(VPP_PWL_RT0):
             else:
                 self.q[('velocity_l2g',ci)]  = numpy.arange((self.vt.mesh.nElements_global*self.nDOFs_element[ci]),dtype=cmeshTools.INDEX_DTYPE).reshape((self.vt.mesh.nElements_global,self.nDOFs_element[ci]))
 
-        self.BDMcomponent=self.vtComponents[0]
         self.BDMprojectionMat_element = numpy.zeros((self.vt.mesh.nElements_global,
-                                                     self.nDOFs_element[self.BDMcomponent],
-                                                     self.nDOFs_element[self.BDMcomponent]),
+                                                     self.dim,
+                                                     self.dim),
                                                     'd')
         self.BDMprojectionMatPivots_element = numpy.zeros((self.vt.mesh.nElements_global,
-                                                           self.nDOFs_element[self.BDMcomponent]),
+                                                           self.dim),
                                                           'i')
 
         self.interiorTestSpace = None
@@ -1329,8 +1353,31 @@ class VPP_PWL_BDM2(VPP_PWL_RT0):
         self.computeBDM2projectionMatrices()
         
 
+    def _velocityComponent(self,ci):
+        """The component whose :math:`P^2` space gives the face and interior moments of the projection.
+
+        ``ci`` itself when its solution is :math:`P^2` (a scalar problem); otherwise the continuity equation of a
+        velocity-pressure system: the first of the components its advective flux depends on, which must all have the
+        same :math:`P^2` space (one per space dimension)."""
+        d = self.vt.nSpace_global
+        nP2 = (d+1)*(d+2)//2
+        if self.vt.u[ci].femSpace.referenceFiniteElement.localFunctionSpace.dim == nP2:
+            return ci
+        velocity = sorted(self.vt.coefficients.advection.get(ci,{}).keys())
+        spaces = [self.vt.u[cj].femSpace for cj in velocity]
+        if (len(velocity) != d or any(sp.referenceFiniteElement.localFunctionSpace.dim != nP2 for sp in spaces)
+            or any(type(sp) is not type(spaces[0]) for sp in spaces)):
+            raise RuntimeError("conservativeFlux 'pwl-bdm2' needs a P2 solution for component %d, or a continuity "
+                               "equation whose advective flux is a P2 velocity of %d components (Taylor-Hood); "
+                               "component %d is %s and its flux depends on components %s"
+                               % (ci,d,ci,type(self.vt.u[ci].femSpace).__name__,velocity))
+        return velocity[0]
+
     def setInteriorVelocityValues(self,ci):
-        """ This function sets the interior velocity values based on the solution to the vt-problem. """
+        """ This function sets the interior velocity values based on the solution to the vt-problem: the diffusive
+        velocity -a grad(phi) (where the equation has one) plus the advective flux f. The values are overwritten
+        each call (the array is the transport's own, it holds the last projection)."""
+        self.q[('velocity',ci)].fill(0.0)
         if ('a',ci,ci) in self.vt.q:
             assert ('grad(phi)',ci) in self.vt.q
             updateCoef = 0.0 #overwrite first time
@@ -1681,7 +1728,7 @@ class VPP_PWL_BDM2(VPP_PWL_RT0):
                                       self.q[('velocity',ci)],
                                       self.q[('velocity_dofs',ci)])
 
-        cpostprocessing.getElementBDM2velocityValuesLagrangeRep(self.vt.q[('w',ci)],
+        cpostprocessing.getElementBDM2velocityValuesLagrangeRep(self.vt.q[('w',self.BDMcomponent)],
                                                                 self.q[('velocity_dofs',ci)],
                                                                 self.vt.q[('velocity',ci)])
 
@@ -1697,7 +1744,8 @@ class VPP_PWL_BDM2(VPP_PWL_RT0):
         nE = x.shape[0]; nq = x.shape[1]; nd = self.vt.nSpace_global
         vx = numpy.zeros((nE,nq,nd),'d')
         xiArray = numpy.zeros(x.shape,'d')
-        vArray  = numpy.zeros((nE,nq,self.testSpace.max_nDOF_element),'d')
+        space   = self.vt.u[self.BDMcomponent].femSpace
+        vArray  = numpy.zeros((nE,nq,space.max_nDOF_element),'d')
         invJ    = numpy.zeros((nE,nq,self.vt.q['inverse(J)'].shape[2],self.vt.q['inverse(J)'].shape[3]),
                                 'd')
         for ie in range(nE):
@@ -1705,8 +1753,8 @@ class VPP_PWL_BDM2(VPP_PWL_RT0):
                 invJ[ie,iq,:,:] = self.vt.q['inverse(J)'][ie,0,:,:] #assume affine
             #iq
         #iq
-        self.testSpace.elementMaps.getInverseValues(invJ,x,xiArray)
-        self.testSpace.getBasisValuesAtArray(xiArray,vArray)
+        space.elementMaps.getInverseValues(invJ,x,xiArray)
+        space.getBasisValuesAtArray(xiArray,vArray)
 
         cpostprocessing.getElementBDM2velocityValuesLagrangeRep(vArray,
                                                                 self.q[('velocity_dofs',ci)],

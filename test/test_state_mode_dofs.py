@@ -210,3 +210,60 @@ def test_a_sediment_hot_start_from_the_dofs_state_is_the_one_from_the_full_state
     full_bytes, _ = state_bytes(_h5(tmp_path / "stop_1_full"))
     dofs_bytes, _ = state_bytes(_h5(tmp_path / "stop_1_dofs"))
     assert dofs_bytes < 0.75 * full_bytes, (full_bytes, dofs_bytes)
+
+
+# --- the level-set family (C1 close-out (c)) -----------------------------------------------------------------------------
+
+def _keys(path, model):
+    """The keys of the records of ``model``'s solver state."""
+    group = h5py.File(path, "r")["solver_state/%s" % model]
+    return json.loads(bytes(group["records.keys"][...]).decode())["keys"]
+
+
+def _model_bytes(path):
+    out = {}
+    f = h5py.File(path, "r")
+    for model in f["solver_state"]:
+        group = f["solver_state/%s" % model]
+        meta = json.loads(bytes(group["records.keys"][...]).decode())
+        index = group["records.index"][...]
+        nk = len(meta["keys"])
+        maxnd = (index.shape[1] - 3) // nk - 2
+        total = 0
+        for r in range(index.shape[0]):
+            for j in range(nk):
+                c = 3 + j * (2 + maxnd)
+                nd = index[r, c + 1]
+                total += (int(numpy.prod(index[r, c + 2:c + 2 + nd])) if nd else 1) * numpy.dtype(meta["dtypes"][j]).itemsize
+        out[model] = total
+    return out
+
+
+def test_dofs_mode_serves_vof_ncls_rdls_and_mcorr(tmp_path):
+    """``--state-mode dofs`` is reachable for the level-set family, in the sense the table of the module states (what a hot
+    start rebuilds): NCLS, RDLS and MCorr leave out the coupled fields their next step refreshes, VOF keeps its values
+    (``q|u``, ``ebqe|u``, ``q|m``: MCorr's postStep writes the mass-corrected value into them, which no residual at the
+    archived dofs rebuilds: 3.6e-2 off, C1 round 3). Every one of the four writes less (damBreakLevelSet, 1 rank, he = 0.1,
+    t = 0.04, macOS arm64: mcorr 32,930 -> 14,975 B, ncls 51,123 -> 26,499, rdls 39,628 -> 15,004, vof 51,121 -> 38,814;
+    2 ranks: 53,604 -> 26,430, 81,254 -> 43,078, 64,664 -> 26,488, 81,250 -> 62,172), and the hot start from it is the
+    one from the full state (the tests above: 1 -> 1 bitwise, 1 -> 2, 2 -> 3, 2 -> 2 to rounding)."""
+    _go(tmp_path / "full", 1, DAMBREAK, STOPAT=0.04, STATEMODE="full")
+    _go(tmp_path / "dofs", 1, DAMBREAK, STOPAT=0.04, STATEMODE="dofs")
+    full, dofs = _model_bytes(_h5(tmp_path / "full")), _model_bytes(_h5(tmp_path / "dofs"))
+    models = {m: [x for x in full if x.startswith(m)] for m in ("vof", "ncls", "rdls", "mcorr")}
+    assert all(len(v) == 1 for v in models.values()), full
+    for name, (model,) in models.items():
+        assert dofs[model] < full[model], (model, full[model], dofs[model])
+    values = {m: [k for k in _keys(_h5(tmp_path / "dofs"), m) if k.startswith("coupledFields/") and
+                  any(v in k for v in ("q|u|", "ebqe|u|", "q|m|"))] for m in (x[0] for x in models.values())}
+    assert values[models["vof"][0]], "VOF's mass-corrected values are state"
+    for name in ("ncls", "rdls", "mcorr"):
+        assert not values[models[name][0]], (name, values[models[name][0]])
+
+
+def test_a_kernel_the_mode_has_no_table_entry_for_writes_all_of_its_state_and_says_so():
+    from proteus.NumericalSolution import _CoupledFields
+    listed = type("L", (), {"coefficients": type("C", (), {"__module__": "proteus.kernels.NCLS"})()})()
+    unlisted = type("L", (), {"coefficients": type("C", (), {"__module__": "proteus.kernels.Richards"})()})()
+    assert _CoupledFields(None, listed).rebuilt()
+    assert _CoupledFields(None, unlisted).rebuilt() == ()

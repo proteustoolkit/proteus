@@ -29,6 +29,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SPEC = os.path.join(HERE, "dambreak_short.ymf")
 
 
+def _outdir(prefix):
+    """The directory of a run: ``WEAK_PROBE_DIR`` when the caller sets it (every rank of an mpiexec run must share one), else a
+    fresh temporary one."""
+    return os.environ.get("WEAK_PROBE_DIR") or tempfile.mkdtemp(prefix=prefix)
+
+
 def run_deck(outdir, spec=SPEC, discretization="level_set_five", edit=None):
     from proteus import DispatchRun, Profiling, runtime
     from proteus.Dispatch import dispatch
@@ -453,6 +459,115 @@ def probe_rans3pf_tau_v(m, record, seed=11):
     return [(float(diff[r]), float(predicted[r])) for r in rows], len(fixed)
 
 
+def probe_rans3pf_terms(m, record, seed=19, nu=(1.0, 1.5)):
+    """RANS3PF's SUPG term where the velocity is not zero (the first probe has ``v = 0``):
+    the residual with ``USE_SUPG`` 1 minus with 0 is ``Σ_K ∫K τ_v R_m·(a·∇w) dx``, a = ρ ε v* (v* random at every point), in a
+    state with a velocity and a pressure linear in x and y and a random time history, so that
+    ``R_m = ρ ε (α v + β) + ρ ε (v*·∇)v - ρ ε g`` (the pressure gradient is not in it: the dispatch integrates the pressure
+    term by parts; the pressure is not an unknown of this model). The viscosities are raised in the second variant (``nu``)
+    so that tau's diffusive part is not negligible. Per variant, ``[(kernel, recorded, recorded with μ scaled by ε twice)]``
+    over the velocity rows of owned dofs that are not Dirichlet."""
+    from proteus import DispatchWeak
+    rng = numpy.random.RandomState(seed)
+    mesh, c = m.mesh, m.coefficients
+    free = numpy.zeros(m.dim)
+    m.setFreeDOF(free)
+    m.getResidual(free, numpy.zeros(m.dim))              # the first call after a step rewrites the history
+    a_u, a_v = numpy.array([0.3, 0.2, -0.1]), numpy.array([-0.2, 0.15, 0.25])
+    grads_v = (a_u[1:], a_v[1:])
+    g = numpy.array(c.g)[:2]
+    shape = m.q["dV"].shape
+    beta = (rng.uniform(-1.0, 1.0, shape), rng.uniform(-1.0, 1.0, shape))
+    star = rng.uniform(0.2, 1.5, m.q[("velocityStar", 0)].shape)
+    space = m.u[0].femSpace
+    l2g, ref = space.dofMap.l2g, space.grad_psi
+    # P2 velocity: the dofs are the values at the interpolation points (of every element a dof is in)
+    points = numpy.zeros((space.dofMap.nDOF, 2))
+    for e in range(mesh.nElements_global):
+        points[l2g[e]] = space.interpolationPoints[e, :, :2]
+    m.u[0].dof[:] = a_u[0] + a_u[1] * points[:, 0] + a_u[2] * points[:, 1]
+    m.u[1].dof[:] = a_v[0] + a_v[1] * points[:, 0] + a_v[2] * points[:, 1]
+    m.q[("velocityStar", 0)][:] = star
+    m.timeIntegration.beta_bdf[0][:] = beta[0]
+    m.timeIntegration.beta_bdf[1][:] = beta[1]
+    m.q["dV_last"][:] = m.q["dV"]
+    m.setFreeDOF(free)
+    dv, alpha = m.q["dV"], float(m.timeIntegration.alpha_bdf)
+    fixed = set()
+    for key, conditions in m.dirichletConditionsForceDOF.items():
+        fixed |= {m.offset[key] + m.stride[key] * d for d in conditions.DOFBoundaryConditionsDict}
+    dof_map = space.dofMap
+    owned = getattr(dof_map, "nDOF_subdomain", dof_map.nDOF)
+    if hasattr(dof_map, "dof_offsets_subdomain_owned"):
+        from proteus import Comm
+        rank = Comm.get().rank()
+        owned = dof_map.dof_offsets_subdomain_owned[rank + 1] - dof_map.dof_offsets_subdomain_owned[rank]
+    rows = [m.offset[comp] + m.stride[comp] * n for n in range(dof_map.nDOF) if n < owned for comp in (0, 1)
+            if m.offset[comp] + m.stride[comp] * n not in fixed]
+    nu_saved = (c.nu_0, c.nu_1)
+    out = {}
+    # ε != 1 (``porosity``) is not probed here: the kernel's porosity is 1 - q_vos, and a solid fraction brings in the
+    # sediment closure's drag (S = (1 - ε) β (v - v_s), β from SedClosure.h's betaCoeff, which enters R_m and A0), a term the
+    # record states in words and that this probe cannot evaluate without that closure
+    for variant, eps_values, viscosity in (("v_nonzero", (1.0,), None), ("v_nonzero_viscous", (1.0,), nu)):
+        c.nu_0, c.nu_1 = viscosity or nu_saved
+        eps_e = numpy.array([eps_values[e % len(eps_values)] for e in range(mesh.nElements_global)])
+        c.q_vos[:] = (1.0 - eps_e)[:, None]                 # the kernel's porosity is 1 - the solid volume fraction
+        r1, r0 = numpy.zeros(m.dim), numpy.zeros(m.dim)
+        saved = c.USE_SUPG
+        try:
+            c.USE_SUPG = 1
+            m.getResidual(free, r1)
+            c.USE_SUPG = 0
+            m.getResidual(free, r0)
+        finally:
+            c.USE_SUPG = saved
+        diff = r1 - r0
+        rho = c.q_rho
+        h_mix = (rho - c.rho_0) / (c.rho_1 - c.rho_0)
+        mu_q = c.rho_0 * c.nu_0 * (1.0 - h_mix) + c.rho_1 * c.nu_1 * h_mix
+        predicted = [numpy.zeros(m.dim), numpy.zeros(m.dim)]
+        for e in range(mesh.nElements_global):
+            gm = _element_metric(m, e)
+            xs = mesh.nodeArray[mesh.elementNodesArray[e], :2]
+            jac_inv = numpy.linalg.inv(numpy.array([xs[1] - xs[0], xs[2] - xs[0]]).T)
+            eps = eps_e[e]
+            for k in range(dv.shape[1]):
+                x, y = m.q["x"][e, k, :2]
+                vel = (a_u[0] + a_u[1] * x + a_u[2] * y, a_v[0] + a_v[1] * x + a_v[2] * y)
+                d = rho[e, k]
+                r_m = [d * eps * (alpha * vel[i] + beta[i][e, k]) + d * eps * (star[e, k, :2] @ grads_v[i]) - d * eps * g[i]
+                       for i in range(2)]
+                a = d * eps * star[e, k, :2]
+                for which, mu_used in enumerate((eps * mu_q[e, k], mu_q[e, k])):
+                    values = dict(record["constants"])
+                    values.update(A0=d * eps * alpha, vGv=float(a @ gm @ a), GdG=float((gm * gm).sum()),
+                                  nrm_a=float(numpy.linalg.norm(a)), mu=float(mu_used),
+                                  h=float(record["constants"]["hFactor"] * mesh.elementDiametersArray[e]))
+                    tau = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
+                    for i in range(l2g.shape[1]):
+                        grad = jac_inv.T @ ref[k, i]
+                        for comp in (0, 1):
+                            predicted[which][m.offset[comp] + m.stride[comp] * l2g[e, i]] += (
+                                tau * r_m[comp] * float(a @ grad) * dv[e, k])
+        out[variant] = [(float(diff[r]), float(predicted[0][r]), float(predicted[1][r])) for r in rows]
+    c.nu_0, c.nu_1 = nu_saved
+    return out
+
+
+def main_rans3pf_terms(**extra):
+    from proteus import DispatchWeak
+    outdir = _outdir("weak_terms3_")
+    doc, found, ns = _rans3pf_deck(outdir, "SUPG", **extra)
+    index = {model.subproblem: i for i, model in enumerate(found)}
+    form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
+    terms = probe_rans3pf_terms(_level(ns, index["flow"]), form)
+    result = {"rans3pf_terms": {v: {"kernel": [t[0] for t in rows], "recorded": [t[1] for t in rows],
+                                    "recorded_mu_not_scaled": [t[2] for t in rows]} for v, rows in terms.items()}}
+    result["rans3pf_terms"]["tau"] = form["tau"]
+    print("WEAK_TAU " + json.dumps(result), flush=True)
+
+
 def probe_rans3pf_shock_capturing(m, record, seed=13):
     """The residual shock-capturing viscosity the kernel computes (``q_numDiff_u``, ``ARTIFICIAL_VISCOSITY`` 1) in the
     state of :func:`_rans3pf_state`: ``(kernel, recorded)`` at every quadrature point."""
@@ -475,10 +590,157 @@ def probe_rans3pf_shock_capturing(m, record, seed=13):
     return out
 
 
+def _rans2p_rows(m, far):
+    """The velocity rows (and the pressure rows) the term probes compare: owned interior nodes all of whose elements are
+    far from the interface (a boundary row is replaced by its Dirichlet condition; a row of a node another rank owns is a
+    partial sum)."""
+    mesh = m.mesh
+    owned = getattr(mesh, "nNodes_owned", mesh.nNodes_global)
+    return [n for n in range(mesh.nNodes_global) if n < owned and far[n] and mesh.nodeMaterialTypes[n] == 0]
+
+
+def probe_rans2p_terms(m, record, rho, mu, seed=17, porosity=(1.0, 0.7)):
+    """RANS2P's momentum and pressure stabilization terms at the quadrature points, by differences of the kernel's residual
+    (the flags ``VELOCITY_SGE``, ``PRESSURE_SGE`` and ``PRESSURE_PROJECTION_STABILIZATION`` switch the terms one at a
+    time) against the recorded terms, with the strong residual written out. The state: a velocity and a pressure linear
+    in x and y (so every gradient is known and not zero), a random lagged velocity ``v_last`` and a random time
+    history ``β`` at every quadrature point (nonconservative form: ``R_m = ρ ε (α v + β) + ρ ε (v_τ·∇)v + ε ∇p - ρ ε g``,
+    ``R_c = ε ∇·v``), a porosity ε that differs from element to element (``porosity``: its values, taken in turn
+    by element number). Per ε-set, ``{term: [(kernel, recorded)...]}`` over the rows of owned interior nodes far from the
+    interface, for
+
+    * ``momentum``: ``Σ_K ∫K τ_v R_m·(ρ ε (v_τ·∇)w) dx`` (``VELOCITY_SGE`` 1 minus 0),
+    * ``continuity``: ``Σ_K ∫K ε τ_p R_c ∇·w dx`` (``PRESSURE_SGE`` 1 minus 0),
+    * ``pressure``: ``Σ_K ∫K ε τ_v R_m·∇q dx`` (``PRESSURE_PROJECTION_STABILIZATION`` 0 minus 1, on a constant pressure,
+      where the projection term that flag brings in is zero),
+
+    with tau from the record's formulas, ``mu`` the (1, 1) entry of the momentum diffusion tensor, which is ``ε μ``;
+    ``mu_not_scaled`` (the same sums with the plain ``μ``, when ε differs from 1) says by how much the other reading
+    of the record's ``mu`` would be off."""
+    from proteus import DispatchWeak
+    rng = numpy.random.RandomState(seed)
+    mesh, c = m.mesh, m.coefficients
+    assert c.NONCONSERVATIVE_FORM > 0 and c.useRBLES == 0
+    xy = mesh.nodeArray[:, :2]
+    free = _free(m)
+    m.getResidual(free, numpy.zeros(m.dim))              # the first call after a step rewrites the history: call once
+    alpha = float(m.timeIntegration.alpha_bdf)
+    a_u, a_v = numpy.array([0.3, 0.2, -0.1]), numpy.array([-0.2, 0.15, 0.25])
+    grad_u, grad_v, grad_p = a_u[1:], a_v[1:], numpy.array([4.0, -3.0])
+    g = numpy.array(c.g)[:2]
+    shape = m.q["dV"].shape
+    beta = (rng.uniform(-1.0, 1.0, shape), rng.uniform(-1.0, 1.0, shape))
+    m.stabilization.v_last = rng.uniform(0.2, 1.5, size=m.q[("velocity", 0)].shape)
+    # BackwardEuler: beta_bdf = -alpha m_last, recomputed at every residual call, so the history is set through m_last
+    m.timeIntegration.m_last[1][:] = -beta[0] / alpha
+    m.timeIntegration.m_last[2][:] = -beta[1] / alpha
+    m.q["dV_last"][:] = m.q["dV"]
+    phi, eps_phi = c.q_phi, c.epsFact * mesh.h
+    far = numpy.ones(mesh.nNodes_global, dtype=bool)
+    for e in range(mesh.nElements_global):
+        if (numpy.abs(phi[e]) < 2.0 * eps_phi).any():
+            far[mesh.elementNodesArray[e]] = False
+    rows = _rans2p_rows(m, far)
+    l2g = m.u[1].femSpace.dofMap.l2g
+    dv, x_q = m.q["dV"], m.q["x"]
+    out = {}
+    nu_saved = (c.nu_0, c.nu_1)
+    # "viscous": viscosities at which Cd mu^2 G:G is as large as Ct A0^2 in tau, so that tau tells mu from eps mu
+    for variant, eps_values, nu in (("eps_1", (1.0,), None), ("eps_varying", porosity, None),
+                                    ("eps_varying_viscous", porosity, (1.0, 1.5))):
+        c.nu_0, c.nu_1 = nu or nu_saved
+        mu = (c.rho_0 * c.nu_0, c.rho_1 * c.nu_1)
+        eps_e = numpy.array([eps_values[e % len(eps_values)] for e in range(mesh.nElements_global)])
+        c.q_porosity[:] = eps_e[:, None]
+        results = {}
+        for state in ("linear_p", "constant_p"):
+            p_field = (grad_p[0] * xy[:, 0] + grad_p[1] * xy[:, 1] + 0.5) if state == "linear_p" else 0.7 + 0 * xy[:, 0]
+            gp = grad_p if state == "linear_p" else numpy.zeros(2)
+            m.u[0].dof[:] = p_field
+            m.u[1].dof[:] = a_u[0] + a_u[1] * xy[:, 0] + a_u[2] * xy[:, 1]
+            m.u[2].dof[:] = a_v[0] + a_v[1] * xy[:, 0] + a_v[2] * xy[:, 1]
+            m.setFreeDOF(free)
+            residuals = {}
+            for key, setting in (("all", {}), ("no_velocity", {"VELOCITY_SGE": 0.0}), ("no_pressure", {"PRESSURE_SGE": 0.0}),
+                                 ("projection", {"PRESSURE_PROJECTION_STABILIZATION": 1.0})):
+                saved = {k: getattr(c, k) for k in setting}
+                try:
+                    for k, v in setting.items():
+                        setattr(c, k, v)
+                    residuals[key] = numpy.zeros(m.dim)
+                    m.getResidual(free, residuals[key])
+                finally:
+                    for k, v in saved.items():
+                        setattr(c, k, v)
+            predicted = {name: [numpy.zeros(m.dim), numpy.zeros(m.dim)] for name in ("momentum", "continuity", "pressure")}
+            for e in range(mesh.nElements_global):
+                gm = _element_metric(m, e)
+                grads, _ = _grad_phi(xy[mesh.elementNodesArray[e]])
+                eps = eps_e[e]
+                for k in range(dv.shape[1]):
+                    density = rho[1] if phi[e, k] > 0 else rho[0]
+                    viscosity = mu[1] if phi[e, k] > 0 else mu[0]
+                    x, y = x_q[e, k, :2]
+                    vs = m.stabilization.v_last[e, k, :2]
+                    vel = (a_u[0] + a_u[1] * x + a_u[2] * y, a_v[0] + a_v[1] * x + a_v[2] * y)
+                    r_m = [density * eps * (alpha * vel[i] + beta[i][e, k]) + density * eps * (vs @ (grad_u, grad_v)[i])
+                           + eps * gp[i] - density * eps * g[i] for i in range(2)]
+                    r_c = eps * (grad_u[0] + grad_v[1])
+                    a = density * eps * vs
+                    taus = {}
+                    for label, mu_used in (("scaled", eps * viscosity), ("not_scaled", viscosity)):
+                        values = dict(record["constants"], epsilon=eps)
+                        values.update(rho=density, mu=mu_used, A0=density * eps * alpha, vGv=float(a @ gm @ a),
+                                      GdG=float((gm * gm).sum()), trG=float(numpy.trace(gm)), nrm_a=float(numpy.linalg.norm(a)),
+                                      h=float(record["constants"]["hFactor"] * mesh.elementDiametersArray[e]))
+                        values["tau_v"] = DispatchWeak.evaluate(record["tau_formulas"]["tau_v"], **values)
+                        taus[label] = (values["tau_v"], DispatchWeak.evaluate(record["tau_formulas"]["tau_p"], **values))
+                    for which, label in enumerate(("scaled", "not_scaled")):
+                        tau_v, tau_p = taus[label]
+                        for i in range(3):
+                            row_nodes = l2g[e, i]
+                            adjoint = float(a @ grads[i])
+                            for comp in (0, 1):
+                                row = m.offset[comp + 1] + m.stride[comp + 1] * row_nodes
+                                predicted["momentum"][which][row] += tau_v * r_m[comp] * adjoint * dv[e, k]
+                                predicted["continuity"][which][row] += tau_p * r_c * eps * grads[i, comp] * dv[e, k]
+                            prow = m.offset[0] + m.stride[0] * row_nodes
+                            predicted["pressure"][which][prow] += tau_v * eps * (r_m[0] * grads[i, 0] + r_m[1] * grads[i, 1]) * dv[e, k]
+            kernel = {"momentum": residuals["all"] - residuals["no_velocity"],
+                      "continuity": residuals["all"] - residuals["no_pressure"],
+                      "pressure": residuals["all"] - residuals["projection"]}
+            for name, comps in (("momentum", (1, 2)), ("continuity", (1, 2)), ("pressure", (0,))):
+                if (name == "pressure") != (state == "constant_p"):
+                    continue
+                idx = [m.offset[ci] + m.stride[ci] * n for n in rows for ci in comps]
+                results[name] = [(float(kernel[name][r]), float(predicted[name][0][r]), float(predicted[name][1][r])) for r in idx]
+        out[variant] = results
+    c.nu_0, c.nu_1 = nu_saved
+    return out
+
+
+def main_rans2p_terms(**extra):
+    from proteus import DispatchWeak
+    outdir = _outdir("weak_terms_")
+    doc, found, ns = run_deck(outdir, **extra)
+    forms = DispatchWeak.weak_forms(found)
+    index = {model.subproblem: i for i, model in enumerate(found)}
+    m = _level(ns, index["flow"])
+    c = m.coefficients
+    rho = (c.rho_0, c.rho_1)
+    mu = (c.rho_0 * c.nu_0, c.rho_1 * c.nu_1)
+    terms = probe_rans2p_terms(m, forms["flow"]["stabilization"], rho, mu)
+    result = {"rans2p_terms": {v: {name: {"kernel": [t[0] for t in rows], "recorded": [t[1] for t in rows],
+                                          "recorded_mu_not_scaled": [t[2] for t in rows]}
+                                   for name, rows in by_name.items()} for v, by_name in terms.items()}}
+    result["rans2p_terms"]["tau"] = forms["flow"]["stabilization"]["tau"]
+    print("WEAK_TAU " + json.dumps(result), flush=True)
+
+
 def main_rans3pf(**extra):
     from proteus import DispatchWeak
     result = {}
-    outdir = tempfile.mkdtemp(prefix="weak_tau3_")
+    outdir = _outdir("weak_tau3_")
     doc, found, ns = _rans3pf_deck(outdir, "SUPG", **extra)
     index = {model.subproblem: i for i, model in enumerate(found)}
     form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
@@ -490,7 +752,7 @@ def main_rans3pf(**extra):
 
 def main_rans3pf_shock_capturing(**extra):
     from proteus import DispatchWeak
-    outdir = tempfile.mkdtemp(prefix="weak_sc3_")
+    outdir = _outdir("weak_sc3_")
     doc, found, ns = _rans3pf_deck(outdir, "residual_shock_capturing", **extra)
     index = {model.subproblem: i for i, model in enumerate(found)}
     form = DispatchWeak.weak_forms(found)["flow"]["stabilization"]
@@ -510,7 +772,7 @@ def _element_size_flow(doc):
 
 def main(edit=None):
     from proteus import DispatchWeak
-    outdir = tempfile.mkdtemp(prefix="weak_tau_")
+    outdir = _outdir("weak_tau_")
     doc, found, ns = run_deck(outdir, edit=edit)
     forms = DispatchWeak.weak_forms(found)
     index = {model.subproblem: i for i, model in enumerate(found)}
@@ -546,7 +808,11 @@ def main(edit=None):
 if __name__ == "__main__":
     {"": main,
      "--element-size": lambda: main(edit=_element_size_flow),
+     "--rans2p-terms": main_rans2p_terms,
+     "--rans2p-terms-element-size": lambda: main_rans2p_terms(edit=_element_size_flow),
      "--rans3pf": main_rans3pf,
+     "--rans3pf-terms": main_rans3pf_terms,
+     "--rans3pf-terms-element-size": lambda: main_rans3pf_terms(tau="element_size"),
      "--rans3pf-element-size": lambda: main_rans3pf(tau="element_size"),
      "--rans3pf-shock-capturing": main_rans3pf_shock_capturing,
      "--rans3pf-element-size-shock-capturing": lambda: main_rans3pf_shock_capturing(tau="element_size")}[

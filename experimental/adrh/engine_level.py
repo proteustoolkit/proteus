@@ -240,21 +240,36 @@ def _make_mcorr(adrh):
 
     heaviside_fact, dirac_fact, diffusion_fact = spec_constants()
 
+    def has_solid(d):
+        """A solid in the call: the solid's level set is not above 0 (points) or 1e-8 (nodes) everywhere (proteus's MCorr.h takes the cut-cell path
+        for every element; with none of them cut or inside, it is the plain one)."""
+        return not ((d['phi_solid'] > 0).all() and (d['phi_solid_nodes'] > 1.0e-8).all())
+
     def supported(d, useExact=0):
         why = []
-        if int(d['useExact_s']) != 0 and not (d['phi_solid_nodes'] > 1.0e-8).all():
-            why.append('useExact_s with a cut or inside solid: the solid\'s cut-cell path is proteus\'s')
         if int(useExact) != 0 and d['x_ref'].shape[0] not in (1, 3, 4, 5, 6, 7, 12, 14, 15, 24):
             why.append('useExact with %d points per element: no moment-fit instance for it' % d['x_ref'].shape[0])
-        if not (d['phi_solid'] > 0).all():
-            why.append('a solid in the domain (phi_solid <= 0): the generated mcorr states none')
+        if has_solid(d):
+            # the solid's cut-cell path (C19 close-out, item a): H_s per point (module mcorr_solid_case) in the functor `mcorr_theta_solid`, the
+            # ghost penalty on the cut faces, the active marks; MCorr.py's masking stays proteus's
+            if int(d['useExact_s']) == 0:
+                why.append('a solid with useExact_s = 0: the cut-cell path is the engine\'s only with the moment fit')
+            if int(useExact) != 0:
+                why.append('MCorr useExact together with a solid: the iterate\'s and the solid\'s moment fits in one call are proteus\'s')
+            if d['x_ref'].shape[0] not in (3, 4, 5, 6, 7):
+                why.append('a solid with %d points per element: no moment-fit instance for it' % d['x_ref'].shape[0])
+            for k in ('elementBoundaryDiameter', 'ghost_penalty_constant', 'elementBoundariesArray'):
+                if k not in d:
+                    why.append('a solid: the ghost penalty needs %s' % k)
         if float(d['useMetrics']) != 1.0:
             why.append('useMetrics != 1')
         return (not why), '; '.join(why)
 
     def refused(d, useExact=0):
         """The Jacobian's own refusal: the nodal finite-difference route of the exact Heaviside's derivative is proteus's (the design note's
-        route b); the analytic one is the engine's."""
+        route b); the analytic one is the engine's. With a solid the Jacobian needs the face CSR offsets (csrColumnOffsets_eb_u_u)."""
+        if has_solid(d) and 'csrColumnOffsets_eb_u_u' not in d:
+            return 'a solid: the ghost penalty\'s CSR offsets (csrColumnOffsets_eb_u_u) are not in the call'
         if int(useExact) != 0 and int(d.get('exact_jacobian_fd', 0)) == 1:
             return 'useExact with exact_jacobian_fd = 1 (the quadrature is exact to degree < 4 under exactJacobian auto, or fd was asked): the nodal finite-difference Jacobian is proteus\'s'
         return ''
@@ -265,9 +280,11 @@ def _make_mcorr(adrh):
         assert float(d['epsFactDiffusion']) == diffusion_fact, 'epsFactDiffusion: the deck sets %r, the spec states %r' % (d['epsFactDiffusion'], diffusion_fact)
         assert int(d['offset_u']) == 0 and int(d['stride_u']) == 1 and (d['u_l2g'] == d['mesh_l2g']).all() and (d['r_l2g'] == d['mesh_l2g']).all()
         nS = d['mesh_l2g'].shape[1] - 1
-        assert [adrh.functor_info(f, nS)['nFields'] for f in functors + exact_functors] == [3, 4, 5, 6]
+        assert [adrh.functor_info(f, nS)['nFields'] for f in functors + exact_functors + ('mcorr_theta_solid',)] == [3, 4, 5, 6, 5]
 
     def functor_of(d, useExact=0):
+        if has_solid(d):
+            return 'mcorr_theta_solid'
         return (exact_functors if int(useExact) != 0 else functors)[0 if np.all(d['q_porosity'] == 1.0) else 1]
 
     def exact_fields(d, nS, xn, ue):
@@ -279,11 +296,28 @@ def _make_mcorr(adrh):
         Hx, Dx, _ = adrh.mcorr_exact(nS, np.ascontiguousarray(xn), phi_e, xref, np.ascontiguousarray(xref[:, :nS]))
         return np.asarray(Hx), np.asarray(Dx)
 
+    solid_cache = {}
+
+    def solid_case(d):
+        """(icase (nE), H_s (nE, nQ)) of the solid at the call's points: MCorr.h's gf_s.calculate on the element's nodal phi_solid_nodes, then
+        gf_s.H(0, phi_solid) per point. Cached for the call (the residual's and the Jacobian's share it)."""
+        key = (id(d['phi_solid_nodes']), id(d['phi_solid']))
+        if solid_cache.get('key') != key or not np.array_equal(solid_cache['phi_s'], d['phi_solid_nodes']) or not np.array_equal(solid_cache['phi_q'], d['phi_solid']):
+            l2g = d['mesh_l2g']
+            nS = l2g.shape[1] - 1
+            icase, Hs = adrh.mcorr_solid_case(nS, np.ascontiguousarray(d['mesh_dof'][l2g]), np.ascontiguousarray(d['phi_solid_nodes']), l2g,
+                                              np.ascontiguousarray(d['x_ref'], dtype=np.float64), np.ascontiguousarray(d['phi_solid']), int(d['useExact_s']))
+            solid_cache.update(key=key, phi_s=np.array(d['phi_solid_nodes'], copy=True), phi_q=np.array(d['phi_solid'], copy=True),
+                               icase=np.asarray(icase), Hs=np.asarray(Hs))
+        return solid_cache['icase'], solid_cache['Hs']
+
     def fields(d, nS, xn, ue, useExact=0):
         h = _node_diameters(d)
         if int(useExact) != 0:                  # the spec's reads in order: phi (read, not used by the functor), chi_h, [theta,] H_phi_phic, D_phi_phic, h
             Hx, Dx = exact_fields(d, nS, xn, ue)
             cols = [d['q_phi'], d['q_H']] + ([d['q_porosity']] if functor_of(d, useExact) == exact_functors[1] else []) + [Hx, Dx, h]
+        elif has_solid(d):                    # the spec's reads in order: phi, chi_h, theta, Hs, h
+            cols = [d['q_phi'], d['q_H'], d['q_porosity'], solid_case(d)[1], h]
         elif functor_of(d) == functors[0]:
             cols = [d['q_phi'], d['q_H'], h]
         else:
@@ -302,20 +336,62 @@ def _make_mcorr(adrh):
         R, J = adrh.generated_galerkin(functor_of(d, useExact), nS, xn, ue, qp, d['dV_ref'], fld)
         return np.asarray(R), np.asarray(J), (xn, ue, qp, fld)
 
+    def ghost(d, nS, xn, ue):
+        """The ghost penalty on the solid's cut faces (MCorr.h's cutfem_boundaries loop): (faces, Rf (nF, 2, nD), Jf (nF, 2, nD, 2, nD))."""
+        l2g = d['mesh_l2g']
+        return adrh.mcorr_ghost(nS, xn, ue, np.ascontiguousarray(d['phi_solid_nodes']), l2g, np.ascontiguousarray(solid_case(d)[0], dtype=np.int32),
+                                d['elementBoundariesArray'], d['elementBoundaryElementsArray'],
+                                d['elementBoundaryLocalElementBoundariesArray'], d['elementBoundaryDiameter'], float(d['ghost_penalty_constant']))
+
+    def ghost_residual(d, nS, xn, ue):
+        faces, Rf, Jf = ghost(d, nS, xn, ue)
+        side = d['mesh_l2g'][d['elementBoundaryElementsArray'][faces]]            # (nF, 2, nD): the dofs of each side's element
+        _scatter(d['globalResidual'], side, Rf)
+
+    def ghost_jacobian(d, nS, xn, ue):
+        """The ghost penalty's blocks into proteus's CSR: row of (side s, dof i) + csrColumnOffsets_eb_u_u[face, s, t, i, j] (MCorr.h u_u_nz)."""
+        l2g = d['mesh_l2g']
+        nE, nD = l2g.shape
+        faces, Rf, Jf = ghost(d, nS, xn, ue)
+        if len(faces) == 0:
+            return
+        rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)
+        offs = np.asarray(d['csrColumnOffsets_eb_u_u']).reshape(-1, 2, 2, nD, nD)[faces]
+        eN = d['elementBoundaryElementsArray'][faces]                           # (nF, 2)
+        idx = rows[eN][:, :, :, None, None] + offs.transpose(0, 1, 3, 2, 4)      # (nF, s, i, t, j), the layout of Jf
+        _scatter(d['globalJacobian'], idx, Jf)
+
     def residual(d, useExact=0):
         l2g = d['mesh_l2g']
         nS = l2g.shape[1] - 1
         residual.used[functor_of(d, useExact)] = residual.used.get(functor_of(d, useExact), 0) + 1
         R, J, (xn, ue, qp, fld) = elements(d, useExact)
         _scatter(d['globalResidual'], l2g, R)
-        qu, qr, qg = adrh.generated_galerkin_points(functor_of(d, useExact), nS, xn, ue, qp, fld)
+        solid = has_solid(d)
+        if solid:
+            ghost_residual(d, nS, xn, ue)
+            # q_r is r without H_s (MCorr.h): the point outputs are the plain functor's, on the fields without H_s
+            fld = np.ascontiguousarray(np.delete(fld, 3, axis=-1))
+            functor_pts = functors[1]                  # the solid path's fields always carry theta
+        else:
+            functor_pts = functor_of(d, useExact)
+        qu, qr, qg = adrh.generated_galerkin_points(functor_pts, nS, xn, ue, qp, fld)
         d['q_u'][:] = np.asarray(qu).reshape(d['q_u'].shape)
         d['q_r'][:] = np.asarray(qr).reshape(d['q_r'].shape)
         qg = np.asarray(qg)
         norm = np.sqrt(1.0e-8 + (qg * qg).sum(axis=-1))                  # MCorr.h's q_n: grad u / sqrt(1e-8 + |grad u|^2)
         d['q_n'][..., :nS] = qg / norm[..., None]
-        for key in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
-            d[key][:] = 1
+        if solid:
+            icase = solid_case(d)[0]
+            active = (icase == 0) | (icase == 1)
+            d['isActiveElement'][:] = active.astype(d['isActiveElement'].dtype)
+            d['isActiveR'][:] = 0
+            d['isActiveDOF'][:] = 0
+            d['isActiveR'][l2g[active].ravel()] = 1.0          # offset_u 0, stride_u 1 (check_configuration)
+            d['isActiveDOF'][l2g[active].ravel()] = 1.0
+        else:
+            for key in ('isActiveR', 'isActiveDOF', 'isActiveElement'):
+                d[key][:] = 1
         # the trace on the exterior faces and its normalized gradient (MCorr.py adds them to NCLS's): the same two numbers every
         # level-set model hands on, from the helper RDLS's faces use (grad u / sqrt(1e-8 + |grad u|^2))
         nExt = int(d['nExteriorElementBoundaries_global'])
@@ -330,10 +406,12 @@ def _make_mcorr(adrh):
     def jacobian(d, useExact=0):
         l2g = d['mesh_l2g']
         nE, nD = l2g.shape
-        J = elements(d, useExact)[1]
+        _, J, (xn, ue, qp, fld) = elements(d, useExact)
         rows = np.asarray(d['csrRowIndeces_u_u']).reshape(nE, nD)
         cols = np.asarray(d['csrColumnOffsets_u_u']).reshape(nE, nD, nD)
         _csr_add(d['globalJacobian'], rows, cols, J)
+        if has_solid(d):
+            ghost_jacobian(d, nD - 1, xn, ue)
 
     residual.supported = jacobian.supported = supported
     residual.used = {}          # the functors that answered a residual call, and how many times

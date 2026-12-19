@@ -121,13 +121,44 @@ def stabilization_of(doc, discretization):
     return (weak.get("stabilization_method") or "none").strip().lower()
 
 
+def stabilization_words(doc, discretization):
+    """The ``metric`` (``reference`` | ``equilateral``) and ``tau`` (``metric`` | ``element_size``) a spec states for the
+    stabilization of one discretization, as the keyword arguments of ``ADRProblem.run``/``emit_pn``/``weak.derive``:
+    ``{}`` when it states neither, so an unstated word changes nothing (the solver's own default, bitwise). They are read
+    from the ``stabilization`` block of the weak form the entry solves, else of the entry itself; a word stated in both
+    with two values, or one that is not a word of Proteus (``SubgridError.METRICS``, ``ADRProblem.TAUS``), is a ValueError
+    that names it."""
+    from ymf import closure
+    from proteus.ADRProblem import TAUS
+    from proteus.SubgridError import METRICS
+    name = discretization.get("name", "?")
+    weak = closure.used_weak_form(doc, discretization) or {}
+    allowed = {"metric": METRICS, "tau": TAUS}
+    words = {}
+    for where, block in (("weak form %s" % weak.get("label", "?"), weak.get("stabilization")),
+                         ("%s" % name, discretization.get("stabilization"))):
+        if not isinstance(block, dict):
+            continue                      # a bare method word, or none: no words to read
+        for key, choices in allowed.items():
+            if key not in block:
+                continue
+            word = str(block[key])
+            if word not in choices:
+                raise ValueError("%s: stabilization.%s %r is not one of %s" % (where, key, word, ", ".join(choices)))
+            if words.get(key, word) != word:
+                raise ValueError("%s states stabilization.%s %s, and the weak form %s: %s"
+                                 % (name, key, word, weak.get("label", "?"), words[key]))
+            words[key] = word
+    return words
+
+
 def weak_record(doc, problem, entry, env=None):
     """``(record, disagreements)``: the weak form Proteus solves for one discretization, as ``discrete_to_weak``
     holds it (without ``by``), and what the input's own weak form for it states that differs (empty if it states
     none, or agrees)."""
     from ymf import closure
     from . import weak
-    derived = weak.derive(doc, problem, stabilization_of(doc, entry))
+    derived = weak.derive(doc, problem, stabilization_of(doc, entry), **stabilization_words(doc, entry))
     given = closure.used_weak_form(doc, entry)
     record = {"weak_form": derived}
     if given is not None:
@@ -223,7 +254,9 @@ def run_arguments(doc, problem, name, realization):
             "linear_solver": solver.get("linear_solver"),
             "petsc_options": solver.get("petsc_options"),
             # the degree the spec states for the element and facet rules; absent, 2k + 2
-            "quadrature": (entry.get("quadrature") or {}).get("degree")}
+            "quadrature": (entry.get("quadrature") or {}).get("degree"),
+            # the metric and tau words the spec states (none stated: none passed, the solver's defaults)
+            **stabilization_words(doc, entry)}
 
 
 def emit(doc, problem, name, realization, outdir, files, key, archive, base=None):
@@ -578,6 +611,10 @@ def blockers(doc, problem, entry, stale_ok=False):
         # branch's name
         return ["%s: its weak form needs %s stabilization, which Proteus does not "
                 "wire up yet (have %s)" % (name, method, ", ".join(STABILIZATIONS))]
+    from proteus.Dispatch import advecting_velocity_blocker
+    stated = advecting_velocity_blocker(entry)
+    if stated:
+        return stated
     spaces = element_spaces(problem, entry.get("finite_element") or {})
     solver = entry.get("solver") or {}
     try:
@@ -702,7 +739,7 @@ def _run(args, prog, mesh_only, comm):
     from ymf import closure
     from ymf.cli import archive2xmf
     from ymf.archive import is_archive_text
-    from ymf.symbolic import adr_problem
+    from ymf.symbolic import SymbolicError, adr_problem
 
     with open(args.input, encoding="utf-8") as f:
         input_is_archive = is_archive_text(f.read())
@@ -806,7 +843,16 @@ def _run(args, prog, mesh_only, comm):
     if not others:
         return _finish(args, comm, archive, doc, outputs, new, refused, outdir)
 
-    problem = adr_problem(doc)
+    try:
+        problem = adr_problem(doc)
+    except SymbolicError as e:
+        # a word one ADR system does not run (``only``, ``trace``, a vector's normal or tangential part): said as
+        # every other refusal is, before anything runs, not as a traceback
+        print("\n%s: %s cannot close, so nothing was run:\n  %s: %s" % (
+            prog, "this discretization" if len(others) == 1 else "these discretizations", ", ".join(others), e),
+            file=sys.stderr)
+        print("Choose the branches with --discretization that can run.", file=sys.stderr)
+        return 2
     print("unknowns: %s" % ", ".join("%s (%s)" % (n, ", ".join(c))
                                     for n, c in problem["unknowns"].items()))
     selected = others

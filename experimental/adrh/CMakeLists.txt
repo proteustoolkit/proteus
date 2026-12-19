@@ -121,6 +121,9 @@ adrh_test(gen_vms_test adrh_gen vms_test.py)
 # hand-written faces and proteus's global arrays on the same fixture, every flag combination, `form`/`penalty` variants, 3D, and what
 # the generator says where it cannot generate them
 adrh_test(gen_faces_test adrh_gen faces_test.py)
+# RANS2P in 3D (the engine plan's E2): the hand-written and the generated flow functor against proteus's RANS2P.h on the 3D dam break
+# (rans2p3d_damBreak_he0.4.npz, vof_capture.py model=rans2p case=3d)
+adrh_test(gen_rans2p3d_test adrh_gen rans2p3d_test.py)
 # RDLS and MCorr generated in the real run: engine_level.py's residual and Jacobian calls (the generated rdls_proteus functor + the pin,
 # the generated mcorr functor + its point outputs) against proteus's kernels on the RDLS and MCorr fixtures, and what the engine refuses
 adrh_test(gen_engine_level_test adrh_gen engine_level_test.py)
