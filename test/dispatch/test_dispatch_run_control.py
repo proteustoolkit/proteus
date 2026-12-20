@@ -193,7 +193,7 @@ def test_the_petsc_file_and_command_line_reach_petscs_options_database(tmp_path)
     done = subprocess.run(
         [sys.executable, "-c", code, os.path.join(HERE, "dambreak_short.ymf"), "--outdir", str(tmp_path / "out"),
          "--discretization", DISC, "-H", "-O", str(options_file), "-P", "-c5r1_both 2"],
-        capture_output=True, text=True, cwd=str(tmp_path))
+        capture_output=True, text=True, cwd=str(tmp_path), timeout=600)
     assert "GOT 3 2" in done.stdout, done.stdout[-1500:] + done.stderr[-1500:]
 
 
