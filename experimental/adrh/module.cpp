@@ -92,6 +92,9 @@ template <int nS> using NCLSFunctor = adrh::NCLSCoefficients<nS>;
 #include <string>
 
 namespace py = pybind11;
+#ifdef ADRH_GENERATED
+void register_driver(py::module_ &m);          // driver.cpp (C18 E1: the scalar models' C++ driver)
+#endif
 using Arr = py::array_t<double, py::array::c_style | py::array::forcecast>;
 using IArrTop = py::array_t<int, py::array::c_style | py::array::forcecast>;
 
@@ -287,6 +290,9 @@ py::object withGenerated(const std::string &kernel, F &&f)
 
 PYBIND11_MODULE(ADRH_MODULE_NAME, m)
 {
+#ifdef ADRH_GENERATED
+  register_driver(m);
+#endif
   // exterior faces of the advection-diffusion sine problem in nd = 2 (segments) or 3 (triangles) dimensions, for the
   // space "p1" or "p2"; faceKind (nF) per face: 1 = flux face (diffusive flux given, advection by the interior value on
   // outflow), 2 = flux face with the advective flux given too, 3 = weak Dirichlet (penalty_constant / h^penalty_power,

@@ -101,15 +101,121 @@ def merged(residual_args, jacobian_args):
     return Merged(residual_args, jacobian_args)
 
 
-def make(adrh, name, tau_lag=False, reference=False):
-    """(residual, jacobian) for the sub-problem `name`; see the module docstring."""
+class _Clock(object):
+    """Seconds spent in the C++ driver's calls (engine_run.py reports it as `time_<model>_generated`)."""
+    seconds = 0.0
+
+
+def make(adrh, name, tau_lag=False, reference=False, cxx=None):
+    """(residual, jacobian) for the sub-problem `name`; see the module docstring. The C++ driver (module `adrh.driver`, driver.cpp)
+    answers the plain calls: no solid in the domain, no useExact, no elliptic redistancing. A call outside that is answered by the
+    numpy layers (engine_scalar.py, engine_level.py), whose `supported` still decides whether the engine answers at all. With
+    `cxx=False` (or ENGINE_DRIVER=numpy, or a module without `driver`) everything is the numpy layers'."""
+    if name not in ('vof', 'ncls', 'rdls', 'mcorr'):
+        raise ValueError("no engine model '%s' (vof, ncls, rdls, mcorr)" % name)
     if name in ('vof', 'ncls'):
         import engine_scalar
-        return engine_scalar.make(adrh, name, tau_lag=tau_lag, reference=reference)
-    if name in ('rdls', 'mcorr'):
+        legacy = engine_scalar.make(adrh, name, tau_lag=tau_lag, reference=reference)
+    else:
         import engine_level
-        return engine_level.make(adrh, name)
-    raise ValueError("no engine model '%s' (vof, ncls, rdls, mcorr)" % name)
+        legacy = engine_level.make(adrh, name)
+    import os
+    if cxx is None:
+        cxx = hasattr(adrh, 'driver') and os.environ.get('ENGINE_DRIVER', 'cxx') != 'numpy'
+    if not cxx or reference:
+        return legacy
+    return _cxx(adrh, name, tau_lag, legacy)
+
+
+def _cxx(adrh, name, tau_lag, legacy):
+    lres, ljac = legacy
+    clock = _Clock()
+    clock.seconds = 0.0
+    used = getattr(lres, 'used', None)
+    if used is None:
+        used = {}                      # the functors that answered a residual call, and how many times
+
+    def nspace(d):
+        return d['mesh_l2g'].shape[1] - 1
+
+    if name in ('vof', 'ncls'):
+        lag = lres.lag
+        buf = {}
+
+        def run(d, jac):
+            nS = nspace(d)
+            fn = lres.configure(d)
+            params = {}
+            if tau_lag:
+                if jac:
+                    params['aLast'] = lag.last
+                else:
+                    shape = (d['mesh_l2g'].shape[0], d['dV_ref'].shape[0], nS)
+                    if buf.get('a') is None or buf['a'].shape != shape:
+                        buf['a'] = np.zeros(shape)
+                    if lag.last is None:          # before the first step there is no previous level: its own a (one extra call, once)
+                        r0 = np.array(d['globalResidual'], copy=True)           # the priming call adds to it: undone below
+                        adrh.driver(name, False, fn, nS, d, {'aLast': np.ones(shape), 'aOut': buf['a']})
+                        d['globalResidual'][:] = r0
+                        lag.now = np.array(buf['a'], copy=True)
+                        lag.last = np.array(lag.now, copy=True)
+                    params['aLast'], params['aOut'] = lag.last, buf['a']
+            adrh.driver(name, jac, fn, nS, d, params)
+            if tau_lag and not jac:
+                lag.now = buf['a']
+            return fn
+
+        def residual(d, *extra):
+            if lres.solid_on(d):
+                return lres(d, *extra)
+            fn = run_timed(d, False)
+            used[fn] = used.get(fn, 0) + 1
+
+        def jacobian(d, *extra):
+            if lres.solid_on(d):
+                return ljac(d, *extra)
+            run_timed(d, True)
+    else:
+        def plain(d, extra):
+            useExact = int(extra[0]) if extra else 0
+            if useExact != 0:
+                return False
+            return not (name == 'mcorr' and lres.has_solid(d))
+
+        def run(d, jac, extra):
+            nS = nspace(d)
+            lres.configure(d)
+            fn = lres.functor_of(d, 0)
+            params = {'epsFact': lres.eps_fact} if name == 'rdls' else {}
+            adrh.driver(name, jac, fn, nS, d, params)
+            return fn
+
+        def residual(d, *extra):
+            if not plain(d, extra):
+                return lres(d, *extra)
+            fn = run_timed(d, False, extra)
+            used[fn] = used.get(fn, 0) + 1
+
+        def jacobian(d, *extra):
+            if not plain(d, extra):
+                return ljac(d, *extra)
+            run_timed(d, True, extra)
+
+    def run_timed(d, jac, extra=()):
+        t0 = time.perf_counter()
+        try:
+            return run(d, jac, extra) if name in ('rdls', 'mcorr') else run(d, jac)
+        finally:
+            clock.seconds += time.perf_counter() - t0
+
+    residual.supported, jacobian.supported = lres.supported, ljac.supported
+    if hasattr(ljac, 'refused'):
+        jacobian.refused = ljac.refused
+    residual.used = used
+    if name in ('vof', 'ncls'):
+        residual.lag = lres.lag
+    residual.clock = clock
+    return residual, jacobian
 
 
 def new_stats():

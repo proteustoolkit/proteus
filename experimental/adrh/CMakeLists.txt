@@ -39,7 +39,7 @@ if(ADRH_KOKKOS)
 endif()
 
 function(adrh_module target source)
-  pybind11_add_module(${target} ${source})
+  pybind11_add_module(${target} ${source} ${ARGN})
   set_target_properties(${target} PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -52,7 +52,7 @@ endfunction()
 adrh_module(adrh_proto module.cpp)
 target_compile_features(adrh_proto PRIVATE cxx_std_17)
 # the same module with the VOF and NCLS functors generated from ymf's dam break specs (generated.h; generator/regenerate.sh)
-adrh_module(adrh_gen module.cpp)
+adrh_module(adrh_gen module.cpp driver.cpp)
 target_compile_features(adrh_gen PRIVATE cxx_std_17)
 target_compile_definitions(adrh_gen PRIVATE ADRH_GENERATED)
 
