@@ -40,6 +40,7 @@ import importlib      # noqa: E402
 
 adrh = importlib.import_module(os.environ['ADRH_MODULE'])
 import engine_level   # noqa: E402
+import engine_driver  # noqa: E402
 
 ok_all = True
 
@@ -97,7 +98,7 @@ def newton_step(a, res, jac, u_dof, nN, rowptr, colind):
 def rdls():
     print('RDLS: generated rdls_proteus + pin vs proteus, damBreak he=0.05 fixture')
     d = dict(np.load(os.path.join(HERE, 'rdls_damBreak_he0.05.npz')))
-    res, jac = engine_level.make(adrh, 'rdls')
+    res, jac = engine_driver.make(adrh, 'rdls')
     d['useTimeIntegration'] = 0
     nN = d['mesh_dof'].shape[0]
     outs = ('q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'q_dH', 'ebqe_u', 'ebqe_n')
@@ -143,7 +144,7 @@ def rdls():
     for key, val in (('epsFact_redist', 0.5), ('backgroundDiffusionFactor', 0.02), ('shockCapturingDiffusion', 0.5)):
         b = arguments(d, d['u_dof'], outs)
         b[key] = val
-        fresh, _ = engine_level.make(adrh, 'rdls')
+        fresh, _ = engine_driver.make(adrh, 'rdls')
         try:
             fresh(b, 0)
             failed = False
@@ -166,7 +167,7 @@ def mcorr():
               'elementBoundaryLocalElementBoundariesArray', 'dS_ref'):
         assert (r_fix['mesh_l2g'] == d['mesh_l2g']).all()
         d[k] = r_fix[k]
-    res, jac = engine_level.make(adrh, 'mcorr')
+    res, jac = engine_driver.make(adrh, 'mcorr')
     nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
     nExt = len(d['exteriorElementBoundariesArray'])
     outs = ('q_u', 'q_r', 'q_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')
@@ -230,7 +231,7 @@ def mcorr():
         b = arguments(d, d['u_dof'], outs)
         b[key] = val
         b['ebqe_u'], b['ebqe_n'] = a['ebqe_u'], a['ebqe_n']
-        fresh, _ = engine_level.make(adrh, 'mcorr')
+        fresh, _ = engine_driver.make(adrh, 'mcorr')
         try:
             fresh(b, 0)
             failed = False
@@ -243,7 +244,7 @@ def mcorr_exact():
     print('MCorr useExact: generated mcorr_exact vs proteus, damBreak he=0.05 fixture (order 6, 12 points, exactJacobian auto = analytic)')
     d = dict(np.load(os.path.join(HERE, 'mcorr_exact_damBreak_he0.05.npz')))
     assert int(d['useExact']) == 1 and int(d['exact_jacobian_fd']) == 0 and d['x_ref'].shape[0] == 12
-    res, jac = engine_level.make(adrh, 'mcorr')
+    res, jac = engine_driver.make(adrh, 'mcorr')
     nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
     nExt = len(d['exteriorElementBoundariesArray'])
     outs = ('q_u', 'q_r', 'q_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')
@@ -394,7 +395,7 @@ def mcorr_exact_porous_3d():
     print('MCorr useExact + porosity in 3D: generated mcorr_theta_exact vs proteus, damBreakLevelSet3D he=0.5 fixture (porosity 0.7..1.0 in x, order 6, 24 points)')
     d = dict(np.load(os.path.join(HERE, 'mcorr_exact_porous_damBreak3D_he0.5.npz')))
     assert int(d['useExact']) == 1 and int(d['exact_jacobian_fd']) == 0 and d['x_ref'].shape[0] == 24
-    res, jac = engine_level.make(adrh, 'mcorr')
+    res, jac = engine_driver.make(adrh, 'mcorr')
     nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
     assert nS == 3 and d['q_porosity'].min() < 0.8
     nExt = len(d['exteriorElementBoundariesArray'])
@@ -559,7 +560,7 @@ def mcorr_solid():
     r_fix = dict(np.load(os.path.join(HERE, 'rdls_damBreak_he0.05.npz')))
     for k in ('u_trial_trace_ref', 'exteriorElementBoundariesArray', 'dS_ref'):
         d[k] = r_fix[k]
-    res, jac = engine_level.make(adrh, 'mcorr')
+    res, jac = engine_driver.make(adrh, 'mcorr')
     nN, nS = d['mesh_dof'].shape[0], d['mesh_l2g'].shape[1] - 1
     nExt = len(d['exteriorElementBoundariesArray'])
     outs = ('q_u', 'q_r', 'q_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')

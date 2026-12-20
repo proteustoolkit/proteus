@@ -127,6 +127,8 @@ adrh_test(gen_rans2p3d_test adrh_gen rans2p3d_test.py)
 # RDLS and MCorr generated in the real run: engine_level.py's residual and Jacobian calls (the generated rdls_proteus functor + the pin,
 # the generated mcorr functor + its point outputs) against proteus's kernels on the RDLS and MCorr fixtures, and what the engine refuses
 adrh_test(gen_engine_level_test adrh_gen engine_level_test.py)
+# VOF and NCLS answered by the C++ driver (driver.cpp) against proteus's kernels on the damBreak fixtures and against the numpy layer
+adrh_test(gen_engine_driver_test adrh_gen engine_driver_test.py)
 if(tests_kokkos)
   # the Kokkos kernels reproduce the host kernels' bits (golden.py's inputs are fixed)
   adrh_test(kokkos_matches_host adrh_proto golden.py against adrh_kokkos)

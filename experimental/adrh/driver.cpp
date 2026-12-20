@@ -45,6 +45,9 @@ namespace
 {
 using adrh::P1Simplex;
 
+inline bool isF64(const py::array &a) { return a.dtype().kind() == 'f' && a.itemsize() == 8; }
+inline bool isI32(const py::array &a) { return a.dtype().kind() == 'i' && a.itemsize() == 4; }
+
 // ---- argument access --------------------------------------------------------------------------------------------------------
 // An index array of either width (proteus's mesh and CSR index types are 32 or 64 bits wide).
 struct Idx
@@ -100,7 +103,7 @@ class Args
   {
     py::object o = raw(key);
     py::array a = py::reinterpret_borrow<py::array>(o);
-    if (!py::isinstance<py::array>(o) || !a.dtype().is(py::dtype::of<double>()) || !(a.flags() & py::array::c_style))
+    if (!py::isinstance<py::array>(o) || !isF64(a) || !(a.flags() & py::array::c_style))
       throw std::invalid_argument(std::string("'") + key + "' must be a C-contiguous float64 array");
     if (shape) shape->assign(a.shape(), a.shape() + a.ndim());
     return static_cast<double *>(a.mutable_data());
@@ -117,7 +120,7 @@ class Args
   {
     py::object o = raw(key);
     py::array a = py::reinterpret_borrow<py::array>(o);
-    if (!py::isinstance<py::array>(o) || !a.dtype().is(py::dtype::of<std::int32_t>()) || !(a.flags() & py::array::c_style))
+    if (!py::isinstance<py::array>(o) || !isI32(a) || !(a.flags() & py::array::c_style))
       throw std::invalid_argument(std::string("'") + key + "' must be a C-contiguous int32 array");
     return static_cast<const int *>(a.data());
   }
@@ -128,8 +131,8 @@ class Args
     if (!py::isinstance<py::array>(o) || !(a.flags() & py::array::c_style)) throw std::invalid_argument(std::string("'") + key + "' must be a C-contiguous index array");
     Idx r;
     r.p = a.data();
-    if (a.dtype().is(py::dtype::of<std::int32_t>())) r.wide = false;
-    else if (a.dtype().is(py::dtype::of<std::int64_t>())) r.wide = true;
+    if (isI32(a)) r.wide = false;
+    else if (a.dtype().kind() == 'i' && a.itemsize() == 8) r.wide = true;
     else throw std::invalid_argument(std::string("'") + key + "' must be int32 or int64");
     return r;
   }
@@ -302,8 +305,8 @@ bool allOnes(const double *a, std::size_t n)
 }
 
 // ---- VOF and NCLS: the scalar SUPG element template, the functor's face kernel ------------------------------------------------
-template <class C, class S>
-void scalarModel(bool ncls, bool jac, py::object dObj, const double *aLast, double *aOut)
+template <class C, class S, bool jac>
+void scalarModel(bool ncls, py::object dObj, const double *aLast, double *aOut)
 {
   constexpr int nS = S::nS, nD = S::nDOF, nF = C::nFields;
   // fields = the velocity (nS), then the porosity when the functor reads one
@@ -362,7 +365,7 @@ void scalarModel(bool ncls, bool jac, py::object dObj, const double *aLast, doub
     }
     double *ndp = jac ? ndS.data() : qNd + (std::size_t)e * nQ;
     double *cflp = jac ? cflS.data() : qCfl + (std::size_t)e * nQ;
-    adrh::scalarSUPGElement<C, S>(C(), P, X, ue, nQ, c.qp.data(), c.dV_ref, fld.data(), beta + (std::size_t)e * nQ, nuLast + (std::size_t)e * nQ,
+    adrh::scalarSUPGElement<C, S, !jac, jac>(C(), P, X, ue, nQ, c.qp.data(), c.dV_ref, fld.data(), beta + (std::size_t)e * nQ, nuLast + (std::size_t)e * nQ,
                                   he[e], Re, Je, ndp, cflp, aLast ? aLast + (std::size_t)e * nQ * nS : nullptr,
                                   aOut ? aOut + (std::size_t)e * nQ * nS : nullptr, nullptr);
     if (jac) c.scatterJ(e, Je);
@@ -444,8 +447,8 @@ void scalarModel(bool ncls, bool jac, py::object dObj, const double *aLast, doub
 }
 
 // ---- RDLS: the SUPG template with the Hamiltonian S |grad u|, the interface pin, the trace faces ----------------------------------
-template <class C, class S>
-void rdlsModel(bool jac, py::object dObj, const double *aLast, int lastStride, double epsFact)
+template <class C, class S, bool jac>
+void rdlsModel(py::object dObj, const double *aLast, int lastStride, double epsFact)
 {
   constexpr int nS = S::nS, nD = S::nDOF, nF = C::nFields;
   static_assert(nF == 3, "RDLS's functor reads (phi, h_phi, h_e)");
@@ -487,7 +490,7 @@ void rdlsModel(bool jac, py::object dObj, const double *aLast, int lastStride, d
         for (int I = 0; I < nS; ++I) aLastS[q * nS + I] = qdHlast[(std::size_t)(e * nQ + q) * lastS + I];
     double *ndp = jac ? ndS.data() : qNd + (std::size_t)e * nQ;
     double *cflp = jac ? cflS.data() : qCfl + (std::size_t)e * nQ;
-    adrh::scalarSUPGElement<C, S>(C(), P, X, ue, nQ, c.qp.data(), c.dV_ref, fld.data(), zero.data(), zero.data(), he[e], Re, Je, ndp, cflp,
+    adrh::scalarSUPGElement<C, S, !jac, jac>(C(), P, X, ue, nQ, c.qp.data(), c.dV_ref, fld.data(), zero.data(), zero.data(), he[e], Re, Je, ndp, cflp,
                                   qdHlast ? aLastS.data() : nullptr, aOutS.data(), nullptr);
     // the pin: eps is the element's value at its LAST quadrature point (RDLS.h reuses the loop variable)
     for (int j = 0; j < nD; ++j) uLastE[j] = uLastBC[c.mesh_l2g[(std::size_t)e * nD + j]];
@@ -527,8 +530,8 @@ void rdlsModel(bool jac, py::object dObj, const double *aLast, int lastStride, d
 }
 
 // ---- MCorr: the Galerkin functor on the generic element kernel, the point outputs, the trace faces ----------------------------
-template <class C, class S>
-void mcorrModel(bool jac, py::object dObj)
+template <class C, class S, bool jac>
+void mcorrModel(py::object dObj)
 {
   constexpr int nS = S::nS, nD = S::nDOF, nF = C::nFields;
   constexpr bool porous = (nF == 4);
@@ -564,7 +567,7 @@ void mcorrModel(bool jac, py::object dObj)
     C coef;
     coef.fields = fld.data();
     coef.nQ = nQ;
-    adrh::elementKernelSpace<C, S>(coef, 1, nQ, X, ue, nullptr, c.qp.data(), c.dV_ref, 0.0, 0.0, Re, Je);
+    adrh::elementSpaceOne<C, S, !jac, jac>(coef, X, ue, nullptr, nQ, c.qp.data(), c.dV_ref, 0.0, 0.0, Re, Je, 0);
     if (jac) c.scatterJ(e, Je);
     else
     {
@@ -655,19 +658,19 @@ void driveDim(const std::string &model, bool jac, const std::string &kernel, py:
       if constexpr (galerkin)
       {
         if (model != "mcorr") throw std::invalid_argument("functor '" + kernel + "' is not a " + model + " functor");
-        if constexpr (C::nFields == 3 || C::nFields == 4) mcorrModel<C, S>(jac, d);
+        if constexpr (C::nFields == 3 || C::nFields == 4) (jac ? mcorrModel<C, S, true>(d) : mcorrModel<C, S, false>(d));
         else throw std::invalid_argument("MCorr functor '" + kernel + "': unsupported fields");
       }
       else
       {
         if (model == "vof" || model == "ncls")
         {
-          if constexpr (C::nFields == nS || C::nFields == nS + 1) scalarModel<C, S>(model == "ncls", jac, d, aLast, aOut);
+          if constexpr (C::nFields == nS || C::nFields == nS + 1) (jac ? scalarModel<C, S, true>(model == "ncls", d, aLast, aOut) : scalarModel<C, S, false>(model == "ncls", d, aLast, aOut));
           else throw std::invalid_argument("functor '" + kernel + "' is not a " + model + " functor");
         }
         else if (model == "rdls")
         {
-          if constexpr (C::nFields == 3) rdlsModel<C, S>(jac, d, aLast, lastStride, epsFact);
+          if constexpr (C::nFields == 3) (jac ? rdlsModel<C, S, true>(d, aLast, lastStride, epsFact) : rdlsModel<C, S, false>(d, aLast, lastStride, epsFact));
           else throw std::invalid_argument("functor '" + kernel + "' is not an rdls functor");
         }
         else throw std::invalid_argument("model '" + model + "' has no SUPG driver");
@@ -689,13 +692,13 @@ void register_driver(py::module_ &m)
         if (params.contains("aLast") && !params["aLast"].is_none())
         {
           aLastA = py::reinterpret_borrow<py::array>(params["aLast"]);
-          if (!aLastA.dtype().is(py::dtype::of<double>()) || !(aLastA.flags() & py::array::c_style)) throw std::invalid_argument("aLast must be C-contiguous float64");
+          if (!isF64(aLastA) || !(aLastA.flags() & py::array::c_style)) throw std::invalid_argument("aLast must be C-contiguous float64");
           aLast = static_cast<const double *>(aLastA.data());
         }
         if (params.contains("aOut") && !params["aOut"].is_none())
         {
           aOutA = py::reinterpret_borrow<py::array>(params["aOut"]);
-          if (!aOutA.dtype().is(py::dtype::of<double>()) || !(aOutA.flags() & py::array::c_style)) throw std::invalid_argument("aOut must be C-contiguous float64");
+          if (!isF64(aOutA) || !(aOutA.flags() & py::array::c_style)) throw std::invalid_argument("aOut must be C-contiguous float64");
           aOut = static_cast<double *>(aOutA.mutable_data());
         }
         // RDLS's lag input is q_dH_last (nE, nQ, 3), taken from the call's arguments

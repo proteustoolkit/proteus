@@ -24,6 +24,7 @@
 #include <type_traits>
 #include "portable.h"
 #include "spaces.h"
+#include "affine.h"
 
 namespace adrh
 {
@@ -116,7 +117,18 @@ namespace adrh
   // h the element diameter (cfl only). R (nDOF), J (nDOF, nDOF), numDiff (nQ), cfl (nQ) out.
   // aLast (nQ, nS): the previous time level's a = df + dH at the points, read only when P.lag_tau; aOut (nQ, nS): this call's a (what a
   // lagging driver keeps as aLast for the next step), written when not null. With lag_tau the Jacobian does not differentiate tau.
-  template <class Coefficients, class Space>
+  // x^e for the exponents the shock-capturing viscosity uses (1 - beta and beta - 1 with beta = 1 in every deck): pow(x, 1) = x and
+  // pow(x, 0) = 1 exactly, so the shortcut returns the same bits as the libm call it replaces.
+  ADRH_FN ADRH_FORCE_INLINE double powShortcut(double x, double e)
+  {
+    if (e == 1.0) return x;
+    if (e == 0.0) return 1.0;
+    return std::pow(x, e);
+  }
+
+  // kR / kJ: the residual and/or the Jacobian are assembled (a residual call needs no Jacobian and a Jacobian call no residual; the
+  // point outputs numDiff and cfl are always computed). R and J are written only when asked for.
+  template <class Coefficients, class Space, bool kR = true, bool kJ = true>
   ADRH_FN ADRH_FORCE_INLINE void scalarSUPGElement(const Coefficients &C, const SUPGParameters &P, const double *X, const double *ue,
                                                   int nQ, const double *qp, const double *qw, const double *fields,
                                                   const double *beta, const double *numDiffLast, double h,
@@ -129,9 +141,25 @@ namespace adrh
     ScalarTerms<nS> T;
     double Rloc[nD] = {};
     double Jloc[nD][nD] = {};
+    constexpr bool kAffine = IsAffineSpace<Space>::value;
+    double Gm[nS][nS] = {}, G_dd_G = 0.0;
     for (int q = 0; q < nQ; ++q)
     {
-      G.compute(X, qp + q * nS);
+      if constexpr (kAffine)
+      {
+        if (q == 0) G.compute(X, qp);
+        else
+        {
+          double gwUnused[nD][nS];
+          Space::basis(qp + q * nS, G.w, gwUnused);
+          for (int I = 0; I < 3; ++I)
+          {
+            G.x[I] = 0.0;
+            for (int b = 0; b < nD; ++b) G.x[I] += G.w[b] * X[b * 3 + I];
+          }
+        }
+      }
+      else G.compute(X, qp + q * nS);
       const double *w = G.w;
       const auto &gw = G.gw;
       // hs (nQ), when given, is the solid's H_s at the point (VOF.h: H_s multiplies the mass, advection, subgrid and shock-capturing integrands
@@ -165,15 +193,18 @@ namespace adrh
       double aTau[nS];
       for (int I = 0; I < nS; ++I) aTau[I] = (P.lag_tau && aLast) ? aLast[q * nS + I] : a[I];
       // the metric tensor G = Jinv^T Jinv (CompKernel calculateG)
-      double Gm[nS][nS], G_dd_G = 0.0;
-      for (int I = 0; I < nS; ++I)
-        for (int K = 0; K < nS; ++K)
-        {
-          Gm[I][K] = 0.0;
-          for (int L = 0; L < nS; ++L) Gm[I][K] += G.Jinv[L][I] * G.Jinv[L][K];
-        }
-      for (int I = 0; I < nS; ++I)
-        for (int K = 0; K < nS; ++K) G_dd_G += Gm[I][K] * Gm[I][K];
+      if (!kAffine || q == 0)
+      {
+        G_dd_G = 0.0;
+        for (int I = 0; I < nS; ++I)
+          for (int K = 0; K < nS; ++K)
+          {
+            Gm[I][K] = 0.0;
+            for (int L = 0; L < nS; ++L) Gm[I][K] += G.Jinv[L][I] * G.Jinv[L][K];
+          }
+        for (int I = 0; I < nS; ++I)
+          for (int K = 0; K < nS; ++K) G_dd_G += Gm[I][K] * Gm[I][K];
+      }
       double vGv = 0.0, nrm_v = 0.0, dfgu = 0.0, guGgu = 0.0;
       for (int I = 0; I < nS; ++I)
       {
@@ -195,7 +226,7 @@ namespace adrh
       // exact Jacobian through a(grad u) = dH (hasDDH, exactJacobian): B gw_j = ddH gw_j, gu . B gw_j and a G B gw_j per node
       constexpr bool exactSlot = Flag_hasDDH<Coefficients>::value;
       double gubgw[nD], aGBgw[nD], gwBgw[nD][nD];
-      if constexpr (exactSlot)
+      if constexpr (exactSlot && kJ)
         if (P.exactJacobian)
         {
           double aG[nS];
@@ -227,8 +258,8 @@ namespace adrh
       {
         const double h1 = 1.0 / std::sqrt(guGgu + 1.0e-12);
         const double h2 = 1.0 / (P.sc_uref * std::sqrt(G_dd_G + 1.0e-12));
-        numDiff[q] = P.sc_c * std::fabs(pdeResidual - P.sc_drop_time * m_t) * std::pow(h1, 2.0 - P.sc_beta) *
-                     std::pow(h2, P.sc_beta - 1.0);
+        numDiff[q] = P.sc_c * std::fabs(pdeResidual - P.sc_drop_time * m_t) * powShortcut(h1, 2.0 - P.sc_beta) *
+                     powShortcut(h2, P.sc_beta - 1.0);
       }
       double nu = P.lag_sc ? numDiffLast[q] : numDiff[q];
       if constexpr (Coefficients::hasR) nu += T.nuExtra;
@@ -256,7 +287,8 @@ namespace adrh
         if constexpr (Coefficients::hasH) weak += T.H * w[i] * dV;
         if constexpr (Coefficients::hasR) weak += T.r * w[i] * dV;
         if constexpr (Flag_hasA<Coefficients>::value) weak += T.ad * gugw * dV;
-        Rloc[i] += weak + subgridError * Lstar[i] + nu * gugw * dV;
+        if constexpr (kR) Rloc[i] += weak + subgridError * Lstar[i] + nu * gugw * dV;
+        if constexpr (kJ)
         for (int j = 0; j < nD; ++j)
         {
           double gwjgwi = 0.0;
@@ -295,8 +327,9 @@ namespace adrh
     }
     for (int a = 0; a < nD; ++a)
     {
-      R[a] = Rloc[a];
-      for (int b = 0; b < nD; ++b) J[a * nD + b] = Jloc[a][b];
+      if constexpr (kR) R[a] = Rloc[a];
+      if constexpr (kJ)
+        for (int b = 0; b < nD; ++b) J[a * nD + b] = Jloc[a][b];
     }
   }
 
