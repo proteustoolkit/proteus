@@ -141,7 +141,7 @@ def main(argv):
             Hamiltonian's derivative of the previous step (the history is refreshed at initialization and after each step), the
             kernel's `lag_subgridError` = 1: tau from dH_sge, the strong residual and its adjoint from the current dH."""
 
-            def __init__(self, coefficients, nd):
+            def __init__(self, coefficients, nd, lag=None):     # the deck passes lag=seopts.lag (False): the stand-in lags regardless
                 SGEmod.SGE_base.__init__(self, coefficients, nd, True)
 
             def initializeElementQuadrature(self, mesh, t, cq):
