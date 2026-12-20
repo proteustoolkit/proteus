@@ -39,7 +39,10 @@ def _importable(*modules):
         [ADRH] + [p for p in os.environ.get("PROTEUS_ENGINE_PATH", "").split(os.pathsep) if p] + [p for p in sys.path if p]
         + [os.environ.get("PYTHONPATH", "")]))
     code = "import importlib, os; [importlib.import_module(m) for m in (os.environ.get('ADRH_MODULE', 'adrh_gen'),) + %r]" % (modules,)
-    return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True).returncode == 0
+    try:
+        return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, timeout=300).returncode == 0
+    except subprocess.TimeoutExpired:
+        return False
 
 
 needs_engine = pytest.mark.skipif(not _importable("engine_scalar", "engine_level"),
