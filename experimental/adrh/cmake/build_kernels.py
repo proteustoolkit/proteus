@@ -69,9 +69,8 @@ def main(argv=None):
     p.add_argument('-j', '--jobs', type=int)
     p.add_argument('--test', action='store_true')
     p.add_argument('--stage')
-    p.add_argument('cmake_args', nargs='*', help='extra -D options for cmake')
-    a = p.parse_args(argv)
-    print(build(a.prefix, a.python_dir, a.build_dir, a.kokkos, a.jobs, extra=a.cmake_args, test=a.test, stage=a.stage))
+    a, extra = p.parse_known_args(argv)    # what is not ours (-DNAME=value ...) goes to cmake
+    print(build(a.prefix, a.python_dir, a.build_dir, a.kokkos, a.jobs, extra=extra, test=a.test, stage=a.stage))
 
 
 if __name__ == '__main__':
