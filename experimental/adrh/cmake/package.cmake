@@ -14,7 +14,7 @@
 #   ADRH_INSTALL_PYTHONDIR  where the Python modules (adrh_proto, adrh_gen, adrh_kokkos) install, relative to CMAKE_INSTALL_PREFIX or
 #                           absolute (default lib/adrh; setup.py gives <build_lib>/proteus/adrh, scikit-build-core the wheel's package)
 #   ADRH_STAGE_DIR          if set, the modules are written here instead of beside the sources (a read-only or sdist source tree);
-#                           ctest then needs this directory on PYTHONPATH, so leave it unset for the usual in-tree test run
+#                           ctest finds them there (CMake >= 3.22 adds it to each test's PYTHONPATH)
 #   ADRH_INSTALL_HEADERS    install the headers and the exported package adrh::headers (default ON)
 include_guard(GLOBAL)
 
@@ -42,6 +42,13 @@ function(adrh_package_install)
         LIBRARY_OUTPUT_DIRECTORY_RELEASE "${ADRH_STAGE_DIR}" LIBRARY_OUTPUT_DIRECTORY_DEBUG "${ADRH_STAGE_DIR}")
     endif()
   endforeach()
+  if(ADRH_STAGE_DIR AND NOT CMAKE_VERSION VERSION_LESS 3.22)
+    # the tests find the modules beside the sources unless told otherwise
+    get_directory_property(adrh_tests TESTS)
+    foreach(t ${adrh_tests})
+      set_property(TEST ${t} APPEND PROPERTY ENVIRONMENT_MODIFICATION "PYTHONPATH=path_list_append:${ADRH_STAGE_DIR}")
+    endforeach()
+  endif()
   install(TARGETS ${modules} LIBRARY DESTINATION "${ADRH_INSTALL_PYTHONDIR}" COMPONENT python)
   if(TARGET bench_kokkos)
     install(TARGETS bench_kokkos RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT tools)
