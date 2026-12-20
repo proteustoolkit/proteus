@@ -20,13 +20,12 @@ Models: the level-set four (``vof``, ``ncls``, ``rdls``, ``mcorr``; 2D and 3D, t
 MCorr) are covered today. ``flow`` (RANS2P) and the ADR family are named so that the choice exists, and ``on``/``check`` for
 them raises :class:`EngineUnavailable` until their glue lands (RANS2P in runs: engine-1 row B1; ADR, TADR, Richards: engine-2).
 
-Backends (what answers the call): today's numpy glue over the generated functors (``experimental/adrh/engine_scalar.py`` and
-``engine_level.py``, with the pybind module ``adrh_gen`` built by ``experimental/adrh/build.sh gen`` or CMake), found through
-``PROTEUS_ENGINE_PATH`` (a path list for the glue modules and the module; the source tree's ``experimental/adrh`` is the
-default) and ``ADRH_MODULE`` (the module's name, default ``adrh_gen``). The C++ driver of engine-1 row A1 replaces the glue
-behind :class:`Backend`: when its module is importable and exports the driver entry point (``driver_entry``, below), ``auto``
-picks it. Until its signature is fixed the driver backend is a stub that refuses, and ``PROTEUS_ENGINE_BACKEND=python`` (the
-default for now) is the numpy glue.
+Backends (what answers the call): ``PROTEUS_ENGINE_BACKEND`` = ``driver``, ``python`` or ``auto`` (default). ``driver`` is engine-1
+row A1's model driver behind its one interface module ``experimental/adrh/engine_driver.py`` (``make(adrh, name) -> (residual,
+jacobian)``; what is behind it, the numpy glue today and the C++ driver once it lands, is A1's); ``python`` is today's numpy glue
+(``engine_scalar.py``, ``engine_level.py``); ``auto`` is ``driver`` when ``engine_driver`` is importable, else ``python``. Both over
+the pybind module ``adrh_gen`` (``experimental/adrh/build.sh gen``, or CMake), found through ``PROTEUS_ENGINE_PATH`` (a path list; the
+source tree's ``experimental/adrh`` is always searched) and ``ADRH_MODULE`` (the module's name).
 """
 import importlib
 import os
@@ -169,6 +168,28 @@ class Backend(object):
         raise NotImplementedError
 
 
+def _search_path():
+    """PROTEUS_ENGINE_PATH, then the source tree's experimental/adrh, put on sys.path (the glue modules and the compiled module live
+    there)."""
+    path = [p for p in os.environ.get("PROTEUS_ENGINE_PATH", "").split(os.pathsep) if p]
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    path.append(os.path.join(here, "experimental", "adrh"))
+    for p in reversed(path):
+        if os.path.isdir(p) and p not in sys.path:
+            sys.path.insert(0, p)
+
+
+def _import_engine(*modules):
+    _search_path()
+    name = os.environ.get("ADRH_MODULE", "adrh_gen")
+    try:
+        return [importlib.import_module(m) for m in (name,) + modules]
+    except ImportError as e:
+        raise EngineUnavailable("the engine module %r or its glue (%s) is not importable (%s); build it with "
+                                "`sh experimental/adrh/build.sh gen` and set PROTEUS_ENGINE_PATH to its directory if it is not in "
+                                "the source tree" % (name, ", ".join(modules), e))
+
+
 class PythonBackend(Backend):
     """Today's engine: the numpy glue of experimental/adrh/engine_scalar.py (VOF, NCLS) and engine_level.py (RDLS, MCorr) over the
     generated functors of the pybind module."""
@@ -176,40 +197,35 @@ class PythonBackend(Backend):
     name = "python"
 
     def __init__(self):
-        path = [p for p in os.environ.get("PROTEUS_ENGINE_PATH", "").split(os.pathsep) if p]
-        here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        path.append(os.path.join(here, "experimental", "adrh"))
-        for p in reversed(path):
-            if os.path.isdir(p) and p not in sys.path:
-                sys.path.insert(0, p)
-        module = os.environ.get("ADRH_MODULE", "adrh_gen")
-        try:
-            self.adrh = importlib.import_module(module)
-            self.scalar = importlib.import_module("engine_scalar")
-            self.level = importlib.import_module("engine_level")
-        except ImportError as e:
-            raise EngineUnavailable("the engine module %r or its glue (engine_scalar, engine_level) is not importable (%s); build it with "
-                                    "`sh experimental/adrh/build.sh gen` and set PROTEUS_ENGINE_PATH to its directory if it is not in "
-                                    "the source tree" % (module, e))
+        self.adrh, self.scalar, self.level = _import_engine("engine_scalar", "engine_level")
 
     def make(self, name):
         if name in ("vof", "ncls"):
             residual, jacobian = self.scalar.make(self.adrh, name)
         else:
             residual, jacobian = self.level.make(self.adrh, name)
-        supported = getattr(residual, "supported", None) or (lambda d, *extra: (True, ""))
-        refused = getattr(jacobian, "refused", None) or (lambda d, *extra: None)
-        return _Callables(residual, jacobian, supported, refused)
+        return _callables(residual, jacobian)
 
 
 class DriverBackend(Backend):
-    """engine-1 row A1's C++ driver. Its call signature is not fixed yet: this refuses until it is (see the module docstring)."""
+    """Engine-1 row A1's model driver, through its one interface module ``experimental/adrh/engine_driver.py``:
+    ``engine_driver.make(adrh, name) -> (residual, jacobian)``, the same shape as the glue's (``residual.supported``,
+    ``jacobian.refused``). What is behind it (the numpy glue, then the C++ driver) is A1's to change; this switch does not follow."""
 
     name = "driver"
 
     def __init__(self):
-        raise EngineUnavailable("the C++ driver backend is not wired yet (engine-1 row A1's interface is not fixed); "
-                                "use PROTEUS_ENGINE_BACKEND=python")
+        self.adrh, self.driver = _import_engine("engine_driver")
+
+    def make(self, name):
+        residual, jacobian = self.driver.make(self.adrh, name)
+        return _callables(residual, jacobian)
+
+
+def _callables(residual, jacobian):
+    supported = getattr(residual, "supported", None) or (lambda d, *extra: (True, ""))
+    refused = getattr(jacobian, "refused", None) or (lambda d, *extra: None)
+    return _Callables(residual, jacobian, supported, refused)
 
 
 class _Callables(object):
@@ -218,7 +234,7 @@ class _Callables(object):
 
 
 def _backend():
-    choice = os.environ.get("PROTEUS_ENGINE_BACKEND", "python")
+    choice = os.environ.get("PROTEUS_ENGINE_BACKEND", "auto")
     if choice == "python":
         return PythonBackend()
     if choice in ("driver", "auto"):

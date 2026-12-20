@@ -34,20 +34,25 @@ runpy.run_path(os.environ["ENGINE_HELPER"], run_name="__main__")
 '''
 
 
-def _engine_module_available():
+def _importable(*modules):
     env = dict(os.environ, PYTHONPATH=os.pathsep.join(
-        [ADRH] + [p for p in sys.path if p] + [os.environ.get("PYTHONPATH", "")]))
-    code = "import importlib, os; importlib.import_module(os.environ.get('ADRH_MODULE', 'adrh_gen'))"
+        [ADRH] + [p for p in os.environ.get("PROTEUS_ENGINE_PATH", "").split(os.pathsep) if p] + [p for p in sys.path if p]
+        + [os.environ.get("PYTHONPATH", "")]))
+    code = "import importlib, os; [importlib.import_module(m) for m in (os.environ.get('ADRH_MODULE', 'adrh_gen'),) + %r]" % (modules,)
     return subprocess.run([sys.executable, "-c", code], env=env, capture_output=True).returncode == 0
 
 
-needs_engine = pytest.mark.skipif(not _engine_module_available(),
+needs_engine = pytest.mark.skipif(not _importable("engine_scalar", "engine_level"),
                                   reason="the engine module adrh_gen is not built (sh experimental/adrh/build.sh gen)")
+# both backends of the switch: today's numpy glue, and row A1's driver interface (engine_driver.py) once it is in the tree
+BACKENDS = ["python", pytest.param("driver", marks=pytest.mark.skipif(
+    not _importable("engine_driver"), reason="experimental/adrh/engine_driver.py (engine-1 row A1) is not in the tree"))]
 
 
 def _run(cwd, engine, **overrides):
     os.makedirs(str(cwd), exist_ok=True)
     env = dict(os.environ, OMP_NUM_THREADS="1", DECK="damBreakLevelSet.py", ENGINE_HELPER=HELPER, PROTEUS_ENGINE=engine)
+    env.pop("PROTEUS_ENGINE_TOLERANCE", None)
     env.setdefault("FI_PROVIDER", "tcp")
     env["PYTHONPATH"] = os.pathsep.join(
         [ADRH] + [p for p in sys.path if p] + [env.get("PYTHONPATH", "")]).strip(os.pathsep)
@@ -142,12 +147,14 @@ def test_adr_problem_takes_the_option_and_refuses_it_for_now():
 # damBreak 2D on the engine
 
 @needs_engine
-def test_dambreak_2d_engine_matches_legacy(tmp_path):
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_dambreak_2d_engine_matches_legacy(tmp_path, backend):
     legacy, none = _run(tmp_path / "off", "off")
     assert none == {}                                    # nothing was installed
-    engine, report = _run(tmp_path / "on", "on")
+    engine, report = _run(tmp_path / "on", "on", PROTEUS_ENGINE_BACKEND=backend)
     assert set(report) == {"vof", "ncls", "rdls", "mcorr"}
     for name, s in report.items():
+        assert s["backend"] == backend
         assert s["engine_calls"] == s["calls"] > 0, (name, s["fallback"])     # the engine answered every call
         assert s["fallback"] == {}
     worst = _worst_per_model(legacy, engine)
@@ -155,8 +162,9 @@ def test_dambreak_2d_engine_matches_legacy(tmp_path):
 
 
 @needs_engine
-def test_dambreak_2d_check_mode_agrees_call_by_call(tmp_path):
-    u, report = _run(tmp_path / "check", "check")        # raises EngineCheckError on the first call above the tolerance
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_dambreak_2d_check_mode_agrees_call_by_call(tmp_path, backend):
+    u, report = _run(tmp_path / "check", "check", PROTEUS_ENGINE_BACKEND=backend)        # raises EngineCheckError on the first call above the tolerance
     for name, s in report.items():
         assert s["engine_calls"] == s["calls"] > 0
         assert s["worst_j"] < s["tolerance"] and s["worst"]["globalResidual"] < s["tolerance"], name
