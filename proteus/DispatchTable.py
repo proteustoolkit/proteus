@@ -456,6 +456,9 @@ CELLS = [
     },
 ]
 
+#: the CFL number of the apps (``TwoPhaseFlowProblem.SystemNumerics.cfl``, ``SWFlowProblem`` cfl) when a spec states none
+DEFAULT_RUN_CFL = 0.33
+
 #: the system's step controller by the discretization's step_control type
 STEP_CONTROL = {
     # every model proposes a dt from its CFL, the system takes the minimum (TwoPhaseFlow)
@@ -501,6 +504,7 @@ TWO_PHASE_NUMERICS_KNOBS = {
     "subgridError.lag": "n.SubgridErrorOptions.lag",
     "maxNonlinearIts": "n.maxNonlinearIts",
     "nl_atol_res": "n.nl_atol_res",
+    "tolFac": "n.tolFac",
     "useEisenstatWalker": "n.useEisenstatWalker",
     "conservativeFlux": "n.conservativeFlux",
 }

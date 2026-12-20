@@ -70,6 +70,16 @@ def _entry(doc, name):
     return next(d for d in doc["solution_paths"]["discretizations"] if d["name"] == name)
 
 
+def _partition_type(entry, domain):
+    """The mesh partitioning the entry's ``run.partition_type`` states (``node`` or ``element``), set on the domain's
+    MeshOptions, which the partitioner reads; the record of it, or None when not stated."""
+    word = (entry.get("run") or {}).get("partition_type")
+    if word is None:
+        return None
+    domain.MeshOptions.setParallelPartitioningType(str(word))
+    return str(word)
+
+
 class _ExactSquares(ast.NodeTransformer):
     """``u**2`` as ``numpy.square(u)``."""
 
@@ -972,6 +982,13 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1, petsc_file=
     problem.outputStepping.final_time = final_time
     problem.outputStepping.dt_output = final_time / outputs
     problem.outputStepping.systemStepExact = bool(found.system.get("systemStepExact", False))
+    for word in ("dt_init", "dt_fixed"):                  # step_control's first step and fixed step, as the decks set them
+        if word in found.system:
+            setattr(problem.outputStepping, word, found.system[word])
+    run = entry.get("run") or {}
+    if run.get("archive_all_steps") is not None:          # a frame for every system step, not only the user's output times
+        problem.outputStepping.archiveAllSteps = bool(run["archive_all_steps"])
+    partition = _partition_type(entry, domain)
     physics = problem.SystemPhysics
     for key in ("rho_0", "nu_0", "rho_1", "nu_1"):
         setattr(physics, key, values[key])
@@ -991,7 +1008,10 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1, petsc_file=
         "mesh": ("stored %s, h = %g" % (_stored(split), he)) if _stored(split) is not None else
         "triangle, h = %g" % he,
         "final_time": final_time, "outputs": outputs, "linear_solver": "%s (%s)" % (solver, direct),
-        **{k: values[k] for k in ("rho_0", "nu_0", "rho_1", "nu_1", "gravity", "surface_tension")}}}
+        **{k: values[k] for k in ("rho_0", "nu_0", "rho_1", "nu_1", "gravity", "surface_tension")},
+        **{k: found.system[k] for k in ("dt_init", "dt_fixed") if k in found.system},
+        **({"archive_all_steps": bool(run["archive_all_steps"])} if run.get("archive_all_steps") is not None else {}),
+        **({"partition_type": partition} if partition else {})}}
     penalties = weak_penalties(split, found)
     for model in found:
         if model.subproblem in penalties:
@@ -1334,6 +1354,14 @@ def shallow_water_boundary(split):
     return boundary
 
 
+def check_run_words(entry, found):
+    """What the entry's ``run`` block (and ``step_control``) states that this family has no run to apply it to, by
+    name: SWFlow archives at its output times only, so ``run.archive_all_steps`` has nothing to turn on."""
+    if found.family in SHALLOW_WATER_FAMILIES and (entry.get("run") or {}).get("archive_all_steps"):
+        raise RealizeError("%s: run.archive_all_steps; SWFlow archives at its output times only (it has no frame per "
+                           "system step to write)" % found.discretization)
+
+
 def precheck(doc, found, split, ranks=None):
     """What :func:`realize` would refuse that the data alone decides (the family, the domain, the boundary, the
     two-phase physical values, the linear solver asked for against the number of ``ranks`` -- the started Proteus's,
@@ -1344,6 +1372,7 @@ def precheck(doc, found, split, ranks=None):
     if found.family not in table.REALIZERS:
         raise RealizeError("nothing realizes family %s yet (the table realizes %s)"
                            % (found.family, ", ".join(sorted(table.REALIZERS))))
+    check_run_words(_entry(doc, found.discretization), found)
     if found.family == "two_phase_level_set":
         weak_penalties(split, found)
         tank_sides(split)
@@ -1458,9 +1487,12 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_f
         physical[key] = _shallow_water_value(doc, _by_role(doc, role), dim)
     bathymetry = _OfPoint(_coefficient_code(doc, _by_role(doc, table.SHALLOW_WATER_BED_ROLE), dim), dim)
 
+    check_run_words(entry, found)
+    partition = _partition_type(entry, domain)
     problem = SWF.SWFlowProblem(
         sw_model=models["sw_model"], cfl=found.system["runCFL"],
-        outputStepping=SWF.OutputStepping(final_time, dt_output=final_time / outputs),
+        outputStepping=SWF.OutputStepping(final_time, dt_output=final_time / outputs,
+                                          **({"dt_init": found.system["dt_init"]} if "dt_init" in found.system else {})),
         structured=structured, he=he, nnx=nnx, nny=nny, domain=domain, initialConditions=initial,
         boundaryConditions={v: _state_function(v, states) for v in variables},
         reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry, genMesh=stored is None,
@@ -1521,6 +1553,10 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_f
                   "linear_solver": "%s (%s)" % (solves, how),
                   **{k: (v if isinstance(v, float) else "f(x, y)") for k, v in physical.items()
                      if k in ("gravity", "mannings", "porosity", "drag_alpha", "drag_beta")}}}
+    if "dt_init" in found.system:
+        record["system"]["dt_init"] = found.system["dt_init"]
+    if partition:
+        record["system"]["partition_type"] = partition
     if gauges:
         record["system"]["gauges"] = {s: [g.fileName for g in items] for s, items in gauges.items()}
     if petsc_options:

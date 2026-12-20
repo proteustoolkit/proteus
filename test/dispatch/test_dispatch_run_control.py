@@ -36,27 +36,53 @@ def _parse(*words):
     return parser.parse_args(list(words))
 
 
-def test_the_run_control_options_are_the_runs_runoptions(tmp_path):
+def _options(args, tmp_path, entry=None):
     from proteus.cli import ymfrun
-    opts = ymfrun.run_options(_parse(), str(tmp_path))
+    words = ymfrun.run_words(args, entry or {"name": "d"}, str(tmp_path))
+    return ymfrun.run_options(args, str(tmp_path), words), words
+
+
+def test_the_run_control_options_are_the_runs_runoptions(tmp_path):
+    opts, _ = _options(_parse(), tmp_path)
     assert (opts.dataDir, opts.hotStart, opts.hotStartMode, opts.stateEvery, opts.stateMode, opts.wallLimit) == (
         str(tmp_path), False, "continue", 0, "full", None)
-    opts = ymfrun.run_options(_parse("-H", "--hot-start-mode", "restart", "-t", "0.02", "--state-every", "3",
-                                     "--state-mode", "dofs", "--wall-limit", "01:30:00", "--archive-mode", "split",
-                                     "--archive-driver", "serial"), str(tmp_path))
+    opts, _ = _options(_parse("-H", "--hot-start-mode", "restart", "-t", "0.02", "--state-every", "3",
+                              "--state-mode", "dofs", "--wall-limit", "01:30:00", "--archive-mode", "split",
+                              "--archive-driver", "serial"), tmp_path)
     assert (opts.hotStart, opts.hotStartMode, opts.hotStartTime, opts.stateEvery, opts.stateMode, opts.wallLimit,
             opts.archiveMode, opts.archiveDriver) == (True, "restart", 0.02, 3, "dofs", "01:30:00", "split", "serial")
     assert opts.wallStart > 0                    # when pro started: what the wall limit counts from
 
 
+def test_the_entrys_run_block_fills_what_the_command_line_leaves_out(tmp_path):
+    entry = {"name": "d", "run": {"hot_start": True, "hot_start_mode": "restart", "hot_start_time": 0.5,
+                                  "wall_limit": "02:00:00", "state": "old/state.h5", "petsc_file": "p.options"}}
+    opts, words = _options(_parse(), tmp_path, entry)
+    assert (opts.hotStart, opts.hotStartMode, opts.hotStartTime, opts.wallLimit) == (True, "restart", 0.5, "02:00:00")
+    assert words["state"] == str(tmp_path / "old" / "state.h5")        # from the spec's directory
+    assert words["petsc_file"] == str(tmp_path / "p.options") and words["petsc_file_from_spec"]
+    # what the command line gives wins
+    opts, words = _options(_parse("--hot-start-mode", "continue", "-t", "0.25", "--wall-limit", "00:10:00"), tmp_path, entry)
+    assert (opts.hotStartMode, opts.hotStartTime, opts.wallLimit) == ("continue", 0.25, "00:10:00")
+
+
+def test_two_different_petsc_files_are_refused(tmp_path):
+    entry = {"name": "d", "run": {"petsc_file": "p.options"}}
+    with pytest.raises(SystemExit, match="state one"):
+        _options(_parse("-O", str(tmp_path / "other.options")), tmp_path, entry)
+    _, words = _options(_parse("-O", str(tmp_path / "p.options")), tmp_path, entry)        # the same file: fine
+    assert words["petsc_file"] == str(tmp_path / "p.options") and not words["petsc_file_from_spec"]
+
+
 def test_hot_start_names_the_checkpoint_it_lacks(tmp_path):
     from proteus.cli import ymfrun
-    args = _parse("-H")
-    message = ymfrun.hot_start_missing(args, str(tmp_path), "stem_abc")
+    _, words = _options(_parse("-H"), tmp_path)
+    message = ymfrun.hot_start_missing(words, str(tmp_path), "stem_abc")
     assert "no stem_abc.h5" in message and "--wall-limit" in message
     (tmp_path / "stem_abc.h5").write_bytes(b"")
-    assert ymfrun.hot_start_missing(args, str(tmp_path), "stem_abc") is None
-    assert ymfrun.hot_start_missing(_parse(), str(tmp_path), "other") is None      # not hot starting: nothing needed
+    assert ymfrun.hot_start_missing(words, str(tmp_path), "stem_abc") is None
+    _, none = _options(_parse(), tmp_path)
+    assert ymfrun.hot_start_missing(none, str(tmp_path), "other") is None      # not hot starting: nothing needed
 
 
 def _main(*words):
