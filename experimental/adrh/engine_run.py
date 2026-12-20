@@ -39,6 +39,7 @@ import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 os.environ.setdefault('ADRH_MODULE', 'adrh_gen')
+import engine_driver
 
 
 def compare(a, b):
@@ -354,99 +355,11 @@ def main(argv):
     # VOF and NCLS: their residual and Jacobian calls answered by the generated functors (engine_scalar.py), or checked against the C++
     # kernel on copies of the outputs (mode check). state[name] holds the recorded arguments of the last residual call and the worst
     # differences.
-    scalar_outputs = {'vof': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_flux', 'isActiveR', 'isActiveDOF', 'isActiveElement'),
-                      'ncls': ('globalResidual', 'q_u', 'q_m', 'q_n', 'q_dH', 'q_numDiff_u', 'cfl', 'ebqe_u', 'ebqe_grad_u', 'interface_locator'),
-                      'rdls': ('globalResidual', 'q_u', 'q_m', 'q_numDiff_u', 'q_cfl', 'q_dH', 'ebqe_u', 'ebqe_n'),
-                      'mcorr': ('globalResidual', 'q_u', 'q_r', 'q_n', 'ebqe_u', 'ebqe_n', 'isActiveR', 'isActiveDOF', 'isActiveElement')}
-    scalar_methods = {'vof': ('calculateResidualElementBased', 'calculateJacobian'), 'ncls': ('calculateResidual', 'calculateJacobian'),
-                      'rdls': ('calculateResidual', 'calculateJacobian'), 'mcorr': ('calculateResidual', 'calculateJacobian')}
     engines = {}
 
     def scalar_factory(name, real):
-        outs = scalar_outputs[name]
-        resid_name, jac_name = scalar_methods[name]
-        info = state.setdefault(name, {'calls': 0, 'worst': {}, 'abs_r': 0.0, 'max_r': 0.0, 'worst_j': 0.0, 'rseen': None, 'u': None, 'fallback': {}, 'time': 0.0})
-
-        class ScalarProxy(object):
-            def __init__(self, *a, **k):
-                object.__setattr__(self, 'k', real(*a, **k))
-
-            def __getattr__(self, attr):
-                if attr == resid_name:
-                    return self.residual
-                if attr == jac_name:
-                    return self.jacobian
-                return getattr(self.k, attr)
-
-            def residual(self, args, *extra):
-                d = args.seen
-                good, why = engines[name][0].supported(d, *extra) if mode in ('engine', 'check') else (False, '')
-                if mode in ('engine', 'check') and not good:
-                    info['fallback'][why] = info['fallback'].get(why, 0) + 1
-                    mode_here = 'proteus'
-                else:
-                    mode_here = mode
-                t0 = time.perf_counter()
-                if mode_here == 'check':
-                    pre = {k: np.array(d[k], copy=True) for k in outs}
-                    every = {k: np.array(v, copy=True) for k, v in d.items() if isinstance(v, np.ndarray) and v.dtype != object}
-                    getattr(self.k, resid_name)(args, *extra)
-                    post = {k: np.array(d[k], copy=True) for k in outs}
-                    # every other array the C++ kernel changed: the engine does not write it (reported once at the end)
-                    info.setdefault('unwritten', set()).update(k for k, v in every.items() if k not in outs and v.shape == d[k].shape
-                                                               and not np.array_equal(v, d[k], equal_nan=True))
-                    for k in outs:
-                        d[k][:] = pre[k]
-                    engines[name][0](d, *extra)
-                    info.setdefault('per', {})[info['calls']] = [bool(d.get('lag_shockCapturing', 0)), 0.0, 0.0]
-                    for k in outs:
-                        err = np.abs(d[k] - post[k]).max() / max(np.abs(post[k]).max(), 1e-300)
-                        info['worst'][k] = max(err, info['worst'].get(k, 0.0))
-                        if k == 'q_numDiff_u':
-                            info['per'][info['calls']][1] = err
-                        if k == 'globalResidual':
-                            info['abs_r'] = max(np.abs(d[k] - post[k]).max(), info['abs_r'])
-                            info['max_r'] = max(np.abs(post[k]).max(), info['max_r'])
-                        d[k][:] = post[k]
-                elif mode_here == 'engine':
-                    engines[name][0](d, *extra)
-                else:
-                    getattr(self.k, resid_name)(args, *extra)
-                info['time'] += time.perf_counter() - t0
-                info['calls'] += 1
-                info['last_here'] = mode_here
-                info['rseen'] = d
-                info['u'] = np.array(d['u_dof'], copy=True)
-
-            def jacobian(self, args, *extra):
-                d = dict(info['rseen'])
-                d.update(args.seen)
-                mode_here = info['last_here'] if info['last_here'] == 'proteus' else mode     # the residual's call decides (same lag)
-                refused = getattr(engines[name][1], 'refused', None) if name in engines else None
-                if mode_here in ('engine', 'check') and refused is not None and refused(d, *extra):
-                    # a Jacobian route the engine does not have (MCorr's nodal finite-difference one under useExact): proteus's matrix, the
-                    # residual stays the engine's (the two are independent calls)
-                    why = refused(d, *extra)
-                    info['fallback'][why] = info['fallback'].get(why, 0) + 1
-                    mode_here = 'proteus'
-                t0 = time.perf_counter()
-                if mode_here == 'check':
-                    G = args.seen['globalJacobian']
-                    pre = np.array(G, copy=True)
-                    getattr(self.k, jac_name)(args, *extra)
-                    post = np.array(G, copy=True)
-                    G[:] = pre
-                    engines[name][1](d, *extra)
-                    ej = np.abs(G - post).max() / max(np.abs(post).max(), 1e-300)
-                    info['worst_j'] = max(ej, info['worst_j'])
-                    info.setdefault('per', {}).setdefault(info['calls'] - 1, [bool(d.get('lag_shockCapturing', 0)), 0.0, 0.0])[2] = ej
-                    G[:] = post
-                elif mode_here == 'engine':
-                    engines[name][1](d, *extra)
-                else:
-                    getattr(self.k, jac_name)(args, *extra)
-                info['time'] += time.perf_counter() - t0
-        return ScalarProxy
+        info = state.setdefault(name, engine_driver.new_stats())
+        return engine_driver.kernel_class(real, name, mode, stats=info, engines=engines)
 
     if mode in ('engine', 'check', 'proteus'):          # proteus mode records the dofs of VOF and NCLS for the comparison
         if 'vof' in models or mode == 'proteus':
@@ -468,14 +381,9 @@ def main(argv):
         import engine_kernel
         engine_residual, engine_jacobian = engine_kernel.make(vt, rt, kernel)
     if mode in ('engine', 'check'):
-        import engine_scalar
-        import engine_level
-        for name in ('vof', 'ncls'):
+        for name in ('vof', 'ncls', 'rdls', 'mcorr'):
             if name in models:
-                engines[name] = engine_scalar.make(rt.adrh, name, tau_lag=tau_lag, reference=lag_reference)
-        for name in ('rdls', 'mcorr'):
-            if name in models:
-                engines[name] = engine_level.make(rt.adrh, name)
+                engines[name] = engine_driver.make(rt.adrh, name, tau_lag=tau_lag, reference=lag_reference)
 
     # every model's dofs after every time step (after the last model's postStep, which is when MCorr has written back into VOF and NCLS)
     import proteus.NumericalSolution as NSmod
