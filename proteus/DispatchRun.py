@@ -49,14 +49,17 @@ class Realized:
         self.record = record
 
 
-def realize(doc, found, split, realization, name, outdir, ranks=1):
+def realize(doc, found, split, realization, name, outdir, ranks=1, petsc_file=False):
     """Build the run of a dispatched discretization (``found``) on one realization (``{"h": ...}`` or
-    ``{"cells": ...}``), with ymf's plain data of the split (``split``). Files (the PSLG) go to ``outdir``."""
+    ``{"cells": ...}``), with ymf's plain data of the split (``split``). Files (the PSLG) go to ``outdir``.
+    ``petsc_file``: PETSc's options database holds a file's options (``pro run --petsc-file``), which a model's own
+    (the deck machinery's defaults for its solver prefix) must not replace: as ``pro run MODEL.py -O`` does, a model
+    with options in the file takes the file's."""
     if found.family not in table.REALIZERS:
         raise RealizeError("%s dispatches (family %s), and nothing realizes that family yet; the table realizes %s"
                            % (found.discretization, found.family, ", ".join(sorted(table.REALIZERS))))
     builder = resolve(table.REALIZERS[found.family])
-    return builder(doc, found, split, realization, name, outdir, ranks)
+    return builder(doc, found, split, realization, name, outdir, ranks, petsc_file)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -945,7 +948,7 @@ def weak_penalties(split, found):
     return out
 
 
-def two_phase(doc, found, split, realization, name, outdir, ranks=1):
+def two_phase(doc, found, split, realization, name, outdir, ranks=1, petsc_file=False):
     """A ``TwoPhaseFlowProblem`` built from the dispatch, initialized (its p and n modules built) and checked."""
     from proteus import Comm, LinearSolvers
     import proteus.TwoPhaseFlow.TwoPhaseFlowProblem as TpFlow
@@ -981,6 +984,7 @@ def two_phase(doc, found, split, realization, name, outdir, ranks=1):
         physics.addModel(resolve(table.TWO_PHASE_PARAMETERS[model.module]), model.subproblem)
     problem.SystemNumerics.cfl = found.system["runCFL"]
     problem.SystemNumerics.useSuperlu = solver == "direct"
+    problem.SystemNumerics.usePETScOptionsFileExternal = bool(petsc_file)
 
     subs = {s["name"]: s for s in split["subproblems"]}
     record = {"boundary": sides, "initial": {}, "system": {
@@ -1353,7 +1357,7 @@ def precheck(doc, found, split, ranks=None):
         _shallow_water_linear_solver(_entry(doc, found.discretization), ranks)
 
 
-def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
+def shallow_water(doc, found, split, realization, name, outdir, ranks=1, petsc_file=False):
     """An ``SWFlowProblem`` built from the dispatch, its p and n modules loaded as ``parun --SWEs`` loads them
     (proteus/SWFlow/models, reading the problem from Context), and checked."""
     import types

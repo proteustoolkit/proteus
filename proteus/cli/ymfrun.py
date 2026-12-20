@@ -280,8 +280,77 @@ def with_paths_from(problem, base):
     return dict(problem, domain=dict(problem["domain"], region=region))
 
 
+class WallLimitStop(Exception):
+    """A run stopped at a step boundary for ``--wall-limit``, with a checkpoint in its ``<files>.h5``: the archive
+    keeps the outputs that finished, and ``--hot-start`` continues this one (exit status
+    :data:`proteus.WallLimit.CHECKPOINT_EXIT_STATUS`, as ``pro run MODEL.py`` exits)."""
+
+    def __init__(self, files):
+        super().__init__(files)
+        self.files = files
+
+
+def add_run_control_arguments(parser):
+    """The options of ``pro run MODEL.py`` that control one run, with the same names and meanings (``proteus.cli.run``):
+    :func:`run_options` makes them the :class:`proteus.runtime.RunOptions` of every output the run solves."""
+    g = parser.add_argument_group(
+        "run control", "the options of pro run MODEL.py, for each output this run solves")
+    g.add_argument("-H", "--hot-start", action="store_true",
+                   help="continue the outputs the archive lacks from the <files>.h5 an earlier run of them left "
+                        "(a run stopped by --wall-limit); an output not in the archive and with no such file "
+                        "is an error")
+    g.add_argument("--hot-start-mode", choices=("continue", "restart"), default="continue",
+                   help="continue: resume the archived numerical state exactly (the settings of the archived run; "
+                        "otherwise it stops and names what differs); restart: continue the solution only and "
+                        "rebuild the history from it")
+    g.add_argument("-t", "--hot-start-time", type=float, default=float("inf"), metavar="T",
+                   help="time to restart from (default: the last archived)")
+    g.add_argument("--state-every", type=int, default=0, metavar="N",
+                   help="write the solver state a continue hot start needs with every N-th archived frame; 0 (the "
+                        "default): at the final step and at a checkpoint only")
+    g.add_argument("--state-mode", choices=("full", "dofs"), default="full",
+                   help="full: the solver state holds every lagged array of the models; dofs: it leaves out the "
+                        "coupled fields that a continue hot start rebuilds from the restored solution")
+    g.add_argument("--wall-limit", default=None, metavar="HH:MM:SS",
+                   help="stop at a step boundary with room for a checkpoint before this much wall time has passed "
+                        "(or 'scheduler': the SLURM or PBS job's end): the output is left out of the archive, and "
+                        "the run exits with status 75 so a job script can continue with --hot-start")
+    g.add_argument("--archive-mode", choices=["without-a-net", "split", "kitchen-sink", "ymf-only"],
+                   help="what Proteus's archive writes (see pro run --help)")
+    g.add_argument("--archive-driver", choices=["mpio", "serial", "per-rank"],
+                   help="how the .h5 is written (see pro run --help)")
+    g.add_argument("--archive-document", choices=["global", "per-rank"],
+                   help="with per-rank files, where the grids are described (see pro run --help)")
+    g.add_argument("-P", "--petsc", metavar="'-OPTION VALUE ...'",
+                   help="PETSc options; these override --petsc-file")
+    g.add_argument("-O", "--petsc-file", metavar="FILE",
+                   help="file of PETSc options ('#' starts a comment); a split discretization's own "
+                        "petsc_options, if it states any, are applied after it")
+
+
+def run_options(args, outdir):
+    """The :class:`proteus.runtime.RunOptions` of the outputs this run solves, from its command line."""
+    from proteus import runtime
+    from .run import _WALL_START
+    opts = runtime.RunOptions(
+        dataDir=outdir, archiveMode=args.archive_mode, archiveDriver=args.archive_driver,
+        archiveDocument=args.archive_document, hotStart=args.hot_start, hotStartMode=args.hot_start_mode,
+        stateEvery=args.state_every, stateMode=args.state_mode, wallLimit=args.wall_limit,
+        hotStartTime=args.hot_start_time)
+    opts.wallStart = _WALL_START          # not an option: when pro started, which the wall limit counts from
+    return opts
+
+
+def hot_start_missing(args, outdir, files):
+    """An error message if ``--hot-start`` asks to continue ``files`` and its archive is not there, else None."""
+    if args.hot_start and not os.path.isfile(os.path.join(outdir, files + ".h5")):
+        return ("--hot-start: no %s.h5 in %s to continue (it holds the checkpoint of an earlier run of this output "
+                "that stopped for --wall-limit)" % (files, shown(outdir)))
+    return None
+
+
 def solve(doc, problem, name, realization, outdir, files, inline, env, mesh=None,
-          base=None, weak=None):
+          base=None, weak=None, opts=None):
     """Run one discretization on one realization; return its output record.
 
     ``mesh`` is the prefix of a region's mesh files, already made
@@ -289,7 +358,9 @@ def solve(doc, problem, name, realization, outdir, files, inline, env, mesh=None
 
     ``files`` names what Proteus writes (``<files>.h5``); the .ymf it writes
     beside it is dropped, since the archive holds the record. ``weak`` is the
-    weak form it solves (:func:`weak_record`), recorded beside the discrete problem.
+    weak form it solves (:func:`weak_record`), recorded beside the discrete problem. ``opts`` are the run's
+    :class:`proteus.runtime.RunOptions` (:func:`run_options`: hot start, state, wall limit, archive); a run that stops
+    for the wall limit raises :class:`WallLimitStop` and records nothing.
     """
     from proteus import ADRProblem, Profiling, runtime
     from ymf.archive import inline_domain, read_ymf
@@ -299,7 +370,7 @@ def solve(doc, problem, name, realization, outdir, files, inline, env, mesh=None
     Profiling.verbose = False
     kwargs = run_arguments(doc, problem, name, realization)
     stabilization = kwargs["stabilization"]
-    opts = runtime.RunOptions(dataDir=outdir)
+    opts = opts or runtime.RunOptions(dataDir=outdir)
     cwd = os.getcwd()
     os.chdir(outdir)
     try:
@@ -307,6 +378,8 @@ def solve(doc, problem, name, realization, outdir, files, inline, env, mesh=None
                                        opts=opts, mesh=mesh, **kwargs)
     finally:
         os.chdir(cwd)
+    if getattr(ns, "wallLimitStop", False):
+        raise WallLimitStop(files)
     solved = problem
     if stabilization == "supg/pspg":          # run() solved it pressure first
         velocity, pressure = ADRProblem.velocity_pressure(problem)
@@ -521,11 +594,12 @@ def split_weak_record(found):
         raise DispatchError(str(e)) from None
 
 
-def solve_split(doc, name, realization, outdir, files, env):
+def solve_split(doc, name, realization, outdir, files, env, opts=None, petsc_file=None):
     """Run one split discretization on one realization from its dispatch,
     through the deck machinery (proteus.DispatchRun); return its output
     record: the dispatch and what the realization took from where, and the
-    approximation Proteus wrote."""
+    approximation Proteus wrote. ``opts``: see :func:`solve`; ``petsc_file``: the run was given PETSc options
+    from a file (``--petsc-file``)."""
     from proteus import DispatchRun, Profiling, runtime
     from proteus.Dispatch import dispatch
     from ymf.archive import read_ymf
@@ -537,16 +611,18 @@ def solve_split(doc, name, realization, outdir, files, env):
     found = dispatch(doc, name)
     split = split_problem(doc, name)
     weak = split_weak_record(found)
-    opts = runtime.RunOptions(dataDir=outdir)
+    opts = opts or runtime.RunOptions(dataDir=outdir)
     cwd = os.getcwd()
     os.chdir(outdir)
     try:
         with DispatchRun.petsc_options_restored():
             realized = DispatchRun.realize(doc, found, split, realization, files, outdir,
-                                           comm.size())
-            DispatchRun.run(realized, files, opts)
+                                           comm.size(), petsc_file=bool(petsc_file))
+            ns = DispatchRun.run(realized, files, opts)
     finally:
         os.chdir(cwd)
+    if getattr(ns, "wallLimitStop", False):
+        raise WallLimitStop(files)
     comm.barrier()
     if not comm.isMaster():
         return _bcast(comm, None)
@@ -681,11 +757,16 @@ def main(argv=None, prog="ymf_run", mesh_only=False):
                              "of making it on rank 0; pro msh SPEC.ymf makes it")
     parser.add_argument("--force", action="store_true",
                         help="remake the meshes of regions even if they are up to date")
+    add_run_control_arguments(parser)
     args = parser.parse_args(argv)
     if not os.path.isfile(args.input):
         parser.error("%s: no such file" % (args.input,))
+    if args.hot_start and (args.check or mesh_only):
+        parser.error("--hot-start continues outputs the archive lacks; it does not combine with %s"
+                     % ("--check" if args.check else "msh"))
     # MPI starts only now: --help and argument errors are answered without it
     from proteus import runtime
+    runtime.init(args.petsc, args.petsc_file)      # PETSc's options (-P, -O); started once, here
     comm = runtime.start()
     hcurl = None if mesh_only else _hcurl_spec(args.input)
     if hcurl is not None:
@@ -732,8 +813,24 @@ def _bcast(comm, value):
 
 
 def _run(args, prog, mesh_only, comm):
+    """The runner, on every rank (:func:`_run_outputs`); a run that stops for ``--wall-limit`` writes the archive of
+    what finished and exits with status 75, as ``pro run MODEL.py`` does."""
+    progress = {}
+    try:
+        return _run_outputs(args, prog, mesh_only, comm, progress)
+    except WallLimitStop as stop:
+        from proteus import WallLimit
+        print("\n%s: stopped for the wall limit in %s; continue with --hot-start (exit status %d)"
+              % (prog, stop.files, WallLimit.CHECKPOINT_EXIT_STATUS), flush=True)
+        if progress:
+            _finish(args, comm, stopped=True, **progress)
+        return WallLimit.CHECKPOINT_EXIT_STATUS
+
+
+def _run_outputs(args, prog, mesh_only, comm, progress):
     """The runner, on every rank. What reads or writes files, and every
-    decision made from them, is rank 0's, and broadcast."""
+    decision made from them, is rank 0's, and broadcast. ``progress`` is filled with what :func:`_finish` needs, as
+    soon as the run has it, for a run that stops half-way."""
     root = comm.isMaster()
 
     from ymf import closure
@@ -832,16 +929,18 @@ def _run(args, prog, mesh_only, comm):
     env = software()
     planned = list(closure.planned_outputs(doc))
     new, refused = [], []
+    progress.update(archive=archive, doc=doc, outputs=outputs, new=new, refused=refused, outdir=outdir)
+    opts = None if mesh_only else run_options(args, outdir)
     if split and mesh_only:
         print("\n%s: a split discretization meshes as part of its solve: %s"
               % (prog, ", ".join(d["name"] for d in split)))
         split = []
     for entry in split:
-        _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, env, comm)
+        _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, env, comm, opts)
     if mesh_only and not others:
         return 0                  # pro msh stops after meshing, whatever the kind: no archive, no state report
     if not others:
-        return _finish(args, comm, archive, doc, outputs, new, refused, outdir)
+        return _finish(args, comm, **progress)
 
     try:
         problem = adr_problem(doc)
@@ -939,10 +1038,13 @@ def _run(args, prog, mesh_only, comm):
             while ("%s~%d" % (key, n) if n > 1 else key) in outputs:
                 n += 1
             slot = "%s~%d" % (key, n) if n > 1 else key
-            output = solve(doc, problem, name, realization, outdir,
-                           closure.file_stem(stem, slot), args.inline, env,
+            files = closure.file_stem(stem, slot)
+            error = hot_start_missing(args, outdir, files)
+            if error:
+                raise SystemExit(error)
+            output = solve(doc, problem, name, realization, outdir, files, args.inline, env,
                            mesh=mesh_of.get(key),
-                           base=os.path.dirname(os.path.abspath(args.input)), weak=weak)
+                           base=os.path.dirname(os.path.abspath(args.input)), weak=weak, opts=opts)
             if key not in outputs:
                 outputs[key] = output
                 new.append(key)
@@ -975,10 +1077,10 @@ def _run(args, prog, mesh_only, comm):
                              base=os.path.dirname(os.path.abspath(args.input)))
                 print("  %s: %s" % (key.split("/")[-1], ", ".join(map(os.path.basename, paths))))
 
-    return _finish(args, comm, archive, doc, outputs, new, refused, outdir)
+    return _finish(args, comm, **progress)
 
 
-def _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, env, comm):
+def _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, env, comm, opts=None):
     """Run the outputs of one split discretization the archive lacks (with
     --check, all of them, compared bitwise with their records), and report."""
     from ymf import closure
@@ -998,7 +1100,11 @@ def _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, e
         while ("%s~%d" % (key, n) if n > 1 else key) in outputs:
             n += 1
         slot = "%s~%d" % (key, n) if n > 1 else key
-        output = solve_split(doc, name, realization, outdir, closure.file_stem(stem, slot), env)
+        files = closure.file_stem(stem, slot)
+        error = hot_start_missing(args, outdir, files)
+        if error:
+            raise SystemExit(error)
+        output = solve_split(doc, name, realization, outdir, files, env, opts=opts, petsc_file=args.petsc_file)
         if key not in outputs:
             outputs[key] = output
             new.append(key)
@@ -1026,8 +1132,9 @@ def _run_split(args, doc, entry, planned, outputs, new, refused, outdir, stem, e
                                 status), flush=True)
 
 
-def _finish(args, comm, archive, doc, outputs, new, refused, outdir):
-    """Write the archive (rank 0) and report its state; the exit code."""
+def _finish(args, comm, archive, doc, outputs, new, refused, outdir, stopped=False):
+    """Write the archive (rank 0) and report its state; the exit code. ``stopped``: the run stopped for the wall limit,
+    which the caller reports and exits for."""
     from ymf import closure
     from ymf.cli import archive2xmf
     if comm.isMaster():
@@ -1040,6 +1147,8 @@ def _finish(args, comm, archive, doc, outputs, new, refused, outdir):
     state, why = reached(dict(doc, outputs=outputs), weak_forms=True)
     print("\nwrote %s: %d outputs, %d new; ymf_state: %s" % (shown(archive), len(outputs),
                                                             len(new), state))
+    if stopped:
+        return 1
     if refused:
         print("\nNOT REPRODUCED (--keep-different keeps a differing rerun):")
         for key, found in refused:
