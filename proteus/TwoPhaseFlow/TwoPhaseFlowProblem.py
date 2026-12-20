@@ -6,6 +6,7 @@ from proteus.Profiling import logEvent
 from proteus.TwoPhaseFlow.utils import Parameters
 from proteus.defaults import System_base
 from proteus.DispatchTable import QUADRATURE_ORDER_EXACT
+from proteus import EngineSwitch
 import collections
 import sys
 
@@ -50,6 +51,9 @@ class TwoPhaseFlowProblem(Parameters.FreezableClass):
         # ***** CREATING OUTPUT MANAGEMENT OBJECTS ***** #
         self.so = System_base()
         self.outputStepping=OutputStepping()
+
+        # ***** ENGINE SWITCH: one choice per model, 'off' (default), 'on' or 'check' (proteus.EngineSwitch) ***** #
+        self.engine = EngineSwitch.EngineChoices()
 
         self._freeze()
 
@@ -170,6 +174,9 @@ class TwoPhaseFlowProblem(Parameters.FreezableClass):
         # parameters
         self.Parameters.initializeParameters()
         self.initializeSO()
+
+        # engine switch: replaces a model's kernel only for a model not 'off'; with every choice off nothing is touched
+        EngineSwitch.apply(self.engine)
 
     def warnUnattachedAuxiliaryVariables(self):
         """
