@@ -251,3 +251,54 @@ def test_the_specs_state_is_the_archive_a_hot_start_continues(tmp_path, monkeypa
             continue
         assert numpy.array_equal(a[key], b[key]), key
     assert any(f.endswith(".h5") for f in os.listdir(first))        # the archive it continued is untouched, a copy was used
+
+
+# ---- run.petsc_file, and the ADR path's refusals through the runner ------------------------------------------------------------
+
+def _control():
+    """test_dispatch_run_control.py, whose heat-equation spec the ADR tests here extend (tests are not importable by name)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("c5r1_run_control", os.path.join(HERE, "test_dispatch_run_control.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_OPTIONS = "# a comment\n-c5r1_spec_flag\n-c5r1_spec_value 7\n-c5r1_spec_negative -3\n"
+
+
+def test_a_spec_petsc_file_reaches_petsc_on_the_split_path(tmp_path, monkeypatch):
+    spec = _spec_with_run(tmp_path, "leg", {"wall_limit": '"99:00:00"', "petsc_file": '"p.options"'})
+    (tmp_path / "leg" / "p.options").write_text(_OPTIONS)
+    applied = []
+    from proteus.cli import ymfrun
+    real = ymfrun.apply_petsc_file
+    monkeypatch.setattr(ymfrun, "apply_petsc_file", lambda path: (applied.append(path), real(path)))
+    _stop_after(monkeypatch, 2)
+    assert _main(spec, "--outdir", str(tmp_path / "out"), "--discretization", DISC) == 75
+    assert applied == [str(tmp_path / "leg" / "p.options")]
+
+
+def test_a_spec_petsc_file_reaches_petsc_on_the_adr_path(tmp_path, monkeypatch):
+    control = _control()
+    spec = control._heat(tmp_path, "      run: {petsc_file: \"p.options\"}\n")
+    (tmp_path / "p.options").write_text(_OPTIONS)
+    applied = []
+    from proteus.cli import ymfrun
+    real = ymfrun.apply_petsc_file
+    monkeypatch.setattr(ymfrun, "apply_petsc_file", lambda path: (applied.append(path), real(path)))
+    assert _main(spec, "--outdir", str(tmp_path / "out")) == 0
+    assert applied == [str(tmp_path / "p.options")]
+
+
+def test_the_runner_refuses_an_adr_entry_that_states_a_dispatch_word_before_it_computes(tmp_path):
+    control = _control()
+    spec = control._heat(tmp_path, "      step_control: {dt_init: 0.5}\n")
+    from proteus.cli import ymfrun
+    from ymf.closure import load, plain
+    doc, problem, entry = load(spec)
+    reasons = ymfrun.blockers(plain(doc), problem, next(e for e in plain(doc)["solution_paths"]["discretizations"]))
+    assert len(reasons) == 1 and "step_control.dt_init" in reasons[0]
+    out = tmp_path / "out"
+    assert _main(spec, "--outdir", str(out)) != 0                 # nothing was run
+    assert not out.exists() or not [f for f in os.listdir(out) if f.endswith(".h5")]
