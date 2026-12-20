@@ -51,6 +51,7 @@ function(adrh_package_install)
   endif()
   install(TARGETS ${modules} LIBRARY DESTINATION "${ADRH_INSTALL_PYTHONDIR}" COMPONENT python)
   if(TARGET bench_kokkos)
+    set_target_properties(bench_kokkos PROPERTIES INSTALL_RPATH_USE_LINK_PATH TRUE)
     install(TARGETS bench_kokkos RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}" COMPONENT tools)
   endif()
 
