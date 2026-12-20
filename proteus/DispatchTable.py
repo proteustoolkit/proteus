@@ -422,7 +422,7 @@ CELLS = [
                     "proteus.NonlinearSolvers.ExplicitLumpedMassMatrixShallowWaterEquationsSolver"}}},
         },
         "hints": ["cE", "LUMPED_MASS_MATRIX", "INTEGRATE_BY_PARTS_WALLS", "BOUNDS_RELAXATION", "BOUNDS_EXCLUDE_SELF",
-                  "WALL_RIEMANN", "LOW_ORDER_ONLY", "NODAL_H_BOUNDS", "NO_STAR_STATES"],
+                  "WALL_RIEMANN", "LOW_ORDER_ONLY", "NODAL_H_BOUNDS", "NO_STAR_STATES", "LINEAR_FRICTION"],
     },
     # GN_SW2DCV: the dispersive model by hyperbolic relaxation (unknowns h, hu, hv, h eta, h w, h beta).
     {
@@ -452,7 +452,7 @@ CELLS = [
                       "levelNonlinearSolver":
                           "proteus.NonlinearSolvers.ExplicitLumpedMassMatrixShallowWaterEquationsSolver"},
         },
-        "hints": ["LUMPED_MASS_MATRIX", "INTEGRATE_BY_PARTS_WALLS"],
+        "hints": ["LUMPED_MASS_MATRIX", "INTEGRATE_BY_PARTS_WALLS", "LINEAR_FRICTION"],
     },
 ]
 
@@ -500,6 +500,7 @@ TWO_PHASE_NUMERICS_KNOBS = {
     "shockCapturing.lag": "n.ShockCapturingOptions.lag",
     "subgridError.lag": "n.SubgridErrorOptions.lag",
     "maxNonlinearIts": "n.maxNonlinearIts",
+    "nl_atol_res": "n.nl_atol_res",
     "useEisenstatWalker": "n.useEisenstatWalker",
     "conservativeFlux": "n.conservativeFlux",
 }
@@ -570,6 +571,10 @@ SHALLOW_WATER_AUXILIARIES = [("relaxed_depth", "h_times_eta"), ("relaxed_diverge
 SHALLOW_WATER_COEFFICIENT_ROLES = {"gravity": "gravity", "manning_coefficient": "mannings", "porosity": "porosity",
                                    "linear_drag": "drag_alpha", "quadratic_drag": "drag_beta"}
 SHALLOW_WATER_BED_ROLE = "bed_elevation"
+
+#: the dispatched coefficient flags that are SWFlow's physical_parameters, not its swe_parameters (a ``proteus:`` hint
+#: sets them): ``LINEAR_FRICTION: 1`` reads the Manning coefficient as a linear friction coefficient
+SHALLOW_WATER_PHYSICAL_FLAGS = ["LINEAR_FRICTION"]
 
 #: SWFlow's swe_parameters a dispatched coefficient flag sets (the same names), and the time order
 SHALLOW_WATER_FLAGS = ["cE", "LUMPED_MASS_MATRIX", "INTEGRATE_BY_PARTS_WALLS", "BOUNDS_RELAXATION",

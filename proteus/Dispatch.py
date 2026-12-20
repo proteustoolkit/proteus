@@ -256,7 +256,7 @@ def _width(sub, function, entry):
 def _stabilization(sub, entry=None):
     """The sub-problem's stabilization (or the entry's, the default of its sub-problems) in ymf's words, read through
     ``ymf.stabilization.resolve`` (the older spellings ``lag``, ``sc_beta``, ``sc_uref`` fold into ``lagged``,
-    ``beta``, ``reference``), then under the names this module sets: ``{method, tau?, lag?, shock_capturing:
+    ``beta``, ``reference``), then under the names this module sets: ``{method, tau?, metric?, lag?, shock_capturing:
     {factor, lag?, sc_beta?, sc_uref?}, background_diffusion?: {factor, of, beyond}}``. Only the stated keys are present. An explicit ``shock_capturing: none``
     is ``shock_capturing: None``."""
     s = sub.get("stabilization")
@@ -272,6 +272,8 @@ def _stabilization(sub, entry=None):
     out = {"method": r["method"]}
     if "tau" in r:
         out["tau"] = r["tau"]
+    if "metric" in r:
+        out["metric"] = r["metric"]
     if "lagged" in r:
         out["lag"] = r["lagged"]
     if "background_diffusion" in r:
@@ -531,6 +533,16 @@ def _build(index, sub, role, cell, entry, model, options):
             _set(d, d.coefficients, key, sc_cell[key], "default")
     if "tau" in stab and "useMetrics" in d.coefficients:
         _set(d, d.coefficients, "useMetrics", 1.0 if stab["tau"] == "metric" else 0.0, "spec")
+    if "metric" in stab:
+        # the element metric G of the metric tau. The kernels compute it from inverse(J) of the reference simplex
+        # (CompKernel.h calculateG) and have no other; ``equilateral`` is the ADR path's (SubgridError.METRICS)
+        if stab["metric"] != "reference":
+            raise DispatchError(
+                "%s: stabilization.metric %s; the kernel of cell %s computes the element metric of its tau from "
+                "the reference simplex only (metric: reference), and the %s metric reaches the single-system "
+                "(ADR) path alone" % (sub["name"], stab["metric"], cell["cell"], stab["metric"]),
+                subproblem=sub["name"], cell=cell["cell"])
+        d.sources["stabilization.metric"] = "spec"
     scheme = _scheme(entry)
     for key, (flag, kind) in (physics.get("from_scheme") or {}).items():
         if key in scheme:
@@ -591,6 +603,16 @@ def _build(index, sub, role, cell, entry, model, options):
     solver = sub.get("solver") or {}
     if solver.get("max_iterations") is not None:
         _set(d, d.numerics, "maxNonlinearIts", int(solver["max_iterations"]), "spec")
+    if solver.get("tolerance") is not None:
+        # Newton's absolute residual tolerance (n.nl_atol_res), as the ADR path reads it. Only the models TwoPhaseFlow's
+        # Parameters build have one to set (its default is a function of the element size); the explicit shallow-water
+        # solves have no nonlinear iteration to stop
+        if cell["module"] not in table.TWO_PHASE_PARAMETERS:
+            raise DispatchError(
+                "%s: solver.tolerance %s; cell %s (%s) solves explicitly, with no nonlinear iteration to stop; leave "
+                "the tolerance out" % (sub["name"], solver["tolerance"], cell["cell"], cell["module"].rpartition(".")[2]),
+                subproblem=sub["name"], cell=cell["cell"])
+        _set(d, d.numerics, "nl_atol_res", float(solver["tolerance"]), "spec")
     for flag, by_value in (numerics.get("by_flag") or {}).items():
         for key, value in by_value[d.coefficients[flag]].items():
             _set(d, d.numerics, key, value, d.sources[flag])

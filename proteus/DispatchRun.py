@@ -1461,6 +1461,9 @@ def shallow_water(doc, found, split, realization, name, outdir, ranks=1):
         boundaryConditions={v: _state_function(v, states) for v in variables},
         reflectingBCs=boundary["reflectingBCs"], bathymetry=bathymetry, genMesh=stored is None,
         analyticalSolution=exact)
+    for flag in table.SHALLOW_WATER_PHYSICAL_FLAGS:
+        if flag in model.coefficients:
+            physical[flag] = int(model.coefficients[flag])
     # copies: SWFlowProblem hands out its module's default dicts, which a deck then edits in place
     problem.physical_parameters = physical
     problem.swe_parameters = dict(SWF.default_swe_parameters)
