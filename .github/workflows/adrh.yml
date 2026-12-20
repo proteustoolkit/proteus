@@ -52,9 +52,10 @@ jobs:
           python-version: "3.12"
           activate-environment: adrh
       - name: Install the build and test dependencies
+        # the CPU build of Kokkos: its build string is a bare hash (h36046c1_0 for 5.3.0), the CUDA ones start with "cuda"; an unpinned spec solves to a CUDA build on a machine with an NVIDIA driver
         run: >
           conda install -y -c conda-forge --override-channels
-          cmake ninja compilers pybind11 numpy scipy kokkos
+          cmake ninja compilers pybind11 numpy scipy "kokkos=*=h*"
       - name: Configure
         working-directory: experimental/adrh
         run: >
