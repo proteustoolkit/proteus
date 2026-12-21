@@ -154,11 +154,16 @@ def make(adrh, name, tau_lag=False, reference=False):
         det = np.linalg.det(J) if nS == 3 else J[:, 0, 0] * J[:, 1, 1] - J[:, 0, 1] * J[:, 1, 0]
         return np.abs(det)[:, None] * np.asarray(d['dV_ref'])[None, :]
 
-    def start(d):
+    def configure(d):
+        """What the spec states against what the deck set, once per functor (the C++ driver calls this; start() is the numpy layer's)."""
         key = functor(d)
         if key not in seen:
             check_configuration(d)
             seen[key] = True
+        return key
+
+    def start(d):
+        configure(d)
         # the kernel's own initialization of the volume history (a sentinel until the first call), then q_dV
         dV = point_volumes(d)
         last = d['q_dV_last']
@@ -289,6 +294,7 @@ def make(adrh, name, tau_lag=False, reference=False):
                 np.add.at(G, idx.ravel(), np.asarray(Jg).ravel())
 
     residual.supported = jacobian.supported = supported
+    residual.configure, residual.solid_on, residual.functor = configure, solid_on, functor     # the C++ driver's hooks (engine_driver.py)
     residual.lag = lag
     residual.used = {}          # the functors that answered a residual call, and how many times
     return residual, jacobian

@@ -256,7 +256,7 @@ def _width(sub, function, entry):
 def _stabilization(sub, entry=None):
     """The sub-problem's stabilization (or the entry's, the default of its sub-problems) in ymf's words, read through
     ``ymf.stabilization.resolve`` (the older spellings ``lag``, ``sc_beta``, ``sc_uref`` fold into ``lagged``,
-    ``beta``, ``reference``), then under the names this module sets: ``{method, tau?, lag?, shock_capturing:
+    ``beta``, ``reference``), then under the names this module sets: ``{method, tau?, metric?, lag?, shock_capturing:
     {factor, lag?, sc_beta?, sc_uref?}, background_diffusion?: {factor, of, beyond}}``. Only the stated keys are present. An explicit ``shock_capturing: none``
     is ``shock_capturing: None``."""
     s = sub.get("stabilization")
@@ -272,6 +272,8 @@ def _stabilization(sub, entry=None):
     out = {"method": r["method"]}
     if "tau" in r:
         out["tau"] = r["tau"]
+    if "metric" in r:
+        out["metric"] = r["metric"]
     if "lagged" in r:
         out["lag"] = r["lagged"]
     if "background_diffusion" in r:
@@ -531,6 +533,16 @@ def _build(index, sub, role, cell, entry, model, options):
             _set(d, d.coefficients, key, sc_cell[key], "default")
     if "tau" in stab and "useMetrics" in d.coefficients:
         _set(d, d.coefficients, "useMetrics", 1.0 if stab["tau"] == "metric" else 0.0, "spec")
+    if "metric" in stab:
+        # the element metric G of the metric tau. The kernels compute it from inverse(J) of the reference simplex
+        # (CompKernel.h calculateG) and have no other; ``equilateral`` is the ADR path's (SubgridError.METRICS)
+        if stab["metric"] != "reference":
+            raise DispatchError(
+                "%s: stabilization.metric %s; the kernel of cell %s computes the element metric of its tau from "
+                "the reference simplex only (metric: reference), and the %s metric reaches the single-system "
+                "(ADR) path alone" % (sub["name"], stab["metric"], cell["cell"], stab["metric"]),
+                subproblem=sub["name"], cell=cell["cell"])
+        d.sources["stabilization.metric"] = "spec"
     scheme = _scheme(entry)
     for key, (flag, kind) in (physics.get("from_scheme") or {}).items():
         if key in scheme:
@@ -591,6 +603,27 @@ def _build(index, sub, role, cell, entry, model, options):
     solver = sub.get("solver") or {}
     if solver.get("max_iterations") is not None:
         _set(d, d.numerics, "maxNonlinearIts", int(solver["max_iterations"]), "spec")
+    # Newton's absolute residual tolerance (n.nl_atol_res): ``tolerance``, as the ADR path reads it, or ``nonlinear_atol``
+    # (ymf 0.3.11, the same option by its own name); and its relative one (``tolFac``: Newton's ``rtol_r``, which the n module
+    # names so; ymf's table says nl_rtol_res, an option Proteus does not have). Only the models TwoPhaseFlow's
+    # Parameters build have them to set (the defaults are functions of the element size); the explicit shallow-water
+    # solves have no nonlinear iteration to stop
+    for word, attribute in (("tolerance", "nl_atol_res"), ("nonlinear_atol", "nl_atol_res"),
+                            ("nonlinear_rtol", "tolFac")):
+        if solver.get(word) is None:
+            continue
+        if cell["module"] not in table.TWO_PHASE_PARAMETERS:
+            raise DispatchError(
+                "%s: solver.%s %s; cell %s (%s) solves explicitly, with no nonlinear iteration to stop; leave it out"
+                % (sub["name"], word, solver[word], cell["cell"], cell["module"].rpartition(".")[2]),
+                subproblem=sub["name"], cell=cell["cell"])
+        value = float(solver[word])
+        if d.sources.get(attribute) == "spec" and d.numerics[attribute] != value:
+            raise DispatchError(
+                "%s: solver.tolerance %s and solver.nonlinear_atol %s are both Newton's absolute residual tolerance; "
+                "state one" % (sub["name"], solver["tolerance"], solver["nonlinear_atol"]),
+                subproblem=sub["name"], cell=cell["cell"])
+        _set(d, d.numerics, attribute, value, "spec")
     for flag, by_value in (numerics.get("by_flag") or {}).items():
         for key, value in by_value[d.coefficients[flag]].items():
             _set(d, d.numerics, key, value, d.sources[flag])
@@ -779,6 +812,23 @@ def dispatch(doc, discretization=None):
     if "step_exact" in control:
         result.system["systemStepExact"] = bool(control["step_exact"])
         result.sources["systemStepExact"] = "spec"
+    # the first step and the fixed step (ymf 0.3.11; proteus outputStepping.dt_init, dt_fixed): the time stepping of the
+    # TwoPhaseFlow app, and of SWFlow for the first step; SWFlow has no fixed step to set
+    for word in ("dt_init", "dt_fixed"):
+        if control.get(word) is None:
+            continue
+        if word == "dt_fixed" and family != "two_phase_level_set":
+            raise DispatchError("step_control.dt_fixed %s: the %s family takes its step from the CFL number "
+                                "(step_control.cfl) and has no fixed step to set" % (control[word], family),
+                                cell=(family, kind))
+        result.system[word] = float(control[word])
+        result.sources[word] = "spec"
+        if word == "dt_fixed" and "runCFL" not in result.system:
+            # ymf states a fixed step and a CFL number as two ways to set the step, and refuses both; the app's own
+            # CFL number (0.33, TwoPhaseFlowProblem.SystemNumerics.cfl) stays, and the fixed step caps the system step
+            # as a deck with dt_fixed has it (SplitOperator.Sequential_MinAdaptiveModelStep.choose_dt_system)
+            result.system["runCFL"] = table.DEFAULT_RUN_CFL
+            result.sources["runCFL"] = "default"
     spin_up = [m.index for m, sub in zip(result.models, subs) if sub.get("spin_up")]
     if spin_up:
         # spin-up solves run before the first step and are left out of each step's sequence

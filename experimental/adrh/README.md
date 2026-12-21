@@ -1079,3 +1079,25 @@ relative (`q_numDiff_u` of the not-lagged start-up calls, which are tiny numbers
 * **CI**: `adrh.yml` gets a `generator` job (ymf at `ADRH_YMF_REF`, default v0.3.8: `regenerate.sh`, then `git diff --exit-code` on `generated.h` and `generator/inputs`); the generator's
   tests are the ctest entries `proto_generator_test` and `gen_engine_level_test` of the kernels job.
 * **Not done**: `phi_solid` in the generated level-set kernels, RDLS elliptic redistancing and `freezeLevelSet != 1` (see HANDOFF_2026-12-17_c19-close-done.md).
+
+## RANS2P in runs, 2D and 3D (`engine_rans2p.py`, `rans2p_run.py`, `engine_rans2p_test.py`; engine-1 row B1, 2026-12)
+
+`engine_rans2p.make(adrh)` returns `(residual, jacobian)`: the 2D or 3D RANS2P kernel's `calculateResidual(args)` and
+`calculateJacobian(args)` answered by the generated flow functors (`vms.h` elements, `vms_faces.h` exterior faces), from the arguments
+proteus hands the kernel. It is what `engine_scalar.py` and `engine_level.py` are for the level-set four, and the interface is meant
+to be folded into the C++ driver: `supported(d) -> (ok, name)` per call, `residual(d)` and `jacobian(d)` writing what the C++ kernel
+writes (the docstring lists the arrays), `stats` (calls answered, refusals by name, seconds, seconds inside the functors). A call it
+does not cover is refused by name (`REFUSALS`: a different fluid or gravity than the spec's, the conservative form, a moving domain,
+turbulence closure, drag, particles, a solid, useExact, forces, an eddy viscosity, a mesh velocity, non-P1 or mixed spaces, a
+non-symmetric weak condition) and stays proteus's. Covered: P1 simplices in 2D and 3D, every lag state of the subgrid velocity and
+the shock-capturing viscosity (the delay at the start of a run) with and without porosity, the weak boundary kinds of the dam
+breaks (Dirichlet on any subset of p, u, v, w with the upwinded inflow and the SIPG penalty, prescribed advective and diffusive
+fluxes, open boundaries).
+
+`rans2p_run.py` wraps `cRANS2P2D_base` / `cRANS2P_base` in `damBreakLevelSet.py` or `damBreakLevelSet3D.py` (`case=3d`) and does
+not touch engine_run.py: modes `proteus`, `engine` and `check` (proteus's kernel drives, the engine answers each call on a copy of
+the outputs; every array the kernel changed is compared; per-call differences relative to the run's largest entry; the two kernel
+call times side by side). `refuse=key:value refuse_every=N` makes the engine refuse made-up configurations to exercise the fallback
+inside a run; `porosity=a,b` and `noslip=1` (3D) cover the porous and the all-weak-Dirichlet paths. `engine_rans2p_test.py`
+(no proteus build needed: the fixtures) checks residual and Jacobian against proteus's recorded call (2D 6.8e-16, 3D 2.7e-16 of the
+largest entry), the 3D lag states, and every refusal.

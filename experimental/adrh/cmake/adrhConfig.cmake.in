@@ -1,0 +1,10 @@
+@PACKAGE_INIT@
+# find_package(adrh CONFIG): the ADRH kernel headers as adrh::headers (C++17; C++20 and Kokkos::kokkos when built with Kokkos).
+include(CMakeFindDependencyMacro)
+set(adrh_HAS_KOKKOS @ADRH_HAS_KOKKOS@)
+set(adrh_KOKKOS_VERSION "@ADRH_KOKKOS_VERSION@")
+set(adrh_PYTHON_DIR "@ADRH_PYTHON_DIR@")
+if(adrh_HAS_KOKKOS)
+  find_dependency(Kokkos @ADRH_KOKKOS_VERSION@)
+endif()
+include("${CMAKE_CURRENT_LIST_DIR}/adrhTargets.cmake")

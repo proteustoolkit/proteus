@@ -1,0 +1,24 @@
+--- a/config/BuildSystem/config/packages/proteus.py	2026-12-20 03:17:39.074824286 -0600
++++ b/config/BuildSystem/config/packages/proteus.py	2026-12-20 03:17:39.092824923 -0600
+@@ -57,7 +57,11 @@
+     self.chrono          = framework.require('config.packages.chrono',self)
+     self.pumi            = framework.require('config.packages.pumi',self)
+     self.deps            = [self.mpi, self.mpi4py, self.petsc4py, self.cython, self.pybind11, self.numpy, self.h5py]
+-    self.odeps           = [self.triangle, self.tetgen, self.chrono, self.pumi]
++    # the ADRH engine's kernel library (experimental/adrh, CMake): built by proteus's own setup.py (PROTEUS_ADRH=1, see Install())
++    # against the Kokkos PETSc built, when --download-kokkos (or --with-kokkos-dir) is given. PETSc's Kokkos is the one a
++    # device-resident PETSc will use, so the kernels and PETSc share one Kokkos runtime.
++    self.kokkos          = framework.require('config.packages.kokkos',self)
++    self.odeps           = [self.triangle, self.tetgen, self.chrono, self.pumi, self.kokkos]
+     return
+ 
+   def applyPatches(self):
+@@ -421,6 +425,8 @@
+            'MPI_DIR="'+self.mpi.directory+'" CC="'+cc+'" CXX="'+cxx+'" ')
+     if not (self.chrono.found and self.pumi.found):
+       env += 'PROTEUS_SKIP_PUMI_CHRONO=1 '
++    if self.kokkos.found:
++      env += 'PROTEUS_ADRH=1 ADRH_KOKKOS_PREFIX="'+self.installDir+'" '
+     pipTargetArgs,_ = self.pythonPipTargetArgs()
+     installcmd = (env+archflags+'PYTHONPATH=${PETSCPYTHONPATH} '+self.python.pyexe+
+                   ' -m pip install --no-build-isolation --no-deps --upgrade-strategy only-if-needed --upgrade '+

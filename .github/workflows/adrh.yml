@@ -66,6 +66,14 @@ jobs:
       - name: Test
         working-directory: experimental/adrh
         run: ctest --test-dir build --output-on-failure
+      # RANS2P's calls on the generated functors (engine_rans2p.py): 2D and 3D fixtures, the 3D lag states, every refusal by name. Not a ctest
+      # entry because CMakeLists.txt is the driver's file this wave; the line to add there is adrh_test(gen_engine_rans2p_test adrh_gen engine_rans2p_test.py)
+      - name: Test (RANS2P engine glue)
+        working-directory: experimental/adrh
+        env:
+          ADRH_MODULE: adrh_gen
+          OMP_NUM_THREADS: "2"
+        run: python engine_rans2p_test.py
 
   # The generator (experimental/adrh/generator): generated.h and generator/inputs/*.json must be what generate.py and make_inputs.py write from
   # ymf's dam break specs (regenerate.sh), so a hand edit of the generated header, or a change to the generator that was not regenerated,

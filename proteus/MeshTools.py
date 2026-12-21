@@ -7957,7 +7957,7 @@ def subdomainViewMesh(archive, name="Spatial_Domain"):
     element boundary and edge numbering included (cmeshTools.generateFromNumberedArrays), the same flags,
     -1 on the cut faces.
     """
-    from . import cmeshTools
+    from . import cmeshTools, cpartitioning
     comm = Comm.get()
     reason, view, opened = None, None, None
     try:
@@ -7998,6 +7998,14 @@ def subdomainViewMesh(archive, name="Spatial_Domain"):
         if key in attrs:
             value = attrs[key]
             setattr(mesh, key, float(value) if isinstance(value, (float, np.floating)) else int(value))
+    # the dof-map builders (P2, DG, ...) read the global counts from the C struct of the global cmesh, and its link
+    # to the subdomain cmesh, which partitionNodes and generateCartesianSubdomain set and this mesh, having no
+    # global arrays, never did: all zero and no subdomain, so the P2 builders sized their tables by zero and wrote
+    # past them (SIGSEGV on a P2 hot start from a per-rank archive)
+    cpartitioning.adoptGlobalCounts(mesh.cmesh, sub.cmesh, mesh.nNodes_global, mesh.nElements_global,
+                                    mesh.nElementBoundaries_global, mesh.nEdges_global, mesh.nNodes_element,
+                                    mesh.nNodes_elementBoundary, mesh.nElementBoundaries_element,
+                                    mesh.max_nNodeNeighbors_node)
     mesh.nodeNumbering_global_old2new = None
     mesh.elementNumbering_global_old2new = None
     renumbered = attrs.get("renumbered", np.zeros(2))

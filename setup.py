@@ -180,7 +180,49 @@ class custom_build_ext(build_ext):
         except:
             pass
         build_ext.build_extensions(self)
-        
+
+    def run(self):
+        build_ext.run(self)
+        # the ADRH kernel library is opt in (PROTEUS_ADRH=1): the default build is unchanged
+        if _adrh_enabled():
+            self.run_command('build_adrh')
+
+
+def _adrh_enabled():
+    return os.environ.get('PROTEUS_ADRH', '') not in ('', '0')
+
+
+class build_adrh(setuptools.Command):
+    """Build the ADRH kernel library (experimental/adrh, a CMake project; Kokkos found through ADRH_KOKKOS_PREFIX, CMAKE_PREFIX_PATH
+    or CONDA_PREFIX) and put its Python modules in proteus/adrh/ of the build (of the source tree for build_ext --inplace).
+    build_ext runs it when PROTEUS_ADRH=1; `python setup.py build_adrh` runs it alone. The CMake side is
+    experimental/adrh/cmake/ (package.cmake, build_kernels.py)."""
+    description = 'build the ADRH kernel library with CMake (opt in with PROTEUS_ADRH=1 for build_ext)'
+    user_options = []
+
+    def initialize_options(self):
+        pass
+
+    def finalize_options(self):
+        pass
+
+    def run(self):
+        import importlib.util
+        here = os.path.dirname(os.path.abspath(__file__))
+        spec = importlib.util.spec_from_file_location(
+            'adrh_build_kernels', os.path.join(here, 'experimental', 'adrh', 'cmake', 'build_kernels.py'))
+        kernels = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kernels)
+        ext = self.get_finalized_command('build_ext')
+        dest = os.path.join(here if ext.inplace else os.path.abspath(ext.build_lib), 'proteus', 'adrh')
+        work = os.path.abspath(os.path.join(ext.build_temp, 'adrh'))
+        os.makedirs(dest, exist_ok=True)
+        # N (setup.py's own process count) is the extensions' parallelism, not the kernel library's: ADRH_JOBS
+        kernels.build(prefix=os.path.join(work, 'install'), python_dir=dest, build_dir=os.path.join(work, 'cmake'),
+                      stage=os.path.join(work, 'stage'), python=sys.executable)
+        open(os.path.join(dest, '__init__.py'), 'a').close()
+
+
 import numpy
 ## \file setup.py setup.py
 #  \brief The python script for building proteus
@@ -1155,7 +1197,7 @@ def setup_given_extensions(extensions):
                       'proteus.MeshAdaptPUMI',
                       'proteus.cli',
           ],
-          cmdclass = {'build_ext':custom_build_ext},
+          cmdclass = {'build_ext':custom_build_ext, 'build_adrh':build_adrh},
           ext_package='proteus',
           ext_modules=extensions,
         #   ext_modules=cythonize(extensions, gdb_debug=True),

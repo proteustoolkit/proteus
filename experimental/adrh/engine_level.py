@@ -218,7 +218,13 @@ def _make_rdls(adrh):
         cols = np.asarray(d['csrColumnOffsets_u_u']).reshape(nE, nD, nD)
         _csr_add(d['globalJacobian'], rows, cols, J)
 
+    def configure(d):
+        if not seen:
+            check_configuration(d)
+            seen[True] = True
+
     residual.supported = jacobian.supported = supported
+    residual.configure, residual.functor_of, residual.eps_fact = configure, functor_of, eps_fact       # the C++ driver's hooks (engine_driver.py)
     return residual, jacobian
 
 
@@ -413,7 +419,13 @@ def _make_mcorr(adrh):
         if has_solid(d):
             ghost_jacobian(d, nD - 1, xn, ue)
 
+    def configure(d):
+        if not seen:
+            check_configuration(d)
+            seen[True] = True
+
     residual.supported = jacobian.supported = supported
+    residual.configure, residual.functor_of, residual.has_solid = configure, functor_of, has_solid       # the C++ driver's hooks (engine_driver.py)
     residual.used = {}          # the functors that answered a residual call, and how many times
     jacobian.refused = refused
     return residual, jacobian
