@@ -39,7 +39,7 @@ if(ADRH_KOKKOS)
 endif()
 
 function(adrh_module target source)
-  pybind11_add_module(${target} ${source})
+  pybind11_add_module(${target} ${source} ${ARGN})
   set_target_properties(${target} PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
     LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}"
@@ -52,7 +52,7 @@ endfunction()
 adrh_module(adrh_proto module.cpp)
 target_compile_features(adrh_proto PRIVATE cxx_std_17)
 # the same module with the VOF and NCLS functors generated from ymf's dam break specs (generated.h; generator/regenerate.sh)
-adrh_module(adrh_gen module.cpp)
+adrh_module(adrh_gen module.cpp driver.cpp)
 target_compile_features(adrh_gen PRIVATE cxx_std_17)
 target_compile_definitions(adrh_gen PRIVATE ADRH_GENERATED)
 
@@ -127,6 +127,8 @@ adrh_test(gen_rans2p3d_test adrh_gen rans2p3d_test.py)
 # RDLS and MCorr generated in the real run: engine_level.py's residual and Jacobian calls (the generated rdls_proteus functor + the pin,
 # the generated mcorr functor + its point outputs) against proteus's kernels on the RDLS and MCorr fixtures, and what the engine refuses
 adrh_test(gen_engine_level_test adrh_gen engine_level_test.py)
+# VOF and NCLS answered by the C++ driver (driver.cpp) against proteus's kernels on the damBreak fixtures and against the numpy layer
+adrh_test(gen_engine_driver_test adrh_gen engine_driver_test.py)
 if(tests_kokkos)
   # the Kokkos kernels reproduce the host kernels' bits (golden.py's inputs are fixed)
   adrh_test(kokkos_matches_host adrh_proto golden.py against adrh_kokkos)

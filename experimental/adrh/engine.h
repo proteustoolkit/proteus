@@ -9,6 +9,7 @@
 #include <utility>
 #include "masked.h"
 #include "spaces.h"
+#include "affine.h"
 
 namespace adrh
 {
@@ -40,7 +41,8 @@ namespace adrh
   // One element of any Lagrange space: X (nDOF, 3) the DOF coordinates, ue and uo (nc, nDOF; uo null for a steady problem),
   // R (nc, nDOF) and J (nc, nDOF, nc, nDOF) out. The function a Kokkos kernel calls per element (kokkos_kernel.h);
   // elementKernelSpace below is the loop over it. PointGeometry and the Terms are per call, on the caller's stack.
-  template <class Coefficients, class Space>
+  // kR / kJ: the residual and/or the Jacobian are written (a driver's residual call needs no Jacobian, nor a Jacobian call a residual).
+  template <class Coefficients, class Space, bool kR = true, bool kJ = true>
   ADRH_FN ADRH_FORCE_INLINE void elementSpaceOneBound(const Coefficients &C, const double *X, const double *ue, const double *uo,
                                                      int nQ, const double *qp, const double *qw, double t, double dt,
                                                      double *Rout, double *Jout)
@@ -54,7 +56,22 @@ namespace adrh
     double Jloc[nc][nD][nc][nD] = {};
     for (int q = 0; q < nQ; ++q)
     {
-      G.compute(X, qp + q * nS);
+      if constexpr (IsAffineSpace<Space>::value)
+      {
+        // one geometry per element: the basis values and the point are all that move
+        if (q == 0) G.compute(X, qp);
+        else
+        {
+          double gwUnused[nD][nS];
+          Space::basis(qp + q * nS, G.w, gwUnused);
+          for (int I = 0; I < 3; ++I)
+          {
+            G.x[I] = 0.0;
+            for (int b = 0; b < nD; ++b) G.x[I] += G.w[b] * X[b * 3 + I];
+          }
+        }
+      }
+      else G.compute(X, qp + q * nS);
       const double *w = G.w;
       const auto &gw = G.gw;
       const double dV = qw[q] * G.adet;
@@ -119,8 +136,9 @@ namespace adrh
           if constexpr (Co::has_hamiltonian && Co::H_nz(i)) s += T.H[i] * w[a];
           if constexpr (Co::has_reaction && Co::r_nz(i)) s += T.r[i] * w[a];
           for (int I = 0; I < nS; ++I) s += flux[I] * gw[a][I];
-          Rloc[i][a] += dV * s;
+          if constexpr (kR) Rloc[i][a] += dV * s;
         }
+        if constexpr (kJ)
         constexpr_for<0, nc>([&](auto j_) ADRH_LAMBDA_INLINE {
           constexpr int j = decltype(j_)::value;
           for (int a = 0; a < nD; ++a)
@@ -150,12 +168,14 @@ namespace adrh
         });
       });
     }
-    for (int k = 0; k < nc * nD; ++k) Rout[k] = (&Rloc[0][0])[k];
-    for (int k = 0; k < nc * nD * nc * nD; ++k) Jout[k] = (&Jloc[0][0][0][0])[k];
+    if constexpr (kR)
+      for (int k = 0; k < nc * nD; ++k) Rout[k] = (&Rloc[0][0])[k];
+    if constexpr (kJ)
+      for (int k = 0; k < nc * nD * nc * nD; ++k) Jout[k] = (&Jloc[0][0][0][0])[k];
   }
 
   // eN is the element's number in the mesh, which a functor with bindElement uses to pick its data.
-  template <class Coefficients, class Space>
+  template <class Coefficients, class Space, bool kR = true, bool kJ = true>
   ADRH_FN ADRH_FORCE_INLINE void elementSpaceOne(const Coefficients &C, const double *X, const double *ue, const double *uo,
                                                 int nQ, const double *qp, const double *qw, double t, double dt,
                                                 double *Rout, double *Jout, int eN = 0)
@@ -163,10 +183,10 @@ namespace adrh
     if constexpr (HasBindElement<Coefficients>::value)
     {
       const auto Cb = C.bindElement(eN);
-      elementSpaceOneBound<std::decay_t<decltype(Cb)>, Space>(Cb, X, ue, uo, nQ, qp, qw, t, dt, Rout, Jout);
+      elementSpaceOneBound<std::decay_t<decltype(Cb)>, Space, kR, kJ>(Cb, X, ue, uo, nQ, qp, qw, t, dt, Rout, Jout);
     }
     else
-      elementSpaceOneBound<Coefficients, Space>(C, X, ue, uo, nQ, qp, qw, t, dt, Rout, Jout);
+      elementSpaceOneBound<Coefficients, Space, kR, kJ>(C, X, ue, uo, nQ, qp, qw, t, dt, Rout, Jout);
   }
 
   template <class Coefficients, class Space>
