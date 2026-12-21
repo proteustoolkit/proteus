@@ -278,16 +278,19 @@ def write_flows(base, dims=(2,)):
 #: q_porosity, as the porous VOF and MCorr read it): the 2D lag variants the engine picks from (engine_kernel.lags) and the 3D one
 POROUS_FLOWS = {"porous_flow_proteus": ("PorousFlowProteus", "flow_proteus", (2, 3)), "porous_flow_unlagged": ("PorousFlowUnlagged", "flow_unlagged", (2,)),
                 "porous_flow_alias": ("PorousFlowAlias", "flow_alias", (2,)), "porous_flow_sc_alias": ("PorousFlowScAlias", "flow_sc_alias", (2,))}
+#: (the `_gz_3d` writes of every variant: vertical_z, below; the 3D variants of the other lag states exist only in that form)
 
 
-def write_porous_flows(porous):
+def write_porous_flows(porous, vertical_z=False):
+    """vertical_z: the 3D deck's gravity (0, 0, -g): the kernels of every lag variant in 3D, named <kernel>Gz and written to <name>_gz_3d."""
     base = driver_porosity(porous, ("flow",))
     for name, (kernel, plain, dims) in POROUS_FLOWS.items():
         kw = FLOWS[plain][1]
-        for dim in dims:
-            split = split_problem(redimension(flow_variant(base, **kw), dim), DISCRETIZATION)
+        for dim in ((3,) if vertical_z else dims):
+            split = split_problem(redimension(flow_variant(base, **kw), dim, vertical_z=vertical_z), DISCRETIZATION)
             sub = next(s for s in split["subproblems"] if s["name"] == "flow")
-            write("%s_%dd" % (name, dim), kernel_input(split, sub, kernel, inertia=kw.get("inertia")))
+            write("%s_%s%dd" % (name, "gz_" if vertical_z else "", dim), kernel_input(split, sub, kernel + ("Gz" if vertical_z else ""),
+                                                                                       inertia=kw.get("inertia")))
 
 
 def main(fixtures, only=None):
@@ -366,7 +369,13 @@ def main(fixtures, only=None):
     split = split_problem(redimension(flow_variant(base, **FLOWS["flow_proteus"][1]), 3, vertical_z=True), DISCRETIZATION)
     write("flow_proteus_gz_3d", kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "flow"), "FlowProteusGz",
                                               inertia="nonconservative_inertia"))
+    # the 3D deck's lag variants (the first steps of a run), plain and porous, with the same gravity (engine_rans2p.py picks among them)
+    for name, kw in ((n, FLOWS[n][1]) for n in ("flow_unlagged", "flow_alias", "flow_sc_alias")):
+        split = split_problem(redimension(flow_variant(base, **kw), 3, vertical_z=True), DISCRETIZATION)
+        write("%s_gz_3d" % name, kernel_input(split, next(s for s in split["subproblems"] if s["name"] == "flow"), FLOWS[name][0] + "Gz",
+                                              inertia="nonconservative_inertia"))
     write_porous_flows(load_ymf(os.path.join(fixtures, SPECS[1][0])))
+    write_porous_flows(load_ymf(os.path.join(fixtures, SPECS[1][0])), vertical_z=True)
     for name, prefix, dims in SPECS:
         doc = load_ymf(os.path.join(fixtures, name))
         for dim in dims:

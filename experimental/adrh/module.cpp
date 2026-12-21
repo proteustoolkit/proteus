@@ -80,6 +80,13 @@ template <int nS> using PorousFlowUnlagged = adrh::generated::PorousFlowUnlagged
 template <int nS> using PorousFlowAlias = adrh::generated::PorousFlowAliasCoefficients<nS>;
 template <int nS> using PorousFlowScAlias = adrh::generated::PorousFlowScAliasCoefficients<nS>;
 template <int nS> using FlowProteusGz = adrh::generated::FlowProteusGzCoefficients<nS>;     // gravity along z (3D deck)
+template <int nS> using FlowUnlaggedGz = adrh::generated::FlowUnlaggedGzCoefficients<nS>;
+template <int nS> using FlowAliasGz = adrh::generated::FlowAliasGzCoefficients<nS>;
+template <int nS> using FlowScAliasGz = adrh::generated::FlowScAliasGzCoefficients<nS>;
+template <int nS> using PorousFlowProteusGz = adrh::generated::PorousFlowProteusGzCoefficients<nS>;
+template <int nS> using PorousFlowUnlaggedGz = adrh::generated::PorousFlowUnlaggedGzCoefficients<nS>;
+template <int nS> using PorousFlowAliasGz = adrh::generated::PorousFlowAliasGzCoefficients<nS>;
+template <int nS> using PorousFlowScAliasGz = adrh::generated::PorousFlowScAliasGzCoefficients<nS>;
 template <int nS> using FlowNonsym = adrh::generated::FlowNonsymCoefficients<nS>;
 template <int nS> using FlowIncomplete = adrh::generated::FlowIncompleteCoefficients<nS>;
 #else
@@ -1094,6 +1101,13 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       if (kernel == "flow_nonsym") return run(FlowNonsym<nS>{});
       if (kernel == "flow_incomplete") return run(FlowIncomplete<nS>{});
       if (kernel == "flow_proteus_gz") return run(FlowProteusGz<nS>{});
+      if (kernel == "flow_unlagged_gz") return run(FlowUnlaggedGz<nS>{});
+      if (kernel == "flow_alias_gz") return run(FlowAliasGz<nS>{});
+      if (kernel == "flow_sc_alias_gz") return run(FlowScAliasGz<nS>{});
+      if (kernel == "porous_flow_proteus_gz") return run(PorousFlowProteusGz<nS>{});
+      if (kernel == "porous_flow_unlagged_gz") return run(PorousFlowUnlaggedGz<nS>{});
+      if (kernel == "porous_flow_alias_gz") return run(PorousFlowAliasGz<nS>{});
+      if (kernel == "porous_flow_sc_alias_gz") return run(PorousFlowScAliasGz<nS>{});
       if (kernel == "porous_flow_proteus") return run(PorousFlowProteus<nS>{});
       if (kernel == "porous_flow_unlagged") return run(PorousFlowUnlagged<nS>{});
       if (kernel == "porous_flow_alias") return run(PorousFlowAlias<nS>{});
@@ -1147,6 +1161,13 @@ PYBIND11_MODULE(ADRH_MODULE_NAME, m)
       if (kernel == "flow_nonsym") return run(FlowNonsym<nS>{});
       if (kernel == "flow_incomplete") return run(FlowIncomplete<nS>{});
       if (kernel == "flow_proteus_gz") return run(FlowProteusGz<nS>{});
+      if (kernel == "flow_unlagged_gz") return run(FlowUnlaggedGz<nS>{});
+      if (kernel == "flow_alias_gz") return run(FlowAliasGz<nS>{});
+      if (kernel == "flow_sc_alias_gz") return run(FlowScAliasGz<nS>{});
+      if (kernel == "porous_flow_proteus_gz") return run(PorousFlowProteusGz<nS>{});
+      if (kernel == "porous_flow_unlagged_gz") return run(PorousFlowUnlaggedGz<nS>{});
+      if (kernel == "porous_flow_alias_gz") return run(PorousFlowAliasGz<nS>{});
+      if (kernel == "porous_flow_sc_alias_gz") return run(PorousFlowScAliasGz<nS>{});
       if (kernel == "porous_flow_proteus") return run(PorousFlowProteus<nS>{});
       if (kernel == "porous_flow_unlagged") return run(PorousFlowUnlagged<nS>{});
       if (kernel == "porous_flow_alias") return run(PorousFlowAlias<nS>{});
