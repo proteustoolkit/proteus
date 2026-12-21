@@ -1572,8 +1572,12 @@ def setup(problem, spaces, cells, time=None, name="adr", stabilization="none",
 
 def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
         opts=None, levels=1, tolerance=None, max_iterations=None, h=None,
-        linear_solver=None, petsc_options=None, mesh=None, quadrature=None, metric="reference", tau="metric"):
+        linear_solver=None, petsc_options=None, mesh=None, quadrature=None, metric="reference", tau="metric",
+        engine="off"):
     """Solve; return (NS_base, the finest level model, L2 errors at the end).
+
+    ``engine`` is the engine switch (``"off"``, ``"on"``, ``"check"``; proteus.EngineSwitch). The ADR family is not on the engine
+    yet, so only ``"off"`` runs: anything else raises ``EngineUnavailable`` before the problem is touched.
 
     ``time`` is None for a steady solve, or ``{"dt": ...}`` to step through
     the problem's own time interval (``problem["time"]``); ``outputs`` (1 by
@@ -1587,6 +1591,8 @@ def run(problem, spaces, cells, time=None, name="adr", stabilization="none",
     """
     from proteus import NumericalSolution, SplitOperator, default_s
     from proteus import runtime
+    from proteus import EngineSwitch
+    EngineSwitch.resolve_adr(engine)
     if opts is None:
         opts = runtime.RunOptions()
     runtime.start(log=None)
