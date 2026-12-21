@@ -54,12 +54,6 @@ def test_the_h_div_velocity_of_a_hot_start_is_the_archived_field_bit_for_bit(req
         pytest.skip("needs mpiexec")
     if variant == "pwl-bdm2" and not _bdm2_is_archived():
         pytest.skip("VPP_PWL_BDM2 does not declare the bdm2 H(div) family yet (row A4, PR c10-bdm2)")
-    if order == "2" and layout == "per-rank":
-        # found here, not caused by the reader: any P2 hot start from a per-rank archive (RT0 on P2 too, at 74640085)
-        # dies with SIGSEGV in cpartitioning's buildQuadraticSubdomain2GlobalMappings_2d while the models are built,
-        # before the H(div) field is read; the global archive of the same run is fine. C32's file: see the handoff.
-        request.applymarker(pytest.mark.xfail(reason="P2 hot start from a per-rank archive: SIGSEGV in "
-                                              "buildQuadraticSubdomain2GlobalMappings_2d (C32)", strict=False))
     env = dict(VPP_VARIANT=variant, order=order, **({"PERRANK": "1"} if layout == "per-rank" else {}))
     _run(tmp_path, ranks, PHASE="write", **env)
     rows = _run(tmp_path, ranks, PHASE="hot", **env)
@@ -68,3 +62,54 @@ def test_the_h_div_velocity_of_a_hot_start_is_the_archived_field_bit_for_bit(req
     # the control: without the restore the field is whatever an un-post-processed velocity gives
     control = _run(tmp_path, ranks, PHASE="hot", NORESTORE="1", **env)
     assert not all(r["all_bits_equal"] for r in control), control
+
+
+def test_a_global_mesh_without_counts_is_refused_not_dereferenced():
+    """The dof-map builders read the global mesh's counts and its subdomain link from the C struct. A hot start's mesh
+    (subdomainViewMesh) has no global arrays and used to leave them zero: a P2 hot start from a per-rank archive then
+    died with SIGSEGV in buildQuadraticSubdomain2GlobalMappings_2d. The view mesh now completes them
+    (cpartitioning.adoptGlobalCounts); a mesh that did not is refused with an error that says so."""
+    import numpy as np
+    from proteus import Comm, cmeshTools, cpartitioning
+    comm = Comm.get()
+    empty, sub = cmeshTools.CMesh(), cmeshTools.CMesh()
+    z = np.zeros(2, cmeshTools.INDEX_DTYPE)
+    with pytest.raises(ValueError, match="no counts and no link"):
+        cpartitioning.buildQuadraticLocal2GlobalMappings(comm.comm.tompi4py(), 2, empty, sub, z, z, z, z, z, z, z, z, z, z,
+                                                         z, np.zeros((1, 3)))
+    cpartitioning.adoptGlobalCounts(empty, sub, 4, 2, 5, 0, 3, 2, 3, 3)
+    c = cmeshTools.buildPythonMeshInterfaceNoArrays(empty)
+    assert (c[0], c[1], c[2], c[3], c[4]) == (2, 4, 3, 2, 3), c[:11]
+    assert (c[5], c[9], c[10]) == (5, 0, 3), c[:11]
+
+
+@pytest.mark.parametrize("nd", [2, 3])
+def test_a_dof_map_on_the_completed_shell_is_the_one_of_the_partitioned_mesh(nd):
+    """The P2 dof map built from a global cmesh completed by adoptGlobalCounts (what a hot start's view mesh has) equals the
+    one built from the partitioned mesh's own cmesh: numbering, l2g, dof points, counts."""
+    import numpy as np
+    from proteus import FemTools, MeshTools, cmeshTools, cpartitioning
+    if nd == 2:
+        mesh = MeshTools.TriangularMesh()
+        mesh.generateTriangularMeshFromRectangularGrid(7, 6, 1.0, 1.0)
+    else:
+        mesh = MeshTools.TetrahedralMesh()
+        mesh.generateTetrahedralMeshFromRectangularGrid(4, 4, 4, 1.0, 1.0, 1.0)
+    mesh.partitionMesh(nLayersOfOverlap=1, parallelPartitioningType=MeshTools.MeshParallelPartitioningTypes.node)
+    space = FemTools.C0_AffineQuadraticOnSimplexWithNodalBasis(mesh.subdomainMesh, nd)
+    reference = space.dofMap
+    shell = cmeshTools.CMesh()
+    cpartitioning.adoptGlobalCounts(shell, mesh.subdomainMesh.cmesh, mesh.nNodes_global, mesh.nElements_global,
+                                    mesh.nElementBoundaries_global, mesh.nEdges_global, mesh.nNodes_element,
+                                    mesh.nNodes_elementBoundary, mesh.nElementBoundaries_element,
+                                    mesh.max_nNodeNeighbors_node)
+    complete, mesh.cmesh = mesh.cmesh, shell
+    try:
+        rebuilt = FemTools.QuadraticLagrangeDOFMap(mesh.subdomainMesh, space.referenceFiniteElement.localFunctionSpace, nd)
+    finally:
+        mesh.cmesh = complete
+    assert rebuilt.nDOF_all_processes == reference.nDOF_all_processes
+    assert rebuilt.nDOF_subdomain == reference.nDOF_subdomain
+    assert rebuilt.max_dof_neighbors == reference.max_dof_neighbors == 2 * mesh.max_nNodeNeighbors_node
+    for name in ("l2g", "subdomain2global", "dof_offsets_subdomain_owned", "lagrangeNodesArray"):
+        assert np.array_equal(getattr(rebuilt, name), getattr(reference, name)), name

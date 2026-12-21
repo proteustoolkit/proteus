@@ -92,6 +92,38 @@ cdef _requireGlobalMesh(cmeshTools.CMesh cmesh, object caller):
                          "A mesh read from files the mesher never wrote is empty."
                          % (caller, cmesh.mesh.nNodes_global, cmesh.mesh.nElements_global))
 
+cdef _requireGlobalCounts(cmeshTools.CMesh cmesh, object caller):
+    """The dof-map builders read the *global* mesh's counts (and its link to the subdomain mesh) from the C struct.
+    A global mesh that never held the whole mesh (a hot start's per-rank subdomain views, see
+    MeshTools.subdomainViewMesh, completes it with adoptGlobalCounts) has them all zero and no subdomain: the builders
+    then size their global tables by zero and write past them (SIGSEGV on a P2 hot start, 2026-12-17). Say so."""
+    if cmesh.mesh.nNodes_global == 0 or cmesh.mesh.subdomainp == NULL:
+        raise ValueError("%s: the global mesh carries no counts and no link to the subdomain mesh (%d nodes, "
+                         "subdomain linked: %s); a mesh built without a global copy must call "
+                         "cpartitioning.adoptGlobalCounts first (MeshTools.subdomainViewMesh does)"
+                         % (caller, cmesh.mesh.nNodes_global, cmesh.mesh.subdomainp != NULL))
+
+def adoptGlobalCounts(cmeshTools.CMesh cmesh, cmeshTools.CMesh subdomain_cmesh,
+                      mesh.proteus_index_t nNodes_global, mesh.proteus_index_t nElements_global,
+                      mesh.proteus_index_t nElementBoundaries_global, mesh.proteus_index_t nEdges_global,
+                      mesh.proteus_index_t nNodes_element, mesh.proteus_index_t nNodes_elementBoundary,
+                      mesh.proteus_index_t nElementBoundaries_element, mesh.proteus_index_t max_nNodeNeighbors_node):
+    """Fill the counts of a global cmesh that holds no arrays and link it to its subdomain cmesh.
+
+    partitionNodes/partitionElements and generateCartesianSubdomain leave these set on the global mesh;
+    the mesh a same-rank hot start builds from the archive's per-rank subdomain views (no global mesh, no
+    partitioner) knows them only as Python scalars. The dof-map builders (buildQuadraticLocal2GlobalMappings,
+    buildQuadraticCubeLocal2GlobalMappings, buildDiscontinuousGalerkinLocal2GlobalMappings) read them here."""
+    cmesh.mesh.nNodes_global = nNodes_global
+    cmesh.mesh.nElements_global = nElements_global
+    cmesh.mesh.nElementBoundaries_global = nElementBoundaries_global
+    cmesh.mesh.nEdges_global = nEdges_global
+    cmesh.mesh.nNodes_element = nNodes_element
+    cmesh.mesh.nNodes_elementBoundary = nNodes_elementBoundary
+    cmesh.mesh.nElementBoundaries_element = nElementBoundaries_element
+    cmesh.mesh.max_nNodeNeighbors_node = max_nNodeNeighbors_node
+    cmesh.mesh.subdomainp = &subdomain_cmesh.mesh
+
 def partitionElements(Comm comm, int nLayersOfOverlap, cmeshTools.CMesh cmesh, cmeshTools.CMesh subdomain_cmesh,
                       object elementOwners=None):
     """Partition by elements. elementOwners, if given, is an int array with the
@@ -607,6 +639,7 @@ def buildQuadraticLocal2GlobalMappings(Comm comm,
     cdef mesh.proteus_index_t nDOF_all_processes=0
     cdef mesh.proteus_index_t nDOF_subdomain=0
     cdef mesh.proteus_index_t max_dof_neighbors=0
+    _requireGlobalCounts(cmesh, "buildQuadraticLocal2GlobalMappings")
     if nSpace == 1:
         buildQuadraticSubdomain2GlobalMappings_1d(comm.ob_mpi,
                                                   cmesh.mesh,
@@ -672,6 +705,7 @@ def buildQuadraticCubeLocal2GlobalMappings(Comm comm,
     cdef mesh.proteus_index_t nDOF_all_processes=0
     cdef mesh.proteus_index_t nDOF_subdomain=0
     cdef mesh.proteus_index_t max_dof_neighbors=0
+    _requireGlobalCounts(cmesh, "buildQuadraticCubeLocal2GlobalMappings")
     if nSpace == 1:
         assert(False),"buildQuadraticCubeSubdomain2GlobalMappings_1d not implemented!!"
     elif nSpace == 2:
@@ -706,6 +740,7 @@ def buildDiscontinuousGalerkinLocal2GlobalMappings(Comm comm,
     cdef mesh.proteus_index_t nDOF_all_processes=0
     cdef mesh.proteus_index_t nDOF_subdomain=0
     cdef mesh.proteus_index_t max_dof_neighbors=0
+    _requireGlobalCounts(cmesh, "buildDiscontinuousGalerkinLocal2GlobalMappings")
     buildDiscontinuousGalerkinSubdomain2GlobalMappings(comm.ob_mpi,
                                                        cmesh.mesh,
                                                        <mesh.proteus_index_t*>(elementOffsets_subdomain_owned.data),
